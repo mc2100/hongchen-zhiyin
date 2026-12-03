@@ -69,6 +69,10 @@ pub struct AppView {
     /// What is typed in the search field atop the sidebar.
     pub(crate) search: Entity<InputState>,
     _search_subscription: Subscription,
+    /// A search's next page is on its way.
+    pub(crate) search_loading: bool,
+    /// Why the last next page did not come.
+    pub(crate) search_error: String,
     /// Which ask is the latest, for an older answer not to land.
     pub(crate) generation: u64,
     _ticker: Task<()>,
@@ -238,6 +242,8 @@ impl AppView {
             wall_at: None,
             search,
             _search_subscription: subscription,
+            search_loading: false,
+            search_error: String::new(),
             generation: 0,
             _ticker: ticker,
             session_path,
@@ -610,6 +616,9 @@ impl AppView {
         }
         self.generation += 1;
         let generation = self.generation;
+        // Whatever was on its way to the page before is another page's now.
+        self.search_loading = false;
+        self.search_error.clear();
         self.loading = true;
         self.page = None;
         self.error.clear();
@@ -629,6 +638,55 @@ impl AppView {
                 match result {
                     Ok(page) => view.page = Some(page),
                     Err(error) => view.error = error,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks the source for the page after the search showing, which the foot
+    /// of its list does while there is more.
+    pub(crate) fn load_more_search(&mut self, cx: &mut Context<Self>) {
+        let Route::Search { query, kind } = self.route.clone() else {
+            return;
+        };
+        let Some(PageData::Search(result)) = &self.page else {
+            return;
+        };
+        if !result.more || self.search_loading {
+            return;
+        }
+        let offset = result.len() as i64;
+        self.search_loading = true;
+        self.search_error.clear();
+        // The page showing, so an answer to it lands only on it.
+        let generation = self.generation;
+        let source = self.sources[self.active].clone();
+        cx.spawn(async move |this, cx| {
+            let answer = cx
+                .background_spawn(async move { source.search(&query, kind, offset) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.generation != generation {
+                    return;
+                }
+                view.search_loading = false;
+                match answer {
+                    Ok(more) => {
+                        // A server can claim more while sending none.
+                        let next = more.more && more.len() > 0;
+                        if let Some(PageData::Search(result)) = &mut view.page {
+                            result.tracks.extend(more.tracks);
+                            result.albums.extend(more.albums);
+                            result.artists.extend(more.artists);
+                            result.playlists.extend(more.playlists);
+                            result.shows.extend(more.shows);
+                            result.more = next;
+                        }
+                    }
+                    Err(error) => view.search_error = error.reason_text().to_string(),
                 }
                 cx.notify();
             })

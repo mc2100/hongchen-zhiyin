@@ -81,12 +81,14 @@ fn browse_children(
         .subtitle
         .as_deref()
         .map(|subtitle| crate::i18n::source_text(view.lang, subtitle));
-    children.push(
-        div()
-            .px(px(12.))
-            .child(heading(title, subtitle, theme, view.lang))
-            .into_any_element(),
-    );
+    children.push(browse_header(
+        title,
+        subtitle,
+        page.image_url.as_deref(),
+        page.description.as_deref(),
+        view.lang,
+        theme,
+    ));
     for (index, section) in page.sections.iter().enumerate() {
         children.push(section_view(section, index == 0, view, width, theme, cx));
     }
@@ -144,6 +146,110 @@ pub(crate) fn heading(
                 .child(title.unwrap_or_else(|| crate::i18n::tr(language, "Home").to_string())),
         )
         .into_any_element()
+}
+
+/// Heads a page the source made up, as `browseHeader` in `ui_browse.go` does:
+/// its title, and what it says of it a line to a line. With a picture, it is
+/// of someone, and headed as an artist's page is.
+fn browse_header(
+    title: Option<String>,
+    subtitle: Option<String>,
+    image: Option<&str>,
+    description: Option<&str>,
+    language: Language,
+    theme: &Theme,
+) -> AnyElement {
+    let lines: Vec<String> = description
+        .unwrap_or("")
+        .lines()
+        .map(|line| crate::i18n::source_text(language, line.trim()))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let title = title.unwrap_or_else(|| crate::i18n::tr(language, "Home").to_string());
+    let Some(url) = image.filter(|url| !url.is_empty()) else {
+        if lines.is_empty() {
+            return div()
+                .px(px(12.))
+                .child(heading(Some(title), subtitle, theme, language))
+                .into_any_element();
+        }
+        return v_flex()
+            .px(px(12.))
+            .gap(px(4.))
+            .mb(px(18.))
+            .children(subtitle.map(|subtitle| {
+                div()
+                    .text_size(px(12.))
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(subtitle)
+            }))
+            .child(
+                div()
+                    .text_size(px(30.))
+                    .font_bold()
+                    .text_color(theme.foreground)
+                    .child(title),
+            )
+            .children(description_lines(lines, theme))
+            .into_any_element();
+    };
+    // As far below as an artist's sections are: its first title keeps none of
+    // its own.
+    h_flex()
+        .px(px(12.))
+        .gap(px(28.))
+        .items_end()
+        .mb(px(34.))
+        .child(
+            div()
+                .size(px(212.))
+                .flex_shrink_0()
+                .rounded_full()
+                .shadow_lg()
+                .child(img(crate::artwork(url)).size_full().rounded_full()),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.))
+                .children(subtitle.map(|subtitle| {
+                    div()
+                        .text_size(px(12.))
+                        .font_semibold()
+                        .text_color(theme.primary)
+                        .child(subtitle)
+                }))
+                .child(
+                    div()
+                        .line_clamp(2)
+                        .line_height(px(36.))
+                        .text_size(px(30.))
+                        .font_bold()
+                        .text_color(theme.foreground)
+                        .child(title),
+                )
+                .children(description_lines(lines, theme)),
+        )
+        .into_any_element()
+}
+
+fn description_lines(lines: Vec<String>, theme: &Theme) -> Vec<AnyElement> {
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            div()
+                .when(index == 0, |line| line.mt(px(2.)))
+                .line_clamp(2)
+                .line_height(px(18.85))
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child(line)
+                .into_any_element()
+        })
+        .collect()
 }
 
 fn section_view(

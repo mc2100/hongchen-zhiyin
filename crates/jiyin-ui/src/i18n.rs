@@ -30,6 +30,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Play" => "播放",
         "Shuffle" => "随机播放",
         "See All" => "查看全部",
+        "Load more" => "加载更多",
+        "Retry" => "重试",
         "Nothing found" => "没有找到",
         "Nothing here yet." => "这里还什么都没有",
         "Loading…" => "加载中…",

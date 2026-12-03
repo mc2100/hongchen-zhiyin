@@ -186,5 +186,57 @@ pub fn render(
         }
     };
     children.push(found);
+    children.push(foot(result, view, theme, cx));
     v_flex().children(children).into_any_element()
+}
+
+/// Ends a search's list as `pageFoot` in `ui_kit.go` does: the page after is
+/// asked for once the foot shows, saying how it is coming along otherwise.
+/// The page is not laid out as it scrolls, so the ask is the foot's button.
+fn foot(
+    result: &SearchResult,
+    view: &AppView,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let message: AnyElement = if view.search_loading {
+        div()
+            .text_size(px(12.5))
+            .text_color(theme.muted_foreground)
+            .child(view.t("Loading…"))
+            .into_any_element()
+    } else if !view.search_error.is_empty() {
+        h_flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.muted_foreground)
+                    .child(view.search_error.clone()),
+            )
+            .child(
+                Button::new("search-retry")
+                    .ghost()
+                    .label(view.t("Retry"))
+                    .on_click(cx.listener(|view, _, _, cx| view.load_more_search(cx))),
+            )
+            .into_any_element()
+    } else if result.more {
+        Button::new("search-more")
+            .text()
+            .label(view.t("Load more"))
+            .on_click(cx.listener(|view, _, _, cx| view.load_more_search(cx)))
+            .into_any_element()
+    } else {
+        return div().into_any_element();
+    };
+    div()
+        .h(px(56.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(12.))
+        .child(message)
+        .into_any_element()
 }

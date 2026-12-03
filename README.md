@@ -66,3 +66,6 @@ derivative work and is distributed under the same license.
 - M16: the stage and the wall as MyGo draws them — one line at a time over the stage with the
   translation and the line coming next along its foot, the wall a plane of 112 covers with the
   song playing over them and its own bar, brought to the cover playing when it opens — done.
+- M17: the pages' heads — a page the source made up headed with its round portrait and its
+  description a line to a line, or with the description alone; and a search that goes on a page
+  at a time from the foot of its list — done.
