@@ -790,7 +790,7 @@ impl Render for AppView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(home::render(self, cx))
+                            .child(home::render(self, window, cx))
                             // The strip over the page, and the player under
                             // it, float over what scrolls: the content goes
                             // under both, as MyGo draws them.

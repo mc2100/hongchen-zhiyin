@@ -17,6 +17,7 @@ const COVER: f32 = 212.0;
 pub fn album(
     page: &AlbumPage,
     view: &AppView,
+    width: f32,
     theme: &Theme,
     _cx: &mut Context<AppView>,
 ) -> AnyElement {
@@ -43,20 +44,28 @@ pub fn album(
         &about,
         None,
         &page.tracks,
+        26.,
         view,
         theme,
     ));
     if page.tracks.is_empty() {
         children.push(notice(view.t("No songs"), theme));
     } else {
-        children.push(track_list(&page.tracks, &view.player, theme));
+        children.push(track_list(
+            &page.tracks,
+            false,
+            width > 820.,
+            &view.player,
+            theme,
+        ));
     }
-    v_flex().gap_8().children(children).into_any_element()
+    v_flex().children(children).into_any_element()
 }
 
 pub fn artist(
     page: &ArtistPage,
     view: &AppView,
+    width: f32,
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
@@ -86,6 +95,7 @@ pub fn artist(
         &about,
         None,
         &page.tracks,
+        8.,
         view,
         theme,
     ));
@@ -110,6 +120,8 @@ pub fn artist(
     let mut list_heading = h_flex()
         .items_center()
         .gap_2()
+        .mt(px(34.))
+        .mb(px(14.))
         .child(
             div()
                 .text_size(px(19.))
@@ -122,23 +134,23 @@ pub fn artist(
                 }),
         );
     if !page.tracks.is_empty() && !page.albums.is_empty() {
-        list_heading = list_heading
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .gap_1()
-                    .rounded(theme.radius)
-                    .bg(theme.muted)
-                    .p(px(2.))
-                    .child(songs)
-                    .child(albums),
-            );
+        list_heading = list_heading.child(div().flex_1()).child(
+            h_flex()
+                .gap_1()
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .p(px(2.))
+                .child(songs)
+                .child(albums),
+        );
     }
     children.push(list_heading.into_any_element());
     if tab == 1 {
         if page.albums.is_empty() {
             children.push(notice(view.t("No albums"), theme));
         } else {
+            let columns = crate::columns(width, 156.);
+            let size = crate::card_width(width, columns);
             let cards: Vec<AnyElement> = page
                 .albums
                 .iter()
@@ -146,24 +158,31 @@ pub fn artist(
                     clickable(
                         format!("album-{}", album.id),
                         crate::Route::Album(album.id.clone()),
-                        album_card(album, theme),
+                        album_card(album, size, theme),
                         cx,
                     )
                 })
                 .collect();
-            children.push(h_flex().flex_wrap().gap_4().children(cards).into_any_element());
+            children.push(crate::home::card_rows(cards, columns, size));
         }
     } else if page.tracks.is_empty() {
         children.push(notice(view.t("No songs"), theme));
     } else {
-        children.push(track_list(&page.tracks, &view.player, theme));
+        children.push(track_list(
+            &page.tracks,
+            true,
+            width > 820.,
+            &view.player,
+            theme,
+        ));
     }
-    v_flex().gap_8().children(children).into_any_element()
+    v_flex().children(children).into_any_element()
 }
 
 pub fn playlist(
     page: &Playlist,
     view: &AppView,
+    width: f32,
     theme: &Theme,
     _cx: &mut Context<AppView>,
 ) -> AnyElement {
@@ -183,15 +202,22 @@ pub fn playlist(
         &about,
         page.description.as_deref(),
         &page.tracks,
+        26.,
         view,
         theme,
     ));
     if page.tracks.is_empty() {
         children.push(notice(view.t("Songs you like will show here"), theme));
     } else {
-        children.push(track_list(&page.tracks, &view.player, theme));
+        children.push(track_list(
+            &page.tracks,
+            true,
+            width > 820.,
+            &view.player,
+            theme,
+        ));
     }
-    v_flex().gap_8().children(children).into_any_element()
+    v_flex().children(children).into_any_element()
 }
 
 fn detail_header(
@@ -203,17 +229,18 @@ fn detail_header(
     about: &str,
     description: Option<&str>,
     tracks: &[Track],
+    bottom: f32,
     view: &AppView,
     theme: &Theme,
 ) -> AnyElement {
-    let cover = match image {
+    let artwork = match image {
         Some(url) if !url.is_empty() => img(crate::artwork(url))
-            .size(px(COVER))
+            .size_full()
             .when(round, |picture| picture.rounded_full())
             .when(!round, |picture| picture.rounded(px(14.)))
             .into_any_element(),
         _ => div()
-            .size(px(COVER))
+            .size_full()
             .when(round, |picture| picture.rounded_full())
             .when(!round, |picture| picture.rounded(px(14.)))
             .bg(theme.muted)
@@ -221,53 +248,79 @@ fn detail_header(
             .items_center()
             .justify_center()
             .child(
-                Icon::new(if round { IconName::User } else { IconName::Disc })
-                    .size(px(56.))
-                    .text_color(theme.muted_foreground),
+                Icon::new(if round {
+                    IconName::User
+                } else {
+                    IconName::Disc
+                })
+                .size(px(56.))
+                .text_color(theme.muted_foreground),
             )
             .into_any_element(),
     };
     h_flex()
-        .gap_7()
+        .gap(px(28.))
         .items_end()
-        .child(cover)
+        .pb(px(bottom))
+        .child(
+            div()
+                .size(px(COVER))
+                .flex_shrink_0()
+                .when(round, |cover| cover.rounded_full())
+                .when(!round, |cover| cover.rounded(px(14.)))
+                .shadow_lg()
+                .child(artwork),
+        )
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_2()
+                .gap(px(8.))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(12.))
                         .font_semibold()
                         .text_color(theme.primary)
                         .child(kind.to_string()),
                 )
                 .child(
                     div()
-                        .text_3xl()
+                        .line_clamp(2)
+                        .line_height(px(36.))
+                        .text_size(px(30.))
                         .font_bold()
                         .text_color(theme.foreground)
                         .child(title.to_string()),
                 )
-                .children(credits.filter(|credits| !credits.is_empty()).map(|credits| {
-                    div()
-                        .text_size(px(13.))
-                        .text_color(theme.muted_foreground)
-                        .child(credits.to_string())
-                }))
+                .children(
+                    credits
+                        .filter(|credits| !credits.is_empty())
+                        .map(|credits| {
+                            div()
+                                .text_size(px(13.))
+                                .text_color(theme.muted_foreground)
+                                .child(credits.to_string())
+                        }),
+                )
                 .child(
                     div()
                         .text_size(px(13.))
                         .text_color(theme.muted_foreground)
                         .child(about.to_string()),
                 )
-                .children(description.filter(|text| !text.trim().is_empty()).map(|text| {
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.muted_foreground)
-                        .child(text.replace('\n', " "))
-                }))
+                .children(
+                    description
+                        .filter(|text| !text.trim().is_empty())
+                        .map(|text| {
+                            div()
+                                .mt(px(2.))
+                                .line_clamp(2)
+                                .line_height(px(18.))
+                                .text_size(px(12.5))
+                                .text_color(theme.muted_foreground)
+                                .child(text.replace('\n', " "))
+                        }),
+                )
                 .child(play_buttons(tracks, view)),
         )
         .into_any_element()

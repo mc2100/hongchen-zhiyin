@@ -114,3 +114,23 @@ pub const PLAYER_BAR_HEIGHT: f32 = 84.0;
 /// The strip along the top of a page: the window buttons' height, which the
 /// page's content scrolls under, from `ui_main.go`.
 pub const TOP_BAR_HEIGHT: f32 = 46.0;
+
+/// The width a page has to draw in: the window's, less the sidebar's, as
+/// `ui_pages.go` measures it.
+pub(crate) fn content_width(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width) - SIDEBAR_WIDTH
+}
+
+/// How many cards of at least `min` fit across the page, as `columns` in
+/// `ui_pages.go` counts them.
+pub(crate) fn columns(content_width: f32, min: f32) -> usize {
+    let inner = content_width - 2. * PAGE_PAD;
+    (((inner + 20.) / (min + 20.)) as usize).max(2)
+}
+
+/// The width of a card in a row of `columns` across the page, as the grid in
+/// `ui_pages.go` stretches each of them.
+pub(crate) fn card_width(content_width: f32, columns: usize) -> Pixels {
+    let inner = (content_width - 2. * PAGE_PAD).max(0.);
+    px(((inner - 20. * (columns.saturating_sub(1)) as f32) / columns as f32).max(80.))
+}

@@ -57,3 +57,6 @@ derivative work and is distributed under the same license.
   measurements, and the view rising over the page rather than replacing it — done.
 - M13: Settings in a window of its own — 780 by 640, opened from the sidebar, with the app's
   look, language and each source's settings in it — done.
+- M14: the pages at MyGo's measurements — the heading and the sections in their places, a song
+  row 54 high with its cover and its album when the page has room, and cards so many to a row
+  as the page fits, lifting under the pointer — done.

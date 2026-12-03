@@ -1,7 +1,7 @@
 //! The page of a search: what was looked for, the kinds it can look for, and
 //! what it found, as `ui_search.go` shows it.
 
-use crate::home::{album_card, card, clickable, notice, track_list};
+use crate::home::{album_card, card, card_rows, clickable, notice, track_list};
 use crate::{i18n, AppView, Route};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::*;
@@ -11,6 +11,7 @@ use jiyin_core::{SearchKind, SearchResult};
 pub fn render(
     result: &SearchResult,
     view: &AppView,
+    width: f32,
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
@@ -63,7 +64,13 @@ pub fn render(
                     .on_click(cx.listener(move |view, _, _, cx| view.show(route.clone(), cx)))
             })
             .collect();
-        children.push(h_flex().gap_1().children(tabs).into_any_element());
+        children.push(
+            h_flex()
+                .gap_1()
+                .mb(px(18.))
+                .children(tabs)
+                .into_any_element(),
+        );
     }
 
     let found: AnyElement = match kind {
@@ -71,13 +78,15 @@ pub fn render(
             if result.tracks.is_empty() {
                 notice(view.t("Nothing found"), theme)
             } else {
-                track_list(&result.tracks, &view.player, theme)
+                track_list(&result.tracks, true, width > 820., &view.player, theme)
             }
         }
         SearchKind::Artists => {
             if result.artists.is_empty() {
                 notice(view.t("Nothing found"), theme)
             } else {
+                let columns = crate::columns(width, 132.);
+                let size = crate::card_width(width, columns);
                 let cards: Vec<AnyElement> = result
                     .artists
                     .iter()
@@ -86,10 +95,11 @@ pub fn render(
                             format!("artist-{}", artist.id),
                             Route::Artist(artist.id.clone()),
                             card(
+                                &artist.id,
                                 artist.image_url.as_deref(),
                                 &artist.name,
                                 None,
-                                px(112.),
+                                size,
                                 true,
                                 theme,
                             ),
@@ -97,17 +107,15 @@ pub fn render(
                         )
                     })
                     .collect();
-                h_flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .children(cards)
-                    .into_any_element()
+                card_rows(cards, columns, size)
             }
         }
         SearchKind::Albums => {
             if result.albums.is_empty() {
                 notice(view.t("Nothing found"), theme)
             } else {
+                let columns = crate::columns(width, 156.);
+                let size = crate::card_width(width, columns);
                 let cards: Vec<AnyElement> = result
                     .albums
                     .iter()
@@ -115,22 +123,20 @@ pub fn render(
                         clickable(
                             format!("album-{}", album.id),
                             Route::Album(album.id.clone()),
-                            album_card(album, theme),
+                            album_card(album, size, theme),
                             cx,
                         )
                     })
                     .collect();
-                h_flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .children(cards)
-                    .into_any_element()
+                card_rows(cards, columns, size)
             }
         }
         SearchKind::Playlists => {
             if result.playlists.is_empty() {
                 notice(view.t("Nothing found"), theme)
             } else {
+                let columns = crate::columns(width, 156.);
+                let size = crate::card_width(width, columns);
                 let cards: Vec<AnyElement> = result
                     .playlists
                     .iter()
@@ -139,10 +145,11 @@ pub fn render(
                             format!("playlist-{}", playlist.id),
                             Route::Playlist(playlist.id.clone()),
                             card(
+                                &playlist.id,
                                 playlist.image_url.as_deref(),
                                 &playlist.name,
                                 playlist.owner.as_deref(),
-                                px(160.),
+                                size,
                                 false,
                                 theme,
                             ),
@@ -150,40 +157,34 @@ pub fn render(
                         )
                     })
                     .collect();
-                h_flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .children(cards)
-                    .into_any_element()
+                card_rows(cards, columns, size)
             }
         }
         SearchKind::Shows => {
             if result.shows.is_empty() {
                 notice(view.t("Nothing found"), theme)
             } else {
+                let columns = crate::columns(width, 156.);
+                let size = crate::card_width(width, columns);
                 let cards: Vec<AnyElement> = result
                     .shows
                     .iter()
                     .map(|show| {
                         card(
+                            &show.id,
                             show.image_url.as_deref(),
                             &show.name,
                             show.publisher.as_deref(),
-                            px(160.),
+                            size,
                             false,
                             theme,
                         )
                     })
                     .collect();
-                h_flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .children(cards)
-                    .into_any_element()
+                card_rows(cards, columns, size)
             }
         }
     };
     children.push(found);
-    v_flex().gap_6().children(children).into_any_element()
+    v_flex().children(children).into_any_element()
 }
-
