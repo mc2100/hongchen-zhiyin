@@ -53,3 +53,7 @@ derivative work and is distributed under the same license.
 - M11: the app in its own colors and words — the icon in the executable, the window and the
   tray; Chinese or English from Settings, or whatever the system speaks; and the sidebar with
   its sources under the name, Settings at the foot, and a way back to the last search — done.
+- M12: Now Playing as MyGo draws it — the cover, the words and the panes at MyGo's
+  measurements, and the view rising over the page rather than replacing it — done.
+- M13: Settings in a window of its own — 780 by 640, opened from the sidebar, with the app's
+  look, language and each source's settings in it — done.
