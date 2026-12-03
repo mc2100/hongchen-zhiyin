@@ -97,21 +97,19 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .and_then(|track| track.album.image_url.clone())
         .filter(|url| !url.is_empty());
 
+    // Leaving the wall forgets the song it brought into view, so opening it
+    // again finds the one playing.
+    if view.now_pane != NowPane::Wall {
+        view.wall_at = None;
+    }
+
     let body = match view.now_pane {
-        NowPane::Stage => stage(&snapshot, &player, &dark, lang, cx),
-        NowPane::Wall => wall(&snapshot, &player, &dark, lang, cx),
+        NowPane::Stage => stage(&snapshot, &player, &dark, lang, width, cx),
+        NowPane::Wall => wall(
+            view, &snapshot, &player, &dark, lang, width, height, window, cx,
+        ),
         NowPane::Lyrics | NowPane::Queue => body(
-            view,
-            &snapshot,
-            &player,
-            &dark,
-            lang,
-            image,
-            cover,
-            side,
-            pad_x,
-            height,
-            cx,
+            view, &snapshot, &player, &dark, lang, image, cover, side, pad_x, height, window, cx,
         ),
     };
 
@@ -204,6 +202,7 @@ fn body(
     side: f32,
     pad_x: f32,
     height: f32,
+    window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let track = snapshot.track.as_ref();
@@ -292,7 +291,7 @@ fn body(
         // tabs, which come and go over it.
         .child(div().h(px(NP_COVER_TOP)).flex_shrink_0())
         .child(match view.now_pane {
-            NowPane::Lyrics => lyrics_pane(view, snapshot, lang, height),
+            NowPane::Lyrics => lyrics_pane(view, snapshot, lang, height, window, cx),
             _ => queue(snapshot, player, lang),
         });
 
@@ -611,6 +610,8 @@ fn lyrics_pane(
     snapshot: &Snapshot,
     lang: Language,
     height: f32,
+    window: &Window,
+    cx: &mut Context<AppView>,
 ) -> AnyElement {
     let Some(lines) = snapshot.lyrics.clone() else {
         return message(i18n::tr(lang, "Lyrics will show here."));
@@ -618,7 +619,7 @@ fn lyrics_pane(
     if lines.is_empty() {
         return message(i18n::tr(lang, "No lyrics. Enjoy the music."));
     }
-    let at = current_line(&lines, snapshot.position);
+    let at = usize::try_from(jiyin_lyrics::index(&lines, snapshot.position)).ok();
     // A new song starts its words over.
     let key = snapshot
         .track
@@ -628,47 +629,53 @@ fn lyrics_pane(
     if view.now_lyric_track != key {
         view.now_lyric_track = key;
         view.now_lyric_at = None;
-        view.now_scroll
-            .set_offset(Point {
-                x: px(0.),
-                y: px(0.),
-            });
+        view.now_scroll.set_offset(Point {
+            x: px(0.),
+            y: px(0.),
+        });
     }
     let player = view.player.clone();
     let rows: Vec<AnyElement> = lines
         .iter()
         .enumerate()
-        .map(|(index, line)| lyric_line(line, index, index == at, &player))
+        .map(|(index, line)| lyric_line(line, index, Some(index) == at, &player))
         .collect();
-    let scroll = div()
+    // The lines are the scroll's own children, so it knows where each of
+    // them lies, and can bring the one sung down.
+    let scroll = v_flex()
         .id("np-lyrics")
         .flex_1()
         .min_h_0()
         .w_full()
+        .gap(px(6.))
         .overflow_y_scroll()
         .track_scroll(&view.now_scroll)
         .pr(px(8.))
         .pb(px(height * 0.5))
-        .child(
-            v_flex()
-                .w_full()
-                .gap(px(6.))
-                .children(rows),
-        );
+        .children(rows);
     // Bring the line sung a third of the way down, once it changed.
-    if view.now_lyric_at != Some(at) {
-        let bounds = view.now_scroll.bounds();
-        if let Some(item) = view.now_scroll.bounds_for_item(at) {
+    if let Some(at) = at {
+        if view.now_lyric_at != Some(at) {
+            let bounds = view.now_scroll.bounds();
             if bounds.size.height > px(0.) {
-                let base = view.now_scroll.offset();
-                let max = view.now_scroll.max_offset().y;
-                let target =
-                    item.origin.y - bounds.origin.y + base.y - bounds.size.height * 0.3;
-                let y = target.max(px(0.)).min(max.max(px(0.)));
-                view.now_scroll.set_offset(Point { x: px(0.), y });
-                view.now_lyric_at = Some(at);
+                match view.now_scroll.bounds_for_item(at) {
+                    Some(item) => {
+                        let base = view.now_scroll.offset();
+                        let max = view.now_scroll.max_offset().y;
+                        let target =
+                            base.y + bounds.origin.y + bounds.size.height * 0.3 - item.origin.y;
+                        let y = target.max(-max).min(px(0.));
+                        view.now_scroll.set_offset(Point { x: base.x, y });
+                        view.now_lyric_at = Some(at);
+                    }
+                    // The lines are not laid out yet: the next frame finds
+                    // where the one sung lies.
+                    None => cx.defer_in(window, |_, _, cx| cx.notify()),
+                }
             }
         }
+    } else {
+        view.now_lyric_at = None;
     }
     scroll.into_any_element()
 }
@@ -724,30 +731,143 @@ fn message(text: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-/// The stage: the words large over the whole pane, the slim bar under them.
+/// The stage: the words over the whole pane, a line at a time as MyGo shows
+/// them, the translation and the line coming next along the foot, and the
+/// slim bar under them.
 fn stage(
     snapshot: &Snapshot,
     player: &Player,
     theme: &Theme,
     lang: Language,
+    width: f32,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     v_flex()
         .flex_1()
         .min_h_0()
         .w_full()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .px(px(48.))
-                .child(words(snapshot, theme, lang, 4, 34., 20.)),
-        )
+        .child(stage_words(snapshot, lang, width))
         .child(stage_bar(snapshot, player, theme, cx))
         .into_any_element()
+}
+
+/// The line sung, or the dots through a break, with the translation and the
+/// line coming next along the foot.
+fn stage_words(snapshot: &Snapshot, lang: Language, width: f32) -> Div {
+    let area = v_flex().flex_1().min_h_0().w_full();
+    let lines = snapshot.lyrics.as_ref().filter(|lines| !lines.is_empty());
+    let Some(lines) = lines else {
+        let loaded = snapshot.lyrics_loaded;
+        return area.items_center().justify_center().child(
+            div()
+                .text_size(px(if loaded { 28. } else { 18. }))
+                .font_weight(FontWeight::EXTRA_BOLD)
+                .text_color(white(0.4))
+                .child(if loaded {
+                    i18n::tr(lang, "No lyrics. Enjoy the music.")
+                } else {
+                    i18n::tr(lang, "Lyrics will show here.")
+                }),
+        );
+    };
+    let position = snapshot.position;
+    let current = usize::try_from(jiyin_lyrics::index(lines, position)).ok();
+    let size = (width * 0.045).clamp(36., 64.);
+    let main = match current {
+        None => interlude(position, Duration::ZERO, lines[0].at).into_any_element(),
+        Some(index)
+            if index + 1 < lines.len()
+                && position > lines[index].end + Duration::from_secs(1)
+                && lines[index + 1].at.saturating_sub(lines[index].end)
+                    > Duration::from_secs(4) =>
+        {
+            interlude(position, lines[index].end, lines[index + 1].at).into_any_element()
+        }
+        Some(index) => stage_line(&lines[index], size, width).into_any_element(),
+    };
+    let mut foot: Vec<AnyElement> = Vec::new();
+    if let Some(index) = current {
+        let line = &lines[index];
+        if !line.translation.is_empty() {
+            foot.push(
+                div()
+                    .truncate()
+                    .text_size(px(18.))
+                    .font_semibold()
+                    .text_color(white(0.72))
+                    .child(line.translation.clone())
+                    .into_any_element(),
+            );
+        }
+        if let Some(next) = lines.get(index + 1) {
+            foot.push(
+                div()
+                    .truncate()
+                    .text_size(px(14.))
+                    .text_color(white(0.32))
+                    .child(next.text.clone())
+                    .into_any_element(),
+            );
+        }
+    }
+    area.child(main).when(!foot.is_empty(), |area| {
+        area.child(
+            v_flex()
+                .w_full()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(8.))
+                .pb(px(24.))
+                .children(foot),
+        )
+    })
+}
+
+/// One line, large, to one side or the middle as MyGo scatters each.
+fn stage_line(line: &Line, size: f32, width: f32) -> Div {
+    let seed = line.at.as_millis() as usize;
+    let text = div()
+        .w_full()
+        .text_size(px(size))
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .line_height(px(size * 1.2))
+        .text_color(white(0.95))
+        .child(line.text.clone());
+    let text = match seed % 3 {
+        0 => text.text_left(),
+        1 => text.text_center(),
+        _ => text.text_right(),
+    };
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .justify_center()
+        .px(px(width * 0.1))
+        .child(text)
+}
+
+/// Three dots breathing through a break, filling as the next line nears.
+fn interlude(position: Duration, from: Duration, to: Duration) -> Div {
+    let span = to.saturating_sub(from).as_secs_f32().max(0.1);
+    let progress = (position.saturating_sub(from).as_secs_f32() / span).clamp(0., 1.);
+    let dots: Vec<AnyElement> = (0..3)
+        .map(|index| {
+            let lit = (progress * 3. - index as f32).clamp(0., 1.);
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(white(0.2 + 0.7 * lit))
+                .into_any_element()
+        })
+        .collect();
+    h_flex()
+        .flex_1()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(px(18.))
+        .children(dots)
 }
 
 /// The slim bar along the foot of the stage: what plays, where it is, and the
@@ -839,97 +959,291 @@ fn stage_bar(
         .into_any_element()
 }
 
-/// The wall: every cover in the queue, the song playing over them.
+/// The wall's covers, the gaps between them, and how far one is from the
+/// next, as MyGo lays them out.
+const WALL_TILE: f32 = 112.;
+const WALL_GAP: f32 = 14.;
+const WALL_PITCH: f32 = WALL_TILE + WALL_GAP;
+
+/// The wall: the song playing over every cover in the queue, which the
+/// pointer moves every way.
+#[allow(clippy::too_many_arguments)]
 fn wall(
+    view: &mut AppView,
     snapshot: &Snapshot,
     player: &Player,
     theme: &Theme,
     lang: Language,
+    width: f32,
+    height: f32,
+    window: &Window,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
+    // The song starts under the tabs, which are over its left, and takes
+    // a little under two fifths of the window.
+    let song_height = (height * 0.36).clamp(200., 320.);
+    let queue = snapshot.queue.len();
+    let cols = wall_columns(queue, width);
+    let rows = queue.div_ceil(cols);
+    let plane_width = cols as f32 * WALL_PITCH - WALL_GAP;
+    // A wall narrower than its room keeps in the middle; a wider one
+    // starts at the same edge, and the pointer moves it on.
+    let pad = ((width - plane_width) / 2.).max(48.);
+    let mut lines: Vec<AnyElement> = Vec::with_capacity(rows);
+    for row in 0..rows {
+        let tiles: Vec<AnyElement> = (0..cols)
+            .map(|col| row * cols + col)
+            .take_while(|&index| index < queue)
+            .map(|index| wall_tile(snapshot, index, player))
+            .collect();
+        lines.push(
+            h_flex()
+                .flex_shrink_0()
+                .gap(px(WALL_GAP))
+                .children(tiles)
+                .into_any_element(),
+        );
+    }
+    let grid = v_flex()
+        .id("np-wall")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .gap(px(WALL_GAP))
+        .items_start()
+        .pt(px(36.))
+        .pb(px(16.))
+        .pl(px(pad))
+        .pr(px(pad))
+        .track_scroll(&view.wall_scroll)
+        .overflow_scrollbar()
+        .children(lines);
+    // The song the wall shows stays in the middle of it, and the next one
+    // takes the last one's place.
+    center_wall(view, snapshot, cols, window, cx);
     v_flex()
         .flex_1()
         .min_h_0()
         .w_full()
         .pt(px(NP_TABS_HEIGHT))
-        .child(
-            v_flex()
-                .w_full()
-                .px(px(72.))
-                .child(wall_heading(snapshot, theme, lang)),
-        )
-        .child(
-            v_flex()
-                .id("np-wall")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .px(px(72.))
-                .pt(px(18.))
-                .overflow_y_scrollbar()
-                .child(
-                    h_flex().flex_wrap().w_full().gap(px(14.)).children(
-                        (0..snapshot.queue.len())
-                            .map(|index| wall_tile(snapshot, index, theme, player))
-                            .collect::<Vec<_>>(),
-                    ),
-                ),
-        )
-        .child(stage_bar(snapshot, player, theme, cx))
+        .child(wall_song(snapshot, lang, song_height))
+        .child(grid)
+        .child(wall_bar(snapshot, player, theme, cx))
         .into_any_element()
 }
 
-/// The song playing, over the wall: its name, and the line sung.
-fn wall_heading(snapshot: &Snapshot, theme: &Theme, lang: Language) -> AnyElement {
+/// How many covers wide the wall is: as many as fit, or fewer for a short
+/// queue, and wider than fits for a long one, as MyGo makes it.
+fn wall_columns(count: usize, width: f32) -> usize {
+    if count == 0 {
+        return 1;
+    }
+    let fit = (((width - 2. * 48. + WALL_GAP) / WALL_PITCH).floor() as usize).max(1);
+    let wanting = (count as f32 * 2.5).sqrt().ceil() as usize;
+    count.min(fit).max(wanting).clamp(1, count)
+}
+
+/// The cover of the song playing in the queue, if any.
+fn playing_index(snapshot: &Snapshot) -> Option<usize> {
+    if snapshot.at < 0 {
+        return None;
+    }
+    snapshot.order.get(snapshot.at as usize).copied()
+}
+
+/// Brings the cover playing to the middle of the wall, once for each song,
+/// as near as the wall goes.
+fn center_wall(
+    view: &mut AppView,
+    snapshot: &Snapshot,
+    cols: usize,
+    window: &Window,
+    cx: &mut Context<AppView>,
+) {
+    let Some(track) = snapshot.track.as_ref() else {
+        return;
+    };
+    let key = format!("{}\0{}", track.source.clone().unwrap_or_default(), track.id);
+    if view.wall_at.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let Some(index) = playing_index(snapshot) else {
+        view.wall_at = Some(key);
+        return;
+    };
+    let bounds = view.wall_scroll.bounds();
+    if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+        cx.defer_in(window, |_, _, cx| cx.notify());
+        return;
+    }
+    let row = index / cols;
+    let Some(row_bounds) = view.wall_scroll.bounds_for_item(row) else {
+        cx.defer_in(window, |_, _, cx| cx.notify());
+        return;
+    };
+    let max = view.wall_scroll.max_offset();
+    let base = view.wall_scroll.offset();
+    let tile_x = row_bounds.origin.x + px((index % cols) as f32 * WALL_PITCH);
+    let x = base.x + bounds.origin.x + bounds.size.width / 2. - tile_x - px(WALL_TILE / 2.);
+    let y = base.y + bounds.origin.y + bounds.size.height / 2.
+        - row_bounds.origin.y
+        - px(WALL_TILE / 2.);
+    view.wall_scroll.set_offset(Point {
+        x: x.max(-max.x).min(px(0.)),
+        y: y.max(-max.y).min(px(0.)),
+    });
+    view.wall_at = Some(key);
+}
+
+/// The song playing, over the wall: its cover, its name, and the line sung
+/// with the one coming next.
+fn wall_song(snapshot: &Snapshot, lang: Language, height: f32) -> AnyElement {
     let track = snapshot.track.as_ref();
     let title = track
         .map(|track| track.name.clone())
         .unwrap_or_else(|| i18n::tr(lang, "Nothing playing").into());
     let artists = track.map(|track| track.artist_names()).unwrap_or_default();
-    let line = snapshot
+    let cover = height - 48.;
+    let picture = track
+        .and_then(|track| track.album.image_url.clone())
+        .filter(|url| !url.is_empty())
+        .map(|url| {
+            img(crate::artwork(&url))
+                .size(px(cover))
+                .rounded(px(16.))
+                .into_any_element()
+        })
+        .unwrap_or_else(|| {
+            div()
+                .size(px(cover))
+                .flex_shrink_0()
+                .rounded(px(16.))
+                .bg(white(0.08))
+                .into_any_element()
+        });
+    let (sung, next) = snapshot
         .lyrics
         .as_ref()
         .filter(|lines| !lines.is_empty())
-        .map(|lines| lines[current_line(lines, snapshot.position)].text.clone())
+        .map(|lines| {
+            let current = usize::try_from(jiyin_lyrics::index(lines, snapshot.position)).ok();
+            match current {
+                Some(index) => (
+                    lines[index].text.clone(),
+                    lines
+                        .get(index + 1)
+                        .map(|line| line.text.clone())
+                        .unwrap_or_default(),
+                ),
+                None => (String::new(), String::new()),
+            }
+        })
         .unwrap_or_default();
-    v_flex()
-        .w_full()
+    let mut column = v_flex()
+        .w(px(440.))
+        .flex_shrink(1.0)
+        .min_w_0()
         .gap(px(4.))
         .child(
             div()
                 .truncate()
                 .text_size(px(26.))
-                .font_bold()
-                .text_color(theme.foreground)
+                .font_weight(FontWeight::EXTRA_BOLD)
+                .text_color(white(1.0))
                 .child(title),
         )
         .child(
             div()
                 .truncate()
                 .text_size(px(14.))
-                .text_color(theme.muted_foreground)
+                .text_color(white(0.6))
                 .child(artists),
-        )
-        .children((!line.is_empty()).then(|| {
+        );
+    if !sung.is_empty() {
+        column = column.child(
             div()
-                .truncate()
+                .w_full()
                 .mt(px(14.))
                 .text_size(px(17.))
                 .font_bold()
                 .text_color(white(0.85))
-                .child(line)
-        }))
+                .child(sung),
+        );
+    }
+    if !next.is_empty() {
+        column = column.child(
+            div()
+                .truncate()
+                .text_size(px(14.))
+                .font_semibold()
+                .text_color(white(0.38))
+                .child(next),
+        );
+    }
+    h_flex()
+        .w_full()
+        .h(px(height))
+        .flex_shrink_0()
+        .px(px(72.))
+        .gap(px(36.))
+        .justify_center()
+        .items_center()
+        .child(picture)
+        .child(column)
+        .into_any_element()
+}
+
+/// The controls along the foot of the wall: where the song is, the transport
+/// between how far it has gone and how far it has left.
+fn wall_bar(
+    snapshot: &Snapshot,
+    player: &Player,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let accent = lighten(theme.primary, 0.35);
+    let remaining = snapshot.duration.saturating_sub(snapshot.position);
+    v_flex()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(48.))
+        .pb(px(24.))
+        .gap(px(10.))
+        .child(scrubber(snapshot, 14., accent, cx))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(14.))
+                .items_center()
+                .child(
+                    h_flex().flex_1().min_w_0().child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(white(0.5))
+                            .child(crate::clock(snapshot.position.as_millis() as i64)),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(controls(snapshot, player, white(1.0), 22.)),
+                )
+                .child(
+                    h_flex().flex_1().min_w_0().justify_end().child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(white(0.5))
+                            .child(format!("-{}", crate::clock(remaining.as_millis() as i64))),
+                    ),
+                ),
+        )
         .into_any_element()
 }
 
 /// One cover on the wall: a click plays it, and the one playing is ringed.
-fn wall_tile(snapshot: &Snapshot, index: usize, theme: &Theme, player: &Player) -> AnyElement {
+fn wall_tile(snapshot: &Snapshot, index: usize, player: &Player) -> AnyElement {
     let track = &snapshot.queue[index];
-    let playing = snapshot.at >= 0
-        && snapshot
-            .order
-            .get(snapshot.at as usize)
-            .is_some_and(|&at| at == index);
+    let playing = playing_index(snapshot) == Some(index);
     let jump = !playing && !track.unavailable;
     let player = player.clone();
     let picture = match track
@@ -939,20 +1253,20 @@ fn wall_tile(snapshot: &Snapshot, index: usize, theme: &Theme, player: &Player) 
         .filter(|url| !url.is_empty())
     {
         Some(url) => img(crate::artwork(url))
-            .size(px(112.))
+            .size(px(WALL_TILE))
             .rounded(px(12.))
             .into_any_element(),
         None => div()
-            .size(px(112.))
+            .size(px(WALL_TILE))
             .rounded(px(12.))
-            .bg(theme.muted)
+            .bg(white(0.08))
             .flex()
             .items_center()
             .justify_center()
             .child(
                 Icon::new(IconName::Music)
                     .size(px(28.))
-                    .text_color(theme.muted_foreground),
+                    .text_color(white(0.5)),
             )
             .into_any_element(),
     };
@@ -960,11 +1274,11 @@ fn wall_tile(snapshot: &Snapshot, index: usize, theme: &Theme, player: &Player) 
         .id(("np-wall-tile", index))
         .flex_shrink_0()
         .rounded(px(12.))
-        .when(playing, |tile| tile.border_2().border_color(theme.primary))
+        .when(playing, |tile| tile.border_2().border_color(white(0.9)))
         .when(!playing, |tile| {
             tile.cursor_pointer().hover(|tile| tile.opacity(0.82))
         })
-        .when(track.unavailable, |tile| tile.opacity(0.42))
+        .when(track.unavailable, |tile| tile.opacity(0.4))
         .child(picture)
         .on_click(move |_, _, _| {
             if jump {
@@ -1075,86 +1389,4 @@ fn queue_row(
             }
         })
         .into_any_element()
-}
-
-/// The words around where the track is, for the stage: the line singing, its
-/// neighbours, and its translation.
-fn words(
-    snapshot: &Snapshot,
-    theme: &Theme,
-    language: Language,
-    span: usize,
-    singing_size: f32,
-    rest_size: f32,
-) -> AnyElement {
-    let text_message = |text: &str| {
-        div()
-            .text_size(px(18.))
-            .text_color(theme.muted_foreground)
-            .child(text.to_string())
-            .into_any_element()
-    };
-    let Some(lines) = &snapshot.lyrics else {
-        return text_message(if snapshot.lyrics_loaded {
-            i18n::tr(language, "No lyrics")
-        } else {
-            i18n::tr(language, "Lyrics will show here.")
-        });
-    };
-    if lines.is_empty() {
-        return text_message(i18n::tr(language, "No lyrics"));
-    }
-    let at = current_line(lines, snapshot.position);
-    let from = at.saturating_sub(span);
-    let to = (at + span + 1).min(lines.len());
-    let rows: Vec<AnyElement> = (from..to)
-        .map(|index| {
-            let line = &lines[index];
-            let singing = index == at;
-            v_flex()
-                .w_full()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(px(if singing { singing_size } else { rest_size }))
-                        .font_bold()
-                        .text_color(if singing {
-                            white(1.0)
-                        } else {
-                            white(0.28)
-                        })
-                        .child(line.text.clone()),
-                )
-                .children((!line.translation.is_empty()).then(|| {
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(px(16.))
-                        .text_color(white(0.7))
-                        .child(line.translation.clone())
-                }))
-                .into_any_element()
-        })
-        .collect();
-    v_flex()
-        .w_full()
-        .gap(px(16.))
-        .items_center()
-        .children(rows)
-        .into_any_element()
-}
-
-/// Which line is sung at `position`, or the first with nothing sung yet.
-fn current_line(lines: &[Line], position: Duration) -> usize {
-    let mut at = 0;
-    for (index, line) in lines.iter().enumerate() {
-        if line.at <= position {
-            at = index;
-        } else {
-            break;
-        }
-    }
-    at
 }

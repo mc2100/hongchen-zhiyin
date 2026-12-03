@@ -63,3 +63,6 @@ derivative work and is distributed under the same license.
 - M15: what the pointer found broken — Settings opens once the page it draws on has stopped
   updating, Now Playing's close and window buttons answer where they are drawn, and the sidebar
   lists the source's playlists under My Playlists and Saved Playlists — done.
+- M16: the stage and the wall as MyGo draws them — one line at a time over the stage with the
+  translation and the line coming next along its foot, the wall a plane of 112 covers with the
+  song playing over them and its own bar, brought to the cover playing when it opens — done.

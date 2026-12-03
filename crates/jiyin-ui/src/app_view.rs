@@ -63,6 +63,9 @@ pub struct AppView {
     pub(crate) now_lyric_track: String,
     /// The line last brought a third of the way down.
     pub(crate) now_lyric_at: Option<usize>,
+    /// Where the wall is scrolled, and the song it last brought to the middle.
+    pub(crate) wall_scroll: ScrollHandle,
+    pub(crate) wall_at: Option<String>,
     /// What is typed in the search field atop the sidebar.
     pub(crate) search: Entity<InputState>,
     _search_subscription: Subscription,
@@ -231,6 +234,8 @@ impl AppView {
             now_scroll: ScrollHandle::new(),
             now_lyric_track: String::new(),
             now_lyric_at: None,
+            wall_scroll: ScrollHandle::new(),
+            wall_at: None,
             search,
             _search_subscription: subscription,
             generation: 0,
