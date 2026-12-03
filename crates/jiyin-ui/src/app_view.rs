@@ -81,6 +81,11 @@ pub struct AppView {
     system_language: &'static str,
     /// The search last made, which the sidebar keeps a way back to.
     pub(crate) last_search: Option<Route>,
+    /// The playlists the source has, which the sidebar lists.
+    pub(crate) playlists: Vec<Playlist>,
+    pub(crate) mine_collapsed: bool,
+    pub(crate) saved_collapsed: bool,
+    lists_generation: u64,
     _appearance: Subscription,
     /// The text settings sources asked for.
     pub(crate) setting_inputs: Vec<SettingInput>,
@@ -237,6 +242,10 @@ impl AppView {
             lang,
             system_language,
             last_search: None,
+            playlists: Vec::new(),
+            mine_collapsed: false,
+            saved_collapsed: false,
+            lists_generation: 0,
             _appearance: appearance,
             setting_inputs,
             _setting_inputs: setting_subscriptions,
@@ -245,6 +254,7 @@ impl AppView {
         };
         view.apply_appearance(window, cx);
         view.load(cx);
+        view.load_playlists(cx);
         view
     }
 
@@ -374,29 +384,38 @@ impl AppView {
             self.settings_window = None;
         }
         let app = cx.entity();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(
-                None,
-                size(px(780.), px(640.)),
-                cx,
-            )),
-            window_min_size: Some(size(px(640.), px(420.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(i18n::tr(self.lang, "Settings").into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            app_owns_titlebar_drag: true,
-            ..WindowOptions::default()
-        };
-        // The window reads the app's own settings and writes them through it,
-        // so both windows always show what was chosen.
-        let opened = gpui_kit::open_window(options, cx, move |_window, cx| {
-            cx.new(|cx| crate::settings_window::SettingsWindow::new(app.clone(), cx))
+        let title: SharedString = i18n::tr(self.lang, "Settings").into();
+        // The window is opened once this update is done: opening it draws it,
+        // and its first frame reads the app, which is being updated here.
+        cx.defer(move |cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(
+                    None,
+                    size(px(780.), px(640.)),
+                    cx,
+                )),
+                window_min_size: Some(size(px(640.), px(420.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.clone()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                app_owns_titlebar_drag: true,
+                ..WindowOptions::default()
+            };
+            // The window reads the app's own settings and writes them through
+            // it, so both windows always show what was chosen.
+            let read_by_window = app.clone();
+            let opened = gpui_kit::open_window(options, cx, move |_window, cx| {
+                cx.new(|cx| crate::settings_window::SettingsWindow::new(read_by_window.clone(), cx))
+            });
+            if let Ok((handle, _)) = opened {
+                app.update(cx, |view, cx| {
+                    view.settings_window = Some(handle);
+                    cx.notify();
+                });
+            }
         });
-        if let Ok((handle, _)) = opened {
-            self.settings_window = Some(handle);
-        }
     }
 
     /// Keeps where playback is, if it moved since last kept.
@@ -474,7 +493,9 @@ impl AppView {
         self.route = Route::Home;
         self.history.clear();
         self.forward.clear();
+        self.playlists.clear();
         self.load(cx);
+        self.load_playlists(cx);
         cx.notify();
     }
 
@@ -546,6 +567,33 @@ impl AppView {
         self.after_navigate(cx);
     }
 
+    /// Asks the source for its playlists, which the sidebar lists, off the UI
+    /// thread like a page.
+    pub(crate) fn load_playlists(&mut self, cx: &mut Context<Self>) {
+        let source = self.sources[self.active].clone();
+        if !source.can("playlists") {
+            return;
+        }
+        self.lists_generation += 1;
+        let generation = self.lists_generation;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { source.playlists() })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.lists_generation != generation {
+                    return;
+                }
+                if let Ok(lists) = result {
+                    view.playlists = lists;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Asks the source for the page, off the UI thread.
     fn load(&mut self, cx: &mut Context<Self>) {
         // The settings are the app's own, not a page a source answers.
@@ -588,7 +636,18 @@ impl AppView {
 fn load_page(source: &dyn Source, route: &Route) -> Result<PageData, String> {
     let reason = |error: jiyin_core::SourceError| error.reason_text().to_string();
     match route {
-        Route::Home => source.home().map(PageData::Browse).map_err(reason),
+        Route::Home => {
+            let page = match source.home() {
+                Ok(page) => page,
+                Err(error)
+                    if error.kind() == jiyin_core::SourceErrorKind::Unsupported =>
+                {
+                    Browse::default()
+                }
+                Err(error) => return Err(reason(error)),
+            };
+            Ok(PageData::Browse(home_lists(source, page)))
+        }
         Route::Browse(page) => source.browse(page).map(PageData::Browse).map_err(reason),
         Route::Liked => {
             let page = source.liked(0).map_err(reason)?;
@@ -611,6 +670,34 @@ fn load_page(source: &dyn Source, route: &Route) -> Result<PageData, String> {
         // Never asked of a source: the settings have no page to fetch.
         Route::Settings => Err("the settings are not a page of the source".into()),
     }
+}
+
+/// What Home shows when the source makes up none of it: what it played lately
+/// and its playlists, as `homePage` in `ui_pages.go` falls back.
+fn home_lists(source: &dyn Source, page: Browse) -> Browse {
+    if !page.sections.is_empty() {
+        return page;
+    }
+    let mut sections = Vec::new();
+    if let Ok(recent) = source.recent() {
+        if !recent.is_empty() {
+            sections.push(Section {
+                title: Some("Recently Played".into()),
+                tracks: recent,
+                ..Section::default()
+            });
+        }
+    }
+    if let Ok(playlists) = source.playlists() {
+        if !playlists.is_empty() {
+            sections.push(Section {
+                title: Some("Playlists".into()),
+                playlists,
+                ..Section::default()
+            });
+        }
+    }
+    Browse { sections, ..page }
 }
 
 /// The first track of a list that can play, or 0.
@@ -793,8 +880,13 @@ impl Render for AppView {
                             .child(home::render(self, window, cx))
                             // The strip over the page, and the player under
                             // it, float over what scrolls: the content goes
-                            // under both, as MyGo draws them.
-                            .child(page_top(self, window, cx))
+                            // under both, as MyGo draws them. Now Playing
+                            // covers the strip, so it is not drawn under it:
+                            // its window buttons would answer before the
+                            // view's own.
+                            .when(!self.now_playing, |panel| {
+                                panel.child(page_top(self, window, cx))
+                            })
                             .child(player_bar::render(self, cx)),
                     ),
             )

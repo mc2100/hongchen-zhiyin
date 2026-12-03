@@ -60,3 +60,6 @@ derivative work and is distributed under the same license.
 - M14: the pages at MyGo's measurements — the heading and the sections in their places, a song
   row 54 high with its cover and its album when the page has room, and cards so many to a row
   as the page fits, lifting under the pointer — done.
+- M15: what the pointer found broken — Settings opens once the page it draws on has stopped
+  updating, Now Playing's close and window buttons answer where they are drawn, and the sidebar
+  lists the source's playlists under My Playlists and Saved Playlists — done.

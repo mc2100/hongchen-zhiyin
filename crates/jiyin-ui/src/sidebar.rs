@@ -8,19 +8,44 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use jiyin_core::NavItem;
+use jiyin_core::{NavItem, Playlist};
 
 pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
     let theme = cx.theme().clone();
     let info = &view.infos[view.active];
-    let mut navigation: Vec<AnyElement> = info
+    let mut items: Vec<AnyElement> = info
         .navigation
         .iter()
         .map(|nav| nav_row(view, nav, &theme, cx))
         .collect();
     // What was last searched for keeps its way back, as MyGo keeps it.
     if let Some(route) = &view.last_search {
-        navigation.push(search_row(route.clone(), view, &theme, cx));
+        items.push(search_row(route.clone(), view, &theme, cx));
+    }
+    // The listener's playlists, as MyGo lists them under the navigation.
+    let mine: Vec<&Playlist> = view.playlists.iter().filter(|list| list.mine).collect();
+    let saved: Vec<&Playlist> = view.playlists.iter().filter(|list| !list.mine).collect();
+    if !mine.is_empty() {
+        items.extend(playlist_list(
+            "mine",
+            view.t("My Playlists"),
+            mine,
+            view.mine_collapsed,
+            view,
+            &theme,
+            cx,
+        ));
+    }
+    if !saved.is_empty() {
+        items.extend(playlist_list(
+            "saved",
+            view.t("Saved Playlists"),
+            saved,
+            view.saved_collapsed,
+            view,
+            &theme,
+            cx,
+        ));
     }
     let sources: Vec<AnyElement> = view
         .infos
@@ -36,7 +61,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .min_h_0()
         .px(px(14.))
         .gap_1()
-        .children(navigation)
+        .children(items)
         .overflow_y_scrollbar()
         .into_any_element();
 
@@ -208,6 +233,112 @@ fn nav_row(
         .child(div().truncate().child(title))
         .on_click(cx.listener(move |view, _, _, cx| view.go(target.clone(), cx)))
         .into_any_element()
+}
+
+/// The listener's playlists under a heading that folds them away, as
+/// `myPlaylists` in `ui_account.go` lists them.
+fn playlist_list(
+    id: &'static str,
+    title: &'static str,
+    lists: Vec<&Playlist>,
+    collapsed: bool,
+    view: &AppView,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> Vec<AnyElement> {
+    let faint = theme.muted_foreground.opacity(0.52);
+    let hover = theme.sidebar_accent;
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(
+        div()
+            .id(SharedString::from(format!("list-head-{id}")))
+            .h_flex()
+            .w_full()
+            .mt(px(18.))
+            .mb(px(6.))
+            .px(px(4.))
+            .h(px(26.))
+            .gap(px(6.))
+            .items_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |row| row.bg(hover))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .font_semibold()
+                    .text_color(faint)
+                    .child(title),
+            )
+            .child(
+                Icon::new(if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(px(12.))
+                .text_color(faint),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if id == "mine" {
+                    view.mine_collapsed = !view.mine_collapsed;
+                } else {
+                    view.saved_collapsed = !view.saved_collapsed;
+                }
+                cx.notify();
+            }))
+            .into_any_element(),
+    );
+    if collapsed {
+        return children;
+    }
+    for playlist in lists {
+        let route = Route::Playlist(playlist.id.clone());
+        let selected = view.route == route && !view.now_playing;
+        let hover = theme.sidebar_accent;
+        let id = SharedString::from(format!("playlist-{id}-{}", playlist.id));
+        let name = playlist.name.clone();
+        let image = playlist.image_url.clone();
+        let cover = match image.as_deref().filter(|url| !url.is_empty()) {
+            Some(url) => img(crate::artwork(url))
+                .size(px(22.))
+                .rounded(px(5.))
+                .into_any_element(),
+            None => div()
+                .size(px(22.))
+                .flex_shrink_0()
+                .rounded(px(5.))
+                .bg(theme.muted)
+                .into_any_element(),
+        };
+        children.push(
+            div()
+                .id(id.clone())
+                .h_flex()
+                .w_full()
+                .h(px(34.))
+                .px(px(8.))
+                .gap(px(10.))
+                .items_center()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .when(selected, |row| row.bg(theme.sidebar_accent))
+                .hover(move |row| row.bg(hover))
+                .text_size(px(13.))
+                .text_color(if selected {
+                    theme.primary
+                } else {
+                    theme.sidebar_foreground
+                })
+                .child(cover)
+                .child(div().truncate().child(name))
+                .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)))
+                .into_any_element(),
+        );
+    }
+    children
 }
 
 fn source_row(

@@ -135,11 +135,21 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
                 .size_full()
                 .child(
                     // The top strip drags the window; the chevron closes the
-                    // view, centered over it as MyGo draws it.
+                    // view, centered over it as MyGo draws it. The window
+                    // buttons take the strip's right end rather than float
+                    // over it, so a click there is theirs, not the dragging.
                     h_flex()
                         .h(px(TOP_BAR_HEIGHT))
                         .flex_shrink_0()
                         .items_center()
+                        .child(
+                            // As wide as the buttons on the right, so the
+                            // chevron stays over the middle of the window.
+                            div()
+                                .w(px(46. * 3.))
+                                .h_full()
+                                .window_control_area(WindowControlArea::Drag),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -171,20 +181,12 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
                                 .flex_1()
                                 .h_full()
                                 .window_control_area(WindowControlArea::Drag),
-                        ),
+                        )
+                        .children(crate::app_view::window_controls(window, &dark, cx)),
                 )
                 .child(body),
         )
         .child(tabs)
-        .child(
-            h_flex()
-                .absolute()
-                .top(px(0.))
-                .right(px(0.))
-                .h(px(TOP_BAR_HEIGHT))
-                .items_center()
-                .children(crate::app_view::window_controls(window, &dark, cx)),
-        )
         .into_any_element()
 }
 
