@@ -37,8 +37,12 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
         Some(PageData::Search(result)) => {
             children.push(search::render(result, view, width, &theme, cx))
         }
-        None if view.loading => children.push(notice(view.t("Loading…"), &theme)),
-        None if !view.error.is_empty() => children.push(notice(&view.error, &theme)),
+        None if view.loading => {
+            children.push(centered(view.t("Loading…"), false, view, &theme, cx))
+        }
+        None if !view.error.is_empty() => {
+            children.push(centered(&view.error, true, view, &theme, cx))
+        }
         None => {}
     }
     scroll_page(children)
@@ -630,6 +634,7 @@ fn track_row(
     let album_link = (can_album && !album_id.is_empty()).then(|| album_id.clone());
     let credit_color = theme.muted_foreground;
     let credit_hover = theme.foreground;
+    let group = SharedString::from(format!("track-row-{index}"));
     // A song's artists are links to their pages, as `artistLinks` in
     // `ui_artist.go` draws them, and so is the album beside them.
     let mut credits: Vec<AnyElement> = Vec::new();
@@ -672,6 +677,9 @@ fn track_row(
     let current = playing
         .map(|playing| playing.id == track.id && playing.source == track.source)
         .unwrap_or(false);
+    // Under the pointer its number gives way to a play mark, as `trackRow`
+    // in `ui_pages.go` shows one.
+    let show_play = !current && !track.unavailable;
     let name = if current {
         theme.primary
     } else {
@@ -680,6 +688,7 @@ fn track_row(
     let faint = theme.muted_foreground.opacity(0.52);
     h_flex()
         .id(("track", index))
+        .group(group.clone())
         .w_full()
         .h(px(54.))
         .px(px(12.))
@@ -695,9 +704,36 @@ fn track_row(
                 .w(px(26.))
                 .flex()
                 .justify_center()
-                .text_size(px(13.))
-                .text_color(faint)
-                .child((index + 1).to_string()),
+                .relative()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(faint)
+                        .when(show_play, |number| {
+                            number.group_hover(group.clone(), |number| number.opacity(0.))
+                        })
+                        .child((index + 1).to_string()),
+                )
+                .when(show_play, |cell| {
+                    cell.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(0.)
+                            .group_hover(group.clone(), |icon| icon.opacity(1.))
+                            .child(
+                                Icon::new(IconName::Play)
+                                    .size(px(13.))
+                                    .text_color(theme.foreground),
+                            ),
+                    )
+                }),
         )
         .when(covers, |row| {
             row.child(match cover.as_deref().filter(|url| !url.is_empty()) {
@@ -768,11 +804,47 @@ fn track_row(
         .into_any_element()
 }
 
+/// Says a list has nothing in it, as `empty` in `ui_artist.go` does.
 pub(crate) fn notice(message: &str, theme: &Theme) -> AnyElement {
     div()
-        .py_8()
-        .text_sm()
+        .py(px(40.))
+        .w_full()
+        .text_size(px(13.))
         .text_color(theme.muted_foreground)
+        .text_center()
         .child(message.to_string())
+        .into_any_element()
+}
+
+/// Centers what a page says in place of its content, with a way to try again,
+/// as `centered` in `ui_main.go` does.
+fn centered(
+    message: &str,
+    retry: bool,
+    view: &AppView,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .items_center()
+        .justify_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .max_w(px(520.))
+                .text_center()
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child(message.to_string()),
+        )
+        .when(retry, |column| {
+            column.child(
+                Button::new("retry-page")
+                    .label(view.t("Retry"))
+                    .on_click(cx.listener(|view, _, _, cx| view.retry_page(cx))),
+            )
+        })
         .into_any_element()
 }

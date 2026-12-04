@@ -646,6 +646,12 @@ impl AppView {
         .detach();
     }
 
+    /// Asks the source again for the page showing, as a page that would not
+    /// load offers.
+    pub(crate) fn retry_page(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
+    }
+
     /// Asks the source for the page after the search showing, which the foot
     /// of its list does while there is more.
     pub(crate) fn load_more_search(&mut self, cx: &mut Context<Self>) {

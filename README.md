@@ -72,3 +72,6 @@ derivative work and is distributed under the same license.
 - M18: what a song's credits open — a song's artists and the album beside it open their pages, as
   an album's artists do; an album's page keeps no album column, and an artist's page shows their
   albums by the year alone — done.
+- M19: a page with nothing, and one that would not load — the empty words at MyGo's size and place,
+  a failure said in the middle with a way to try again, and a song's number turning into a play
+  mark under the pointer — done.
