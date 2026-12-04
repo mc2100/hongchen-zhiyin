@@ -81,3 +81,6 @@ derivative work and is distributed under the same license.
 - M21: the buttons that keep an album or follow an artist — Save and Follow at the head of their
   pages, turned to Saved and Following at once and going back if the source refuses, in MyGo's
   36-high pill — done.
+- M22: the search field atop the sidebar — 32 high in MyGo's rounded field, the magnifier under
+  its start and a clear button at its end, a list of the searches before when it is empty and of
+  what the query may be after once typing pauses, kept in the settings — done.

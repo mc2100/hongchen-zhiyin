@@ -89,6 +89,17 @@ pub struct AppView {
     system_language: &'static str,
     /// The search last made, which the sidebar keeps a way back to.
     pub(crate) last_search: Option<Route>,
+    /// Whether the search field has the listener's focus, and whether the
+    /// list under it is showing.
+    pub(crate) search_focused: bool,
+    pub(crate) search_open: bool,
+    /// Where the field is drawn, so the list opens under it.
+    pub(crate) search_bounds: Option<Bounds<Pixels>>,
+    /// What the source says a search being typed may be after, and for which
+    /// query it said so.
+    pub(crate) suggestions: Vec<String>,
+    pub(crate) suggest_query: String,
+    suggest_generation: u64,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
@@ -266,6 +277,12 @@ impl AppView {
             lang,
             system_language,
             last_search: None,
+            search_focused: false,
+            search_open: false,
+            search_bounds: None,
+            suggestions: Vec::new(),
+            suggest_query: String::new(),
+            suggest_generation: 0,
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,
@@ -634,6 +651,9 @@ impl AppView {
                 .placeholder(i18n::tr(lang, "Search"))
         });
         self._search_subscription = subscribe_search(&self.search, window, cx);
+        self.search_focused = false;
+        self.search_open = false;
+        self.dismiss_suggestions();
         cx.notify();
     }
 
@@ -825,6 +845,15 @@ impl AppView {
 
     /// Searches for what was typed, of the kind last searched for.
     pub(crate) fn search(&mut self, query: String, cx: &mut Context<Self>) {
+        let query = query.trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        // A search submitted is kept among the searches before.
+        self.settings.remember_search(&query);
+        self.settings.save();
+        self.dismiss_suggestions();
+        self.search_open = false;
         let kind = match &self.route {
             Route::Search { kind, .. } => *kind,
             _ => SearchKind::Tracks,
@@ -838,6 +867,103 @@ impl AppView {
             return;
         }
         self.go(route, cx);
+    }
+
+    /// Asks the source, once typing pauses, what `query` may be after, as
+    /// `suggest` in `ui_suggest.go` does.
+    pub(crate) fn suggest(&mut self, query: &str, cx: &mut Context<Self>) {
+        if query == self.suggest_query {
+            return;
+        }
+        self.dismiss_suggestions();
+        self.suggest_query = query.to_string();
+        let source = self.sources[self.active].clone();
+        if !source.can("suggest") {
+            return;
+        }
+        self.suggest_generation += 1;
+        let generation = self.suggest_generation;
+        let query = query.to_string();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(220))
+                .await;
+            let asked = query.clone();
+            let result = cx
+                .background_spawn(async move { source.suggest(&asked) })
+                .await;
+            this.update(cx, |view, cx| {
+                // Typed on, or searched since.
+                if view.suggest_generation != generation || view.suggest_query != query {
+                    return;
+                }
+                if let Ok(items) = result {
+                    view.suggestions = items.into_iter().take(10).collect();
+                } else {
+                    view.suggestions.clear();
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Forgets the suggestions for a search that is no longer being typed.
+    pub(crate) fn dismiss_suggestions(&mut self) {
+        self.suggest_generation += 1;
+        self.suggest_query.clear();
+        self.suggestions.clear();
+    }
+
+    /// Clears what was typed and the way back to what it found, as
+    /// `clearSearch` in `ui_main.go` does.
+    pub(crate) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.last_search = None;
+        self.dismiss_suggestions();
+        self.search_open = false;
+        if matches!(self.route, Route::Search { .. }) && !self.now_playing {
+            self.go(Route::Home, cx);
+        }
+        cx.notify();
+    }
+
+    /// Forgets every search before.
+    pub(crate) fn clear_search_history(&mut self, cx: &mut Context<Self>) {
+        self.settings.clear_search_history();
+        self.settings.save();
+        self.search_open = false;
+        cx.notify();
+    }
+
+    /// Takes an option chosen in the search field's list: a search from the
+    /// history, a suggestion, the typed query, or forgetting the history.
+    pub(crate) fn choose_search(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if key == "clear" {
+            self.clear_search_history(cx);
+            return;
+        }
+        let query = if let Some(history) = key.strip_prefix("history:") {
+            history.to_string()
+        } else if let Some(suggestion) = key.strip_prefix("suggest:") {
+            suggestion.to_string()
+        } else {
+            self.search.read(cx).value().trim().to_string()
+        };
+        if query.is_empty() {
+            return;
+        }
+        self.search
+            .update(cx, |state, cx| state.set_value(query.clone(), window, cx));
+        self.search(query, cx);
+        cx.notify();
     }
 
     /// Goes to the page back left, as a forward button does.
@@ -1089,19 +1215,46 @@ fn write_session_file(path: &Path, json: &str) -> bool {
     std::fs::write(&part, json).is_ok() && std::fs::rename(&part, path).is_ok()
 }
 
-/// Pressing enter in the search field asks the source, and shows what it
-/// found.
+/// What happens as the listener types in, focuses and leaves the search
+/// field: it asks for suggestions, and pressing enter searches.
 fn subscribe_search(
     search: &Entity<InputState>,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> Subscription {
-    cx.subscribe_in(search, window, |view, state, event, _, cx| {
-        if matches!(event, InputEvent::PressEnter { .. }) {
+    cx.subscribe_in(search, window, |view, state, event, _, cx| match event {
+        InputEvent::Focus => {
+            view.search_focused = true;
+            view.search_open = true;
+            let query = state.read(cx).value().trim().to_string();
+            if !query.is_empty() {
+                view.suggest(&query, cx);
+            }
+            cx.notify();
+        }
+        InputEvent::Blur => {
+            view.search_focused = false;
+            view.search_open = false;
+            cx.notify();
+        }
+        InputEvent::Change => {
+            let query = state.read(cx).value().trim().to_string();
+            view.search_open = true;
+            if query.is_empty() {
+                view.dismiss_suggestions();
+            } else {
+                view.suggest(&query, cx);
+            }
+            cx.notify();
+        }
+        InputEvent::PressEnter { .. } => {
             let query = state.read(cx).value().trim().to_string();
             if !query.is_empty() {
                 view.search(query, cx);
             }
+            view.dismiss_suggestions();
+            view.search_open = false;
+            cx.notify();
         }
     })
 }

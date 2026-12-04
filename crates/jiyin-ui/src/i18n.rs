@@ -13,6 +13,10 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "General" => "通用",
         "Sources" => "来源",
         "Search" => "搜索",
+        "Clear Search" => "清除搜索",
+        "Recent Searches" => "最近搜索",
+        "Clear Recent Searches" => "清除最近搜索",
+        "Suggestions" => "搜索建议",
         "Home" => "首页",
         "Liked Songs" => "喜欢的音乐",
         "Search Results" => "搜索结果",
@@ -64,6 +68,16 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "On" => "开",
         "Off" => "关",
         _ => key,
+    }
+}
+
+/// The first suggestion of a search, which searches the query as typed, as
+/// `Tf("Search for “%s”", q)` writes it.
+pub fn search_for(language: Language, query: &str) -> String {
+    if language == Language::Chinese {
+        format!("搜索“{query}”")
+    } else {
+        format!("Search for “{query}”")
     }
 }
 
@@ -139,5 +153,10 @@ mod tests {
         assert_eq!(song_count(Language::Chinese, 3), "3 首歌曲");
         assert_eq!(song_count(Language::English, 1), "1 song");
         assert_eq!(album_count(Language::English, 2), "2 albums");
+        assert_eq!(
+            search_for(Language::English, "壱雫空"),
+            "Search for “壱雫空”"
+        );
+        assert_eq!(search_for(Language::Chinese, "壱雫空"), "搜索“壱雫空”");
     }
 }

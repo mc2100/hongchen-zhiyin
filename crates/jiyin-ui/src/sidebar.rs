@@ -65,6 +65,18 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .overflow_y_scrollbar()
         .into_any_element();
 
+    // The list under the search field, once there is something to list and
+    // the field is drawn where the last frame left it.
+    let query = view.search.read(cx).value().trim().to_string();
+    let show_list =
+        view.search_open && (!query.is_empty() || !view.settings.search_history.is_empty());
+    let popup = if show_list {
+        view.search_bounds
+            .map(|bounds| deferred(search_popup(view, &query, bounds, &theme, cx)))
+    } else {
+        None
+    };
+
     v_flex()
         .w(px(SIDEBAR_WIDTH))
         .h_full()
@@ -110,8 +122,8 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .child(
             div()
                 .px(px(14.))
-                .pb_2()
-                .child(Input::new(&view.search).w_full()),
+                .pb(px(14.))
+                .child(search_field(view, &theme, cx)),
         )
         .child(navigation_list)
         .child(
@@ -124,6 +136,242 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                 .border_color(theme.sidebar_border)
                 .child(settings_row(view, &theme, cx)),
         )
+        .when_some(popup, |root, popup| root.child(popup))
+}
+
+/// The search field atop the sidebar, with the icon it starts with and the
+/// button that clears it, as `searchField` in `ui_suggest.go` draws it.
+fn search_field(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let query = view.search.read(cx).value().trim().to_string();
+    let clearable = !query.is_empty() || view.last_search.is_some();
+    let focused = view.search_focused;
+    let accent = theme.primary;
+    let entity = cx.entity();
+    div()
+        .id("search-field")
+        .relative()
+        .h(px(32.))
+        .rounded(px(9.))
+        .border_1()
+        .flex()
+        .items_center()
+        .when(focused, |field| {
+            field
+                .bg(theme.background)
+                .border_color(accent.opacity(0.6))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), accent.opacity(0.25))
+                        .blur_radius(px(0.))
+                        .spread_radius(px(3.)),
+                ])
+        })
+        .when(!focused, |field| {
+            field.bg(theme.muted).border_color(theme.border)
+        })
+        // The field is where the list under it is anchored.
+        .on_prepaint(move |bounds, _, cx| {
+            entity.update(cx, |view, _| view.search_bounds = Some(bounds));
+        })
+        .child(
+            Input::new(&view.search)
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+                .pl(px(31.))
+                .pr(px(if clearable { 28. } else { 10. }))
+                .text_size(px(13.))
+                .w_full(),
+        )
+        .child(
+            Icon::new(IconName::Search)
+                .size(px(14.))
+                .text_color(theme.muted_foreground)
+                .absolute()
+                .left(px(10.))
+                .top(px(8.)),
+        )
+        .when(clearable, |field| {
+            field.child(clear_search_button(theme, cx))
+        })
+        .into_any_element()
+}
+
+/// The button that clears the search, as NSSearchField ends in one.
+fn clear_search_button(theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let faint = theme.muted_foreground.opacity(0.52);
+    let muted = theme.muted_foreground;
+    let ink = theme.background;
+    div()
+        .id("clear-search")
+        .absolute()
+        .right(px(4.))
+        .top(px(4.))
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_click(cx.listener(|view, _, window, cx| view.clear_search(window, cx)))
+        .child(
+            div()
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .bg(faint)
+                .hover(move |circle| circle.bg(muted))
+                .child(Icon::new(IconName::X).size(px(8.)).text_color(ink)),
+        )
+        .into_any_element()
+}
+
+/// The list under the search field: the searches before while it is empty,
+/// and what the query may be after while it is not.
+fn search_popup(
+    view: &AppView,
+    query: &str,
+    bounds: Bounds<Pixels>,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let (fill, edge) = popover_colors(theme);
+    let mut options: Vec<AnyElement> = Vec::new();
+    if query.is_empty() {
+        options.push(popup_header(view.t("Recent Searches"), theme));
+        for history in &view.settings.search_history {
+            options.push(popup_option(
+                format!("history:{history}"),
+                history.clone(),
+                false,
+                theme,
+                cx,
+            ));
+        }
+        options.push(popup_separator(edge));
+        options.push(popup_option(
+            "clear".to_string(),
+            view.t("Clear Recent Searches").to_string(),
+            false,
+            theme,
+            cx,
+        ));
+    } else {
+        // The query first, which Enter searches as typed.
+        options.push(popup_option(
+            "query".to_string(),
+            crate::i18n::search_for(view.lang, query),
+            true,
+            theme,
+            cx,
+        ));
+        if view.suggest_query == query && !view.suggestions.is_empty() {
+            options.push(popup_separator(edge));
+            for item in &view.suggestions {
+                options.push(popup_option(
+                    format!("suggest:{item}"),
+                    item.clone(),
+                    false,
+                    theme,
+                    cx,
+                ));
+            }
+        }
+    }
+    v_flex()
+        .absolute()
+        .left(bounds.origin.x)
+        .top(bounds.bottom() + px(6.))
+        .w(bounds.size.width)
+        .p(px(5.))
+        .gap(px(1.))
+        .rounded(px(12.))
+        .bg(fill)
+        .border_1()
+        .border_color(edge)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(8.), ink(0, 0, 0, 0.2))
+                .blur_radius(px(12.))
+                .spread_radius(px(-4.)),
+        ])
+        .occlude()
+        .children(options)
+        .into_any_element()
+}
+
+fn popup_header(label: &'static str, theme: &Theme) -> AnyElement {
+    div()
+        .pt(px(4.))
+        .pb(px(2.))
+        .px(px(8.))
+        .text_size(px(11.))
+        .font_semibold()
+        .text_color(theme.muted_foreground.opacity(0.52))
+        .truncate()
+        .child(label)
+        .into_any_element()
+}
+
+fn popup_option(
+    key: String,
+    label: String,
+    strong: bool,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let press = theme.secondary_active;
+    let text = theme.foreground;
+    let click = key.clone();
+    div()
+        .id(SharedString::from(format!("search-option-{key}")))
+        .h_flex()
+        .h(px(26.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .items_center()
+        .cursor_pointer()
+        .hover(move |row| row.bg(press))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(13.))
+                .when(strong, |label| label.font_medium())
+                .text_color(text)
+                .child(label),
+        )
+        .on_click(cx.listener(move |view, _, window, cx| {
+            view.choose_search(&click, window, cx)
+        }))
+        .into_any_element()
+}
+
+fn popup_separator(edge: Hsla) -> AnyElement {
+    div()
+        .h(px(0.5))
+        .my(px(4.))
+        .mx(px(8.))
+        .bg(edge)
+        .into_any_element()
+}
+
+/// The colors of a popup surface, as `popoverColors` in `ui_kit.go` reads
+/// them.
+fn popover_colors(theme: &Theme) -> (Hsla, Hsla) {
+    if theme.background.l < 0.5 {
+        (Hsla::from(rgb(0x2b2b2e)), ink(255, 255, 255, 0.14))
+    } else {
+        (Hsla::from(rgb(0xf6f6f6)), ink(0, 0, 0, 0.12))
+    }
+}
+
+/// A color from its parts, as `ui.RGBA` reads them.
+fn ink(r: u32, g: u32, b: u32, a: f32) -> Hsla {
+    Hsla::from(Rgba {
+        r: r as f32 / 255.,
+        g: g as f32 / 255.,
+        b: b as f32 / 255.,
+        a,
+    })
 }
 
 /// The way back to what the last search found.

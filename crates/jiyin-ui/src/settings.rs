@@ -80,12 +80,19 @@ impl Language {
     }
 }
 
+/// How many searches the history keeps, as `searchHistoryLimit` in
+/// `ui_search.go` counts them.
+pub const SEARCH_HISTORY_LIMIT: usize = 20;
+
 /// The listener's choices, and where they were loaded from.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
     pub language: Language,
+    /// The searches submitted, most recent first, as MyGo keeps them.
+    #[serde(rename = "searchHistory")]
+    pub search_history: Vec<String>,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -101,6 +108,27 @@ impl Settings {
             .unwrap_or_default();
         settings.path = Some(path);
         settings
+    }
+
+    /// Puts `query` first in the history of searches, once, as
+    /// `rememberSearch` in `ui_search.go` does.
+    pub fn remember_search(&mut self, query: &str) {
+        let query = query.trim();
+        if query.is_empty() {
+            return;
+        }
+        let mut history = vec![query.to_string()];
+        for search in &self.search_history {
+            if search != query && history.len() < SEARCH_HISTORY_LIMIT {
+                history.push(search.clone());
+            }
+        }
+        self.search_history = history;
+    }
+
+    /// Forgets every search before.
+    pub fn clear_search_history(&mut self) {
+        self.search_history.clear();
     }
 
     /// Keeps the settings where they were loaded from, whole or not at all.
@@ -162,5 +190,31 @@ mod tests {
         assert_eq!(Language::System.resolved("en-GB"), Language::English);
         // A choice stands whatever the system speaks.
         assert_eq!(Language::English.resolved("zh"), Language::English);
+    }
+
+    #[test]
+    fn the_searches_before_are_kept_most_recent_first() {
+        // The file MyGo leaves behind is still read.
+        let settings: Settings =
+            serde_json::from_str(r#"{"searchHistory":["壱雫空","迷星叫"]}"#).expect("settings");
+        assert_eq!(settings.search_history, ["壱雫空", "迷星叫"]);
+
+        let mut settings = Settings::default();
+        for query in ["壱雫空", "迷星叫", "壱雫空"] {
+            settings.remember_search(query);
+        }
+        // Searched for again, a query moves first rather than repeating.
+        assert_eq!(settings.search_history, ["壱雫空", "迷星叫"]);
+        // It keeps only so many, dropping the oldest.
+        for count in 0..SEARCH_HISTORY_LIMIT + 5 {
+            settings.remember_search(&count.to_string());
+        }
+        assert_eq!(settings.search_history.len(), SEARCH_HISTORY_LIMIT);
+        assert_eq!(
+            settings.search_history[0],
+            (SEARCH_HISTORY_LIMIT + 4).to_string()
+        );
+        settings.clear_search_history();
+        assert!(settings.search_history.is_empty());
     }
 }
