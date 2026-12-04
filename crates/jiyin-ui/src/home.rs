@@ -293,8 +293,10 @@ fn section_view(
             &section.tracks,
             true,
             width > 820.,
+            view,
             &view.player,
             theme,
+            cx,
         ));
     }
     if !section.albums.is_empty() {
@@ -307,7 +309,7 @@ fn section_view(
                 clickable(
                     format!("album-{}", album.id),
                     Route::Album(album.id.clone()),
-                    album_card(album, size, theme),
+                    album_card(album, size, true, theme),
                     cx,
                 )
             })
@@ -466,7 +468,12 @@ pub(crate) fn card_rows(cards: Vec<AnyElement>, columns: usize, size: Pixels) ->
         .into_any_element()
 }
 
-pub(crate) fn album_card(album: &Album, size: Pixels, theme: &Theme) -> AnyElement {
+pub(crate) fn album_card(
+    album: &Album,
+    size: Pixels,
+    credits: bool,
+    theme: &Theme,
+) -> AnyElement {
     let artists = album
         .artists
         .iter()
@@ -474,7 +481,7 @@ pub(crate) fn album_card(album: &Album, size: Pixels, theme: &Theme) -> AnyEleme
         .collect::<Vec<_>>()
         .join(", ");
     let mut meta: Vec<&str> = Vec::new();
-    if !artists.is_empty() {
+    if credits && !artists.is_empty() {
         meta.push(&artists);
     }
     if let Some(released) = album.released.as_deref().filter(|year| year.len() >= 4) {
@@ -572,8 +579,10 @@ pub(crate) fn track_list(
     tracks: &[Track],
     covers: bool,
     wide: bool,
+    view: &AppView,
     player: &Player,
     theme: &Theme,
+    cx: &mut Context<AppView>,
 ) -> AnyElement {
     let playing = player.snapshot().track;
     let rows: Vec<AnyElement> = tracks
@@ -587,14 +596,17 @@ pub(crate) fn track_list(
                 covers,
                 wide,
                 playing.as_ref(),
+                view,
                 player,
                 theme,
+                cx,
             )
         })
         .collect();
     v_flex().children(rows).into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn track_row(
     tracks: &[Track],
     index: usize,
@@ -602,14 +614,61 @@ fn track_row(
     covers: bool,
     wide: bool,
     playing: Option<&Track>,
+    view: &AppView,
     player: &Player,
     theme: &Theme,
+    cx: &mut Context<AppView>,
 ) -> AnyElement {
     let queue = tracks.to_vec();
     let player = player.clone();
     let album = track.album.name.clone();
+    let album_id = track.album.id.clone();
     let cover = track.album.image_url.clone();
     let hover = theme.muted;
+    let can_artist = view.sources[view.active].can("artist");
+    let can_album = view.sources[view.active].can("album");
+    let album_link = (can_album && !album_id.is_empty()).then(|| album_id.clone());
+    let credit_color = theme.muted_foreground;
+    let credit_hover = theme.foreground;
+    // A song's artists are links to their pages, as `artistLinks` in
+    // `ui_artist.go` draws them, and so is the album beside them.
+    let mut credits: Vec<AnyElement> = Vec::new();
+    for (at, artist) in track.artists.iter().enumerate() {
+        if at > 0 {
+            credits.push(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(credit_color)
+                    .child(", ")
+                    .into_any_element(),
+            );
+        }
+        if can_artist && !artist.id.is_empty() {
+            let id = artist.id.clone();
+            credits.push(
+                div()
+                    .id(SharedString::from(format!("credit-{index}-{at}")))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .text_color(credit_color)
+                    .hover(move |line| line.text_color(credit_hover))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.go(Route::Artist(id.clone()), cx);
+                    }))
+                    .child(artist.name.clone())
+                    .into_any_element(),
+            );
+        } else {
+            credits.push(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(credit_color)
+                    .child(artist.name.clone())
+                    .into_any_element(),
+            );
+        }
+    }
     let current = playing
         .map(|playing| playing.id == track.id && playing.source == track.source)
         .unwrap_or(false);
@@ -669,22 +728,31 @@ fn track_row(
                         .child(track.name.clone()),
                 )
                 .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(theme.muted_foreground)
-                        .child(track.artist_names()),
+                    h_flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .children(credits),
                 ),
         )
         .when(wide, |row| {
             row.child(
                 div()
+                    .id(("track-album", index))
                     .flex_grow(2.)
                     .flex_basis(px(0.))
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.5))
                     .text_color(theme.muted_foreground)
+                    .when(album_link.is_some(), |cell| {
+                        let id = album_link.clone().unwrap_or_default();
+                        cell.cursor_pointer()
+                            .hover(move |cell| cell.text_color(credit_hover))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.go(Route::Album(id.clone()), cx);
+                            }))
+                    })
                     .child(album),
             )
         })

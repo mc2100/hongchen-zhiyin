@@ -9,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use jiyin_core::{AlbumPage, ArtistPage, Playlist, Track};
+use jiyin_core::{Album, AlbumPage, ArtistPage, Playlist, Track};
 
 /// The width of a page's cover and of an artist's round photo.
 const COVER: f32 = 212.0;
@@ -17,17 +17,11 @@ const COVER: f32 = 212.0;
 pub fn album(
     page: &AlbumPage,
     view: &AppView,
-    width: f32,
+    _width: f32,
     theme: &Theme,
-    _cx: &mut Context<AppView>,
+    cx: &mut Context<AppView>,
 ) -> AnyElement {
     let album = &page.album;
-    let artists = album
-        .artists
-        .iter()
-        .map(|artist| artist.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
     let mut about: Vec<String> = Vec::new();
     if let Some(released) = album.released.as_deref().filter(|date| !date.is_empty()) {
         about.push(released.to_string());
@@ -40,7 +34,7 @@ pub fn album(
         &album.name,
         album.image_url.as_deref(),
         false,
-        Some(&artists),
+        Some(album_credits(album, view, theme, cx)),
         &about,
         None,
         &page.tracks,
@@ -51,12 +45,15 @@ pub fn album(
     if page.tracks.is_empty() {
         children.push(notice(view.t("No songs"), theme));
     } else {
+        // An album's page has no column of the album its songs are on.
         children.push(track_list(
             &page.tracks,
             false,
-            width > 820.,
+            false,
+            view,
             &view.player,
             theme,
+            cx,
         ));
     }
     v_flex().children(children).into_any_element()
@@ -158,7 +155,7 @@ pub fn artist(
                     clickable(
                         format!("album-{}", album.id),
                         crate::Route::Album(album.id.clone()),
-                        album_card(album, size, theme),
+                        album_card(album, size, false, theme),
                         cx,
                     )
                 })
@@ -172,8 +169,10 @@ pub fn artist(
             &page.tracks,
             true,
             width > 820.,
+            view,
             &view.player,
             theme,
+            cx,
         ));
     }
     v_flex().children(children).into_any_element()
@@ -184,7 +183,7 @@ pub fn playlist(
     view: &AppView,
     width: f32,
     theme: &Theme,
-    _cx: &mut Context<AppView>,
+    cx: &mut Context<AppView>,
 ) -> AnyElement {
     let mut about: Vec<String> = Vec::new();
     if let Some(owner) = page.owner.as_deref().filter(|owner| !owner.is_empty()) {
@@ -213,11 +212,67 @@ pub fn playlist(
             &page.tracks,
             true,
             width > 820.,
+            view,
             &view.player,
             theme,
+            cx,
         ));
     }
     v_flex().children(children).into_any_element()
+}
+
+/// An album's artists, each a link to their page as `albumHeader` in
+/// `ui_album.go` shows them.
+fn album_credits(
+    album: &Album,
+    view: &AppView,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let can = view.sources[view.active].can("artist");
+    let color = theme.muted_foreground;
+    let hover = theme.foreground;
+    let mut parts: Vec<AnyElement> = Vec::new();
+    for (at, artist) in album.artists.iter().enumerate() {
+        if at > 0 {
+            parts.push(
+                div()
+                    .text_size(px(13.))
+                    .text_color(color)
+                    .child(", ")
+                    .into_any_element(),
+            );
+        }
+        if can && !artist.id.is_empty() {
+            let id = artist.id.clone();
+            parts.push(
+                div()
+                    .id(SharedString::from(format!("album-artist-{at}")))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .text_color(color)
+                    .hover(move |line| line.text_color(hover))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.go(crate::Route::Artist(id.clone()), cx);
+                    }))
+                    .child(artist.name.clone())
+                    .into_any_element(),
+            );
+        } else {
+            parts.push(
+                div()
+                    .text_size(px(13.))
+                    .text_color(color)
+                    .child(artist.name.clone())
+                    .into_any_element(),
+            );
+        }
+    }
+    h_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .children(parts)
+        .into_any_element()
 }
 
 fn detail_header(
@@ -225,7 +280,7 @@ fn detail_header(
     title: &str,
     image: Option<&str>,
     round: bool,
-    credits: Option<&str>,
+    credits: Option<AnyElement>,
     about: &str,
     description: Option<&str>,
     tracks: &[Track],
@@ -292,16 +347,7 @@ fn detail_header(
                         .text_color(theme.foreground)
                         .child(title.to_string()),
                 )
-                .children(
-                    credits
-                        .filter(|credits| !credits.is_empty())
-                        .map(|credits| {
-                            div()
-                                .text_size(px(13.))
-                                .text_color(theme.muted_foreground)
-                                .child(credits.to_string())
-                        }),
-                )
+                .children(credits)
                 .child(
                     div()
                         .text_size(px(13.))

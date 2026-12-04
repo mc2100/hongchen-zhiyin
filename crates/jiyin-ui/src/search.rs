@@ -78,7 +78,15 @@ pub fn render(
             if result.tracks.is_empty() {
                 notice(view.t("Nothing found"), theme)
             } else {
-                track_list(&result.tracks, true, width > 820., &view.player, theme)
+                track_list(
+                    &result.tracks,
+                    true,
+                    width > 820.,
+                    view,
+                    &view.player,
+                    theme,
+                    cx,
+                )
             }
         }
         SearchKind::Artists => {
@@ -123,7 +131,7 @@ pub fn render(
                         clickable(
                             format!("album-{}", album.id),
                             Route::Album(album.id.clone()),
-                            album_card(album, size, theme),
+                            album_card(album, size, true, theme),
                             cx,
                         )
                     })

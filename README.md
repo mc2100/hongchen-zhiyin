@@ -69,3 +69,6 @@ derivative work and is distributed under the same license.
 - M17: the pages' heads — a page the source made up headed with its round portrait and its
   description a line to a line, or with the description alone; and a search that goes on a page
   at a time from the foot of its list — done.
+- M18: what a song's credits open — a song's artists and the album beside it open their pages, as
+  an album's artists do; an album's page keeps no album column, and an artist's page shows their
+  albums by the year alone — done.
