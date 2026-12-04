@@ -75,3 +75,6 @@ derivative work and is distributed under the same license.
 - M19: a page with nothing, and one that would not load — the empty words at MyGo's size and place,
   a failure said in the middle with a way to try again, and a song's number turning into a play
   mark under the pointer — done.
+- M20: the heart that says a song is liked — a heart at the row's end once the pointer is on it,
+  and always in the bar and over Now Playing's cover, filled in the accent's color once the source
+  says it is liked, and asking it once about each song a page shows — done.

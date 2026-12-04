@@ -13,6 +13,7 @@ use jiyin_core::{
     AlbumPage, ArtistPage, Browse, Info, Playlist, SearchKind, SearchResult, Section, Source, Track,
 };
 use jiyin_player::Player;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -93,6 +94,13 @@ pub struct AppView {
     pub(crate) mine_collapsed: bool,
     pub(crate) saved_collapsed: bool,
     lists_generation: u64,
+    /// The songs each source's listener likes, by the song's ID at it. A song
+    /// missing from the map is not liked: one not yet asked about shows the
+    /// same until the source answers.
+    pub(crate) liked: Vec<HashMap<String, bool>>,
+    /// The songs each source was asked about, whether or not it likes them:
+    /// each is asked once, as `wantLike` in `ui_like.go` asks it.
+    like_asked: Vec<HashSet<String>>,
     _appearance: Subscription,
     /// The text settings sources asked for.
     pub(crate) setting_inputs: Vec<SettingInput>,
@@ -204,6 +212,10 @@ impl AppView {
                         drawn = Some(now);
                         cx.notify();
                     }
+                    // The bar's heart asks about the song playing, once.
+                    if let Some(track) = snapshot.track.clone() {
+                        view.ask_track_like(&track, cx);
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -220,6 +232,7 @@ impl AppView {
                 break;
             }
         });
+        let source_count = sources.len();
         let mut view = Self {
             sources,
             infos,
@@ -257,6 +270,8 @@ impl AppView {
             mine_collapsed: false,
             saved_collapsed: false,
             lists_generation: 0,
+            liked: vec![HashMap::new(); source_count],
+            like_asked: vec![HashSet::new(); source_count],
             _appearance: appearance,
             setting_inputs,
             _setting_inputs: setting_subscriptions,
@@ -338,6 +353,175 @@ impl AppView {
     /// A word of the app's own, in the language it speaks now.
     pub(crate) fn t(&self, key: &'static str) -> &'static str {
         i18n::tr(self.lang, key)
+    }
+
+    /// Which source a song came from, by the source's own ID on it.
+    pub(crate) fn source_index(&self, track: &Track) -> usize {
+        track
+            .source
+            .as_deref()
+            .and_then(|id| self.infos.iter().position(|info| info.id == id))
+            .unwrap_or(self.active)
+    }
+
+    /// Whether the song's source likes songs, or episodes, as `canLike` in
+    /// `ui_like.go` asks. A source that cannot shows no heart.
+    pub(crate) fn can_like(&self, track: &Track) -> bool {
+        let index = self.source_index(track).min(self.sources.len().saturating_sub(1));
+        let Some(source) = self.sources.get(index) else {
+            return false;
+        };
+        if track.show_id.as_deref().is_some_and(|show| !show.is_empty()) {
+            source.can("likeEpisode")
+        } else {
+            source.can("like")
+        }
+    }
+
+    /// Whether the listener likes the song, as the source last answered.
+    pub(crate) fn is_liked(&self, track: &Track) -> bool {
+        let index = self.source_index(track);
+        self.liked
+            .get(index)
+            .and_then(|liked| liked.get(&track.id))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Likes the song, or unlikes it, at once in the app and then with its
+    /// source, which may refuse: the heart goes back then, as `toggleLike` in
+    /// `ui_like.go` does.
+    pub(crate) fn toggle_like(&mut self, track: &Track, cx: &mut Context<Self>) {
+        if !self.can_like(track) {
+            return;
+        }
+        let index = self.source_index(track);
+        let source = self.sources[index].clone();
+        let id = track.id.clone();
+        if id.is_empty() {
+            return;
+        }
+        let like = !self.is_liked(track);
+        self.liked[index].insert(id.clone(), like);
+        self.like_asked[index].insert(id.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent = id.clone();
+            let result = cx
+                .background_spawn(async move { source.like(&sent, like) })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Err(error) = result {
+                    // The heart goes back where it was.
+                    if let Some(liked) = view.liked.get_mut(index) {
+                        if like {
+                            liked.remove(&id);
+                        } else {
+                            liked.insert(id.clone(), true);
+                        }
+                    }
+                    eprintln!(
+                        "could not {} {}: {}",
+                        if like { "like" } else { "unlike" },
+                        id,
+                        error.reason_text()
+                    );
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks about the song playing, if it was not asked about before.
+    fn ask_track_like(&mut self, track: &Track, cx: &mut Context<Self>) {
+        let index = self.source_index(track);
+        if self
+            .like_asked
+            .get(index)
+            .is_some_and(|asked| asked.contains(&track.id))
+        {
+            return;
+        }
+        self.ensure_likes(index, vec![track.id.clone()], cx);
+    }
+
+    /// Asks the source about the songs a page shows, which their hearts wait
+    /// on, as `askLikes` in `ui_like.go` asks at the end of a frame.
+    fn ask_page_likes(&mut self, cx: &mut Context<Self>) {
+        let mut groups: HashMap<usize, Vec<String>> = HashMap::new();
+        {
+            let mut want = |track: &Track| {
+                groups
+                    .entry(self.source_index(track))
+                    .or_default()
+                    .push(track.id.clone());
+            };
+            match &self.page {
+                Some(PageData::Browse(page)) => {
+                    for section in &page.sections {
+                        for track in &section.tracks {
+                            want(track);
+                        }
+                    }
+                }
+                Some(PageData::Album(page)) => page.tracks.iter().for_each(&mut want),
+                Some(PageData::Artist(page)) => page.tracks.iter().for_each(&mut want),
+                Some(PageData::Playlist(page)) => page.tracks.iter().for_each(&mut want),
+                Some(PageData::Search(result)) => result.tracks.iter().for_each(&mut want),
+                None => {}
+            }
+            if let Some(track) = self.player.snapshot().track.as_ref() {
+                want(track);
+            }
+        }
+        for (index, ids) in groups {
+            self.ensure_likes(index, ids, cx);
+        }
+    }
+
+    /// Asks a source about songs it was not asked about yet, each once.
+    fn ensure_likes(&mut self, index: usize, ids: Vec<String>, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        if !source.can("isLiked") {
+            return;
+        }
+        let asked = &mut self.like_asked[index];
+        let ask: Vec<String> = ids
+            .into_iter()
+            .filter(|id| !id.is_empty() && asked.insert(id.clone()))
+            .collect();
+        if ask.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let answer = cx
+                .background_spawn(async move { source.is_liked(&ask) })
+                .await;
+            this.update(cx, |view, cx| {
+                let Ok(liked) = answer else {
+                    return;
+                };
+                let mut changed = false;
+                let Some(map) = view.liked.get_mut(index) else {
+                    return;
+                };
+                for (id, on) in liked {
+                    if on && map.get(&id).copied() != Some(true) {
+                        map.insert(id, true);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Takes the listener's choice of language, and keeps it for next run.
@@ -636,7 +820,12 @@ impl AppView {
                 }
                 view.loading = false;
                 match result {
-                    Ok(page) => view.page = Some(page),
+                    Ok(page) => {
+                        view.page = Some(page);
+                        // The hearts on it wait on the source, which is asked
+                        // once the page is there to point them out.
+                        view.ask_page_likes(cx);
+                    }
                     Err(error) => view.error = error,
                 }
                 cx.notify();
@@ -691,6 +880,8 @@ impl AppView {
                             result.shows.extend(more.shows);
                             result.more = next;
                         }
+                        // The songs that just came are asked about too.
+                        view.ask_page_likes(cx);
                     }
                     Err(error) => view.search_error = error.reason_text().to_string(),
                 }

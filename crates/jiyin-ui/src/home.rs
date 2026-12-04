@@ -15,6 +15,61 @@ use gpui_kit::*;
 use jiyin_core::{Album, Browse, Section, Track};
 use jiyin_player::Player;
 
+/// A heart as `iconHeart` in `icons.go` draws it, and its fill.
+const HEART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>"#;
+const HEART_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>"#;
+
+/// The heart that likes a song, as `likeButton` in `ui_like.go` draws it: a
+/// round button, the heart in `color` until the source says it is liked, then
+/// filled in the accent's. A source that cannot like it draws none.
+pub(crate) fn like_button(
+    id: impl Into<SharedString>,
+    track: &Track,
+    size: f32,
+    color: Hsla,
+    view: &AppView,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> Option<AnyElement> {
+    if !view.can_like(track) {
+        return None;
+    }
+    let liked = view.is_liked(track);
+    let (heart, ink) = if liked {
+        (HEART_FILLED, theme.accent)
+    } else {
+        (HEART, color)
+    };
+    let track = track.clone();
+    Some(
+        div()
+            .id(id.into())
+            .size(px(size + 16.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            // A grey that shows over what is under it, as `roundButton` in
+            // `ui_kit.go` draws the pointer over one.
+            .hover(|button| {
+                button.bg(Hsla::from(Rgba {
+                    r: 0.5,
+                    g: 0.5,
+                    b: 0.5,
+                    a: 0.14,
+                }))
+            })
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.toggle_like(&track, cx);
+            }))
+            .child(Icon::default().data(heart).size(px(size)).text_color(ink))
+            .into_any_element(),
+    )
+}
+
 pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> AnyElement {
     let theme = cx.theme().clone();
     let width = crate::content_width(window);
@@ -792,6 +847,29 @@ fn track_row(
                     .child(album),
             )
         })
+        // A liked song's heart shows; the others' as the pointer is on them,
+        // as `trackRow` in `ui_pages.go` shows them.
+        .child(
+            div()
+                .size(px(32.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(if view.is_liked(track) { 1. } else { 0. })
+                .when(!view.is_liked(track), |cell| {
+                    cell.group_hover(group.clone(), |cell| cell.opacity(1.))
+                })
+                .children(like_button(
+                    SharedString::from(format!("like-{index}")),
+                    track,
+                    15.,
+                    theme.muted_foreground,
+                    view,
+                    theme,
+                    cx,
+                )),
+        )
         .child(
             div()
                 .w(px(44.))

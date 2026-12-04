@@ -2,7 +2,7 @@
 //! the volume. The bar is scrubbed by pressing or dragging on it.
 
 use crate::settings::Language;
-use crate::{artwork, clock, i18n, AppView, PLAYER_BAR_HEIGHT};
+use crate::{artwork, clock, home, i18n, AppView, PLAYER_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
@@ -33,16 +33,34 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                 .gap(px(20.))
                 .items_center()
                 .child(
-                    div()
-                        .id("open-now-playing")
+                    h_flex()
                         .flex_1()
                         .min_w(px(150.))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.now_playing = true;
-                            cx.notify();
-                        }))
-                        .child(track_info(snapshot.track.as_ref(), &theme, view.lang)),
+                        .gap(px(4.))
+                        .items_center()
+                        .child(
+                            div()
+                                .id("open-now-playing")
+                                .flex_1()
+                                .min_w_0()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.now_playing = true;
+                                    cx.notify();
+                                }))
+                                .child(track_info(snapshot.track.as_ref(), &theme, view.lang)),
+                        )
+                        .children(snapshot.track.as_ref().and_then(|track| {
+                            home::like_button(
+                                "like-bar",
+                                track,
+                                16.,
+                                theme.muted_foreground,
+                                view,
+                                &theme,
+                                cx,
+                            )
+                        })),
                 )
                 .child(
                     v_flex()

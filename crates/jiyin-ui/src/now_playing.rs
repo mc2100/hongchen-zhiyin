@@ -3,6 +3,7 @@
 //! of the bar into a column on the left, the lyrics or the queue keep the room
 //! beside it, and the tabs sit over both.
 
+use crate::home;
 use crate::i18n;
 use crate::player_bar;
 use crate::settings::Language;
@@ -252,7 +253,18 @@ fn body(
                                 .text_color(white(0.6))
                                 .child(artists),
                         ),
-                ),
+                )
+                .children(track.and_then(|track| {
+                    home::like_button(
+                        "like-now-playing",
+                        track,
+                        22.,
+                        white(0.7),
+                        view,
+                        theme,
+                        cx,
+                    )
+                })),
         )
         .child(scrubber(snapshot, 16., accent, cx))
         .child(
