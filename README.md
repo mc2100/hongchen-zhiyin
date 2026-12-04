@@ -78,3 +78,6 @@ derivative work and is distributed under the same license.
 - M20: the heart that says a song is liked — a heart at the row's end once the pointer is on it,
   and always in the bar and over Now Playing's cover, filled in the accent's color once the source
   says it is liked, and asking it once about each song a page shows — done.
+- M21: the buttons that keep an album or follow an artist — Save and Follow at the head of their
+  pages, turned to Saved and Following at once and going back if the source refuses, in MyGo's
+  36-high pill — done.

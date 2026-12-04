@@ -28,6 +28,21 @@ pub fn album(
     }
     about.push(i18n::song_count(view.lang, page.tracks.len()));
     let about = about.join(" · ");
+    // As `albumHeader` in `ui_album.go` puts it beside the play buttons.
+    let save = view.sources[view.active].can("saveAlbum").then(|| {
+        let saved = album.saved;
+        let ink = theme.foreground;
+        let hover = theme.muted_foreground.opacity(0.12);
+        pill(
+            "album-save",
+            if saved { IconName::Check } else { IconName::Plus },
+            if saved { view.t("Saved") } else { view.t("Save") },
+            ink,
+            hover,
+            cx,
+            AppView::toggle_album_saved,
+        )
+    });
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(detail_header(
         view.t("Album"),
@@ -37,6 +52,7 @@ pub fn album(
         Some(album_credits(album, view, theme, cx)),
         &about,
         None,
+        save,
         &page.tracks,
         26.,
         view,
@@ -82,6 +98,29 @@ pub fn artist(
     } else {
         view.artist_tab.min(1)
     };
+    // As `artistHeader` in `ui_artist.go` puts it beside the play buttons.
+    let follow = view.sources[view.active].can("followArtist").then(|| {
+        let following = artist.following;
+        let ink = theme.foreground;
+        let hover = theme.muted_foreground.opacity(0.12);
+        pill(
+            "artist-follow",
+            if following {
+                IconName::Check
+            } else {
+                IconName::Plus
+            },
+            if following {
+                view.t("Following")
+            } else {
+                view.t("Follow")
+            },
+            ink,
+            hover,
+            cx,
+            AppView::toggle_follow,
+        )
+    });
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(detail_header(
         view.t("Artist"),
@@ -91,6 +130,7 @@ pub fn artist(
         None,
         &about,
         None,
+        follow,
         &page.tracks,
         8.,
         view,
@@ -200,6 +240,7 @@ pub fn playlist(
         None,
         &about,
         page.description.as_deref(),
+        None,
         &page.tracks,
         26.,
         view,
@@ -283,6 +324,7 @@ fn detail_header(
     credits: Option<AnyElement>,
     about: &str,
     description: Option<&str>,
+    action: Option<AnyElement>,
     tracks: &[Track],
     bottom: f32,
     view: &AppView,
@@ -367,8 +409,50 @@ fn detail_header(
                                 .child(text.replace('\n', " "))
                         }),
                 )
-                .child(play_buttons(tracks, view)),
+                .child(
+                    h_flex()
+                        .mt(px(10.))
+                        .gap(px(10.))
+                        .items_center()
+                        .child(play_buttons(tracks, view))
+                        .children(action),
+                ),
         )
+        .into_any_element()
+}
+
+/// A round button of MyGo's size that saves an album or follows an artist,
+/// as `pillButton` in `ui_kit.go` draws one.
+fn pill(
+    id: &'static str,
+    icon: IconName,
+    label: &str,
+    ink: Hsla,
+    hover: Hsla,
+    cx: &mut Context<AppView>,
+    act: fn(&mut AppView, &mut Context<AppView>),
+) -> AnyElement {
+    div()
+        .id(id)
+        .h(px(36.))
+        .px(px(18.))
+        .gap(px(8.))
+        .rounded_full()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .bg(hover.opacity(0.5))
+        .cursor_pointer()
+        .hover(move |button| button.bg(hover))
+        .child(Icon::new(icon).size(px(14.)).text_color(ink))
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_semibold()
+                .text_color(ink)
+                .child(label.to_string()),
+        )
+        .on_click(cx.listener(move |view, _, _, cx| act(view, cx)))
         .into_any_element()
 }
 
@@ -379,7 +463,6 @@ fn play_buttons(tracks: &[Track], view: &AppView) -> AnyElement {
     let shuffle_queue = tracks.to_vec();
     let shuffle = view.player.clone();
     h_flex()
-        .mt(px(10.))
         .gap(px(10.))
         .child(
             Button::new("page-play")

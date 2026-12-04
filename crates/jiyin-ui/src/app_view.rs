@@ -441,6 +441,86 @@ impl AppView {
         .detach();
     }
 
+    /// Saves the album its page shows, or lets it go, at once in the app and
+    /// then with its source, going back if it refuses, as `toggleAlbumSaved`
+    /// in `ui_album.go` does.
+    pub(crate) fn toggle_album_saved(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if !source.can("saveAlbum") {
+            return;
+        }
+        let Some(PageData::Album(page)) = &mut self.page else {
+            return;
+        };
+        if page.album.id.is_empty() {
+            return;
+        }
+        let id = page.album.id.clone();
+        let saved = !page.album.saved;
+        page.album.saved = saved;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent = id.clone();
+            let result = cx
+                .background_spawn(async move { source.save_album(&sent, saved) })
+                .await;
+            this.update(cx, |view, cx| {
+                if result.is_err() {
+                    if let Some(PageData::Album(page)) = &mut view.page {
+                        if page.album.id == id {
+                            page.album.saved = !saved;
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Follows the artist its page shows, or unfollows them, at once in the
+    /// app and then with its source, going back if it refuses, as
+    /// `toggleFollow` in `ui_artist.go` does.
+    pub(crate) fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if !source.can("followArtist") {
+            return;
+        }
+        let Some(PageData::Artist(page)) = &mut self.page else {
+            return;
+        };
+        if page.artist.id.is_empty() {
+            return;
+        }
+        let id = page.artist.id.clone();
+        let following = !page.artist.following;
+        page.artist.following = following;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent = id.clone();
+            let result = cx
+                .background_spawn(async move { source.follow_artist(&sent, following) })
+                .await;
+            this.update(cx, |view, cx| {
+                if result.is_err() {
+                    if let Some(PageData::Artist(page)) = &mut view.page {
+                        if page.artist.id == id {
+                            page.artist.following = !following;
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Asks about the song playing, if it was not asked about before.
     fn ask_track_like(&mut self, track: &Track, cx: &mut Context<Self>) {
         let index = self.source_index(track);
