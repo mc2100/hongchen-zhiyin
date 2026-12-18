@@ -1,7 +1,6 @@
 //! The player bar: what is playing, the controls, the progress through it and
 //! the volume. The bar is scrubbed by pressing or dragging on it.
 
-use crate::settings::Language;
 use crate::{artwork, clock, home, i18n, AppView, PLAYER_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -75,7 +74,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                                     view.now_playing = true;
                                     cx.notify();
                                 }))
-                                .child(track_info(&snapshot, &theme, view.lang)),
+                                .child(track_info(&snapshot, &theme, view, cx)),
                         )
                         .children(snapshot.track.as_ref().and_then(|track| {
                             home::like_button(
@@ -171,7 +170,13 @@ fn transport(snapshot: &Snapshot, view: &AppView) -> AnyElement {
         .into_any_element()
 }
 
-fn track_info(snapshot: &Snapshot, theme: &Theme, language: Language) -> Div {
+fn track_info(
+    snapshot: &Snapshot,
+    theme: &Theme,
+    view: &AppView,
+    cx: &mut Context<AppView>,
+) -> Div {
+    let language = view.lang;
     let Some(track) = snapshot.track.as_ref() else {
         return h_flex()
             .w_full()
@@ -255,15 +260,31 @@ fn track_info(snapshot: &Snapshot, theme: &Theme, language: Language) -> Div {
                         .text_color(Hsla::from(rgb(0xffffff))),
                 ),
         );
-    let (subtitle, subtitle_colour) = if snapshot.loading {
-        (
-            i18n::tr(language, "Buffering…").to_string(),
-            theme.muted_foreground,
-        )
+    let subtitle: AnyElement = if snapshot.loading {
+        div()
+            .truncate()
+            .text_size(px(12.))
+            .text_color(theme.muted_foreground)
+            .child(i18n::tr(language, "Buffering…").to_string())
+            .into_any_element()
     } else if !snapshot.error.is_empty() {
-        (snapshot.error.clone(), theme.primary)
+        div()
+            .truncate()
+            .text_size(px(12.))
+            .text_color(theme.primary)
+            .child(snapshot.error.clone())
+            .into_any_element()
     } else {
-        (track.artist_names(), theme.muted_foreground)
+        home::artist_links(
+            "bar-credits",
+            track,
+            12.,
+            theme.muted_foreground,
+            theme.foreground,
+            false,
+            view,
+            cx,
+        )
     };
     h_flex()
         .w_full()
@@ -283,13 +304,7 @@ fn track_info(snapshot: &Snapshot, theme: &Theme, language: Language) -> Div {
                         .text_color(theme.foreground)
                         .child(track.name.clone()),
                 )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(subtitle_colour)
-                        .child(subtitle),
-                ),
+                .child(subtitle),
         )
 }
 

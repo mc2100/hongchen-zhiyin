@@ -105,7 +105,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
     }
 
     let body = match view.now_pane {
-        NowPane::Stage => stage(&snapshot, &player, &dark, lang, width, cx),
+        NowPane::Stage => stage(view, &snapshot, &player, &dark, lang, width, cx),
         NowPane::Wall => wall(
             view, &snapshot, &player, &dark, lang, width, height, window, cx,
         ),
@@ -210,7 +210,19 @@ fn body(
     let title = track
         .map(|track| track.name.clone())
         .unwrap_or_else(|| i18n::tr(lang, "Not Playing").into());
-    let artists = track.map(|track| track.artist_names()).unwrap_or_default();
+    let credits: AnyElement = match track {
+        Some(track) => home::artist_links(
+            "np-credits",
+            track,
+            15.,
+            white(0.6),
+            white(1.0),
+            true,
+            view,
+            cx,
+        ),
+        None => div().into_any_element(),
+    };
     let position = snapshot.position;
     let remaining = snapshot.duration.saturating_sub(position);
     let accent = lighten(theme.primary, 0.35);
@@ -246,13 +258,7 @@ fn body(
                                 .text_color(white(1.0))
                                 .child(title),
                         )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(15.))
-                                .text_color(white(0.6))
-                                .child(artists),
-                        ),
+                        .child(credits),
                 )
                 .children(track.and_then(|track| {
                     home::like_button(
@@ -304,7 +310,7 @@ fn body(
         .child(div().h(px(NP_COVER_TOP)).flex_shrink_0())
         .child(match view.now_pane {
             NowPane::Lyrics => lyrics_pane(view, snapshot, lang, height, window, cx),
-            _ => queue(snapshot, player, lang),
+            _ => queue(snapshot, player, lang, view, cx),
         });
 
     h_flex()
@@ -764,6 +770,7 @@ fn message(text: &'static str) -> AnyElement {
 /// them, the translation and the line coming next along the foot, and the
 /// slim bar under them.
 fn stage(
+    view: &AppView,
     snapshot: &Snapshot,
     player: &Player,
     theme: &Theme,
@@ -776,7 +783,7 @@ fn stage(
         .min_h_0()
         .w_full()
         .child(stage_words(snapshot, lang, width))
-        .child(stage_bar(snapshot, player, theme, cx))
+        .child(stage_bar(view, snapshot, player, theme, cx))
         .into_any_element()
 }
 
@@ -902,6 +909,7 @@ fn interlude(position: Duration, from: Duration, to: Duration) -> Div {
 /// The slim bar along the foot of the stage: what plays, where it is, and the
 /// controls.
 fn stage_bar(
+    view: &AppView,
     snapshot: &Snapshot,
     player: &Player,
     theme: &Theme,
@@ -911,7 +919,19 @@ fn stage_bar(
     let title = track
         .map(|track| track.name.clone())
         .unwrap_or_else(|| "".to_string());
-    let artists = track.map(|track| track.artist_names()).unwrap_or_default();
+    let credits = match track {
+        Some(track) => home::artist_links(
+            "stage-credits",
+            track,
+            12.,
+            white(0.55),
+            white(1.0),
+            false,
+            view,
+            cx,
+        ),
+        None => div().into_any_element(),
+    };
     let image = track
         .and_then(|track| track.album.image_url.clone())
         .filter(|url| !url.is_empty());
@@ -963,13 +983,7 @@ fn stage_bar(
                                         .text_color(white(1.0))
                                         .child(title),
                                 )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(white(0.55))
-                                        .child(artists),
-                                ),
+                                .child(credits),
                         ),
                 )
                 .child(div().flex_shrink_0().child(controls(snapshot, player, white(1.0), 22.)))
@@ -1055,7 +1069,7 @@ fn wall(
         .min_h_0()
         .w_full()
         .pt(px(NP_TABS_HEIGHT))
-        .child(wall_song(snapshot, lang, song_height))
+        .child(wall_song(view, snapshot, lang, song_height, cx))
         .child(grid)
         .child(wall_bar(snapshot, player, theme, cx))
         .into_any_element()
@@ -1126,12 +1140,30 @@ fn center_wall(
 
 /// The song playing, over the wall: its cover, its name, and the line sung
 /// with the one coming next.
-fn wall_song(snapshot: &Snapshot, lang: Language, height: f32) -> AnyElement {
+fn wall_song(
+    view: &AppView,
+    snapshot: &Snapshot,
+    lang: Language,
+    height: f32,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
     let track = snapshot.track.as_ref();
     let title = track
         .map(|track| track.name.clone())
         .unwrap_or_else(|| i18n::tr(lang, "Not Playing").into());
-    let artists = track.map(|track| track.artist_names()).unwrap_or_default();
+    let credits = match track {
+        Some(track) => home::artist_links(
+            "wall-credits",
+            track,
+            14.,
+            white(0.6),
+            white(1.0),
+            true,
+            view,
+            cx,
+        ),
+        None => div().into_any_element(),
+    };
     let cover = height - 48.;
     let picture = track
         .and_then(|track| track.album.image_url.clone())
@@ -1181,13 +1213,7 @@ fn wall_song(snapshot: &Snapshot, lang: Language, height: f32) -> AnyElement {
                 .text_color(white(1.0))
                 .child(title),
         )
-        .child(
-            div()
-                .truncate()
-                .text_size(px(14.))
-                .text_color(white(0.6))
-                .child(artists),
-        );
+        .child(credits);
     if !sung.is_empty() {
         column = column.child(
             div()
@@ -1319,7 +1345,13 @@ fn wall_tile(snapshot: &Snapshot, index: usize, player: &Player) -> AnyElement {
 
 /// The whole queue in play order, the track playing marked among the others:
 /// a click plays one there, and the list stays as it is.
-fn queue(snapshot: &Snapshot, player: &Player, lang: Language) -> AnyElement {
+fn queue(
+    snapshot: &Snapshot,
+    player: &Player,
+    lang: Language,
+    view: &AppView,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
     if snapshot.order.is_empty() {
         return message(i18n::tr(lang, "Nothing queued yet."));
     }
@@ -1327,7 +1359,7 @@ fn queue(snapshot: &Snapshot, player: &Player, lang: Language) -> AnyElement {
         .order
         .iter()
         .enumerate()
-        .map(|(row, &index)| queue_row(snapshot, row, index, player))
+        .map(|(row, &index)| queue_row(snapshot, row, index, player, view, cx))
         .collect();
     v_flex()
         .id("np-queue")
@@ -1347,6 +1379,8 @@ fn queue_row(
     row: usize,
     index: usize,
     player: &Player,
+    view: &AppView,
+    cx: &mut Context<AppView>,
 ) -> AnyElement {
     let track = &snapshot.queue[index];
     let playing = snapshot.at >= 0 && row == snapshot.at as usize;
@@ -1398,13 +1432,16 @@ fn queue_row(
                         .text_color(white(1.0))
                         .child(track.name.clone()),
                 )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(white(0.55))
-                        .child(track.artist_names()),
-                ),
+                .child(home::artist_links(
+                    &format!("queue-{row}-credits"),
+                    track,
+                    12.5,
+                    white(0.55),
+                    white(1.0),
+                    false,
+                    view,
+                    cx,
+                )),
         )
         .child(
             div()

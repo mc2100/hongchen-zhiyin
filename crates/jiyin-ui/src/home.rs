@@ -70,6 +70,106 @@ pub(crate) fn like_button(
     )
 }
 
+/// A song's artists as `artistLinks` in `ui_artist.go` draws them: each a link
+/// to their page in `color`, brightening to `hover`, with the album after them
+/// as a link of its own when `album` is set, and plain text where the source
+/// has no page. A click closes Now Playing and opens the page.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn artist_links(
+    id: &str,
+    track: &Track,
+    size: f32,
+    color: Hsla,
+    hover: Hsla,
+    album: bool,
+    view: &AppView,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let can_artist = view.sources[view.active].can("artist");
+    let can_album = view.sources[view.active].can("album");
+    let mut parts: Vec<AnyElement> = Vec::new();
+    for (at, artist) in track.artists.iter().enumerate() {
+        if at > 0 {
+            parts.push(
+                div()
+                    .text_size(px(size))
+                    .text_color(color)
+                    .child(", ")
+                    .into_any_element(),
+            );
+        }
+        if can_artist && !artist.id.is_empty() {
+            let route = Route::Artist(artist.id.clone());
+            parts.push(
+                div()
+                    .id(SharedString::from(format!("{id}-artist-{at}")))
+                    .cursor_pointer()
+                    .text_size(px(size))
+                    .text_color(color)
+                    .hover(move |line| line.text_color(hover))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.now_playing = false;
+                        view.go(route.clone(), cx);
+                    }))
+                    .child(artist.name.clone())
+                    .into_any_element(),
+            );
+        } else {
+            parts.push(
+                div()
+                    .text_size(px(size))
+                    .text_color(color)
+                    .child(artist.name.clone())
+                    .into_any_element(),
+            );
+        }
+    }
+    if album && !track.album.name.is_empty() {
+        if !track.artists.is_empty() {
+            parts.push(
+                div()
+                    .text_size(px(size))
+                    .text_color(color)
+                    .child(" — ")
+                    .into_any_element(),
+            );
+        }
+        if can_album && !track.album.id.is_empty() {
+            let route = Route::Album(track.album.id.clone());
+            parts.push(
+                div()
+                    .id(SharedString::from(format!("{id}-album")))
+                    .cursor_pointer()
+                    .text_size(px(size))
+                    .text_color(color)
+                    .hover(move |line| line.text_color(hover))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.now_playing = false;
+                        view.go(route.clone(), cx);
+                    }))
+                    .child(track.album.name.clone())
+                    .into_any_element(),
+            );
+        } else {
+            parts.push(
+                div()
+                    .text_size(px(size))
+                    .text_color(color)
+                    .child(track.album.name.clone())
+                    .into_any_element(),
+            );
+        }
+    }
+    h_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .children(parts)
+        .into_any_element()
+}
+
 pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> AnyElement {
     let theme = cx.theme().clone();
     let width = crate::content_width(window);

@@ -98,3 +98,8 @@ derivative work and is distributed under the same license.
   MyGo says so, the lyrics and queue buttons do nothing without a song and the lyrics one takes
   the accent while Now Playing is up, and the speaker under Now Playing mutes to the mute icon
   and comes back to the volume it had — done.
+- M26: a song's artists and album as links — the cover column, the stage bar, the queue rows,
+  the wall's song and the player bar's subtitle draw each artist as a link that brightens under
+  the pointer and opens their page, with the album linked after them where MyGo shows it, the
+  page opening closes Now Playing first, and names a source has no page for stay plain text —
+  done.
