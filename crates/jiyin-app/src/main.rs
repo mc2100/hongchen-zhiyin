@@ -45,7 +45,7 @@ fn main() {
                 app_owns_titlebar_drag: true,
                 ..WindowOptions::default()
             };
-            gpui_kit::open_window(options, cx, {
+            let opened = gpui_kit::open_window(options, cx, {
                 let sources = sources.clone();
                 let player = player.clone();
                 let data_dir = data_dir.clone();
@@ -154,8 +154,13 @@ fn main() {
                         )
                     })
                 }
+            });
+            cx.spawn(async move |_| {
+                if let Err(error) = opened.await {
+                    eprintln!("Failed to open the window: {error:?}");
+                }
             })
-            .expect("Failed to open the window");
+            .detach();
         });
 }
 

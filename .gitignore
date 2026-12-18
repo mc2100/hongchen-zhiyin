@@ -5,3 +5,7 @@
 **/*.rs.bk
 .DS_Store
 *.log
+# Reference sources and local crate copies, not part of the app.
+/gpui-kit-main
+/cpui-dev
+/mygo-music-main

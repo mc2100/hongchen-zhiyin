@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["gpui-kit-main", "cpui-dev", "mygo-music-main"]
 # The application and its UI are built on demand; everything else is portable.
 default-members = [
     "crates/jiyin-core",

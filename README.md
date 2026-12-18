@@ -84,3 +84,7 @@ derivative work and is distributed under the same license.
 - M22: the search field atop the sidebar — 32 high in MyGo's rounded field, the magnifier under
   its start and a clear button at its end, a list of the searches before when it is empty and of
   what the query may be after once typing pauses, kept in the settings — done.
+- M23: the search list under the field walked by the keyboard — the up and down arrows move
+  through its options with the current one lit as MyGo's combobox lights it, Enter takes the one
+  lit or searches the query as typed, Escape puts the list away, and the list stays legible past
+  the field's width up to MyGo's limit — done.

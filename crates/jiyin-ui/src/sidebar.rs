@@ -172,6 +172,47 @@ fn search_field(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> Any
         .on_prepaint(move |bounds, _, cx| {
             entity.update(cx, |view, _| view.search_bounds = Some(bounds));
         })
+        // The arrow keys walk the list while it is open; Enter takes what
+        // they brought to, as MyGo's combobox does.
+        .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+            if !view.search_open {
+                return;
+            }
+            let query = view.search.read(cx).value().trim().to_string();
+            let keys = search_choice_keys(view, &query);
+            match event.keystroke.key.as_str() {
+                "down" if !keys.is_empty() => {
+                    view.search_highlight = Some(match view.search_highlight {
+                        Some(index) if index + 1 < keys.len() => index + 1,
+                        Some(_) => 0,
+                        None => 0,
+                    });
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "up" if !keys.is_empty() => {
+                    view.search_highlight = Some(match view.search_highlight {
+                        Some(0) | None => keys.len() - 1,
+                        Some(index) => index - 1,
+                    });
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "enter" => {
+                    if let Some(key) = view.search_highlight.and_then(|index| keys.get(index)) {
+                        view.choose_search(key, window, cx);
+                        cx.stop_propagation();
+                    }
+                }
+                "escape" => {
+                    view.search_open = false;
+                    view.search_highlight = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+        }))
         .child(
             Input::new(&view.search)
                 .appearance(false)
@@ -226,6 +267,34 @@ fn clear_search_button(theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
         .into_any_element()
 }
 
+/// The options the search list offers, by the key that chooses them, in the
+/// order they are drawn.
+pub(crate) fn search_choice_keys(view: &AppView, query: &str) -> Vec<String> {
+    if query.is_empty() {
+        if view.settings.search_history.is_empty() {
+            return Vec::new();
+        }
+        let mut keys: Vec<String> = view
+            .settings
+            .search_history
+            .iter()
+            .map(|history| format!("history:{history}"))
+            .collect();
+        keys.push("clear".to_string());
+        keys
+    } else {
+        let mut keys = vec!["query".to_string()];
+        if view.suggest_query == query {
+            keys.extend(
+                view.suggestions
+                    .iter()
+                    .map(|suggestion| format!("suggest:{suggestion}")),
+            );
+        }
+        keys
+    }
+}
+
 /// The list under the search field: the searches before while it is empty,
 /// and what the query may be after while it is not.
 fn search_popup(
@@ -236,53 +305,63 @@ fn search_popup(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let (fill, edge) = popover_colors(theme);
+    let keys = search_choice_keys(view, query);
+    let highlighted = view.search_highlight;
     let mut options: Vec<AnyElement> = Vec::new();
     if query.is_empty() {
         options.push(popup_header(view.t("Recent Searches"), theme));
-        for history in &view.settings.search_history {
+        for (index, key) in keys.iter().enumerate() {
+            if key == "clear" {
+                options.push(popup_separator(edge));
+            }
+            let label = if key == "clear" {
+                view.t("Clear Recent Searches").to_string()
+            } else {
+                key.strip_prefix("history:").unwrap_or(key).to_string()
+            };
             options.push(popup_option(
-                format!("history:{history}"),
-                history.clone(),
+                key.clone(),
+                label,
                 false,
+                highlighted == Some(index),
                 theme,
                 cx,
             ));
         }
-        options.push(popup_separator(edge));
-        options.push(popup_option(
-            "clear".to_string(),
-            view.t("Clear Recent Searches").to_string(),
-            false,
-            theme,
-            cx,
-        ));
     } else {
         // The query first, which Enter searches as typed.
         options.push(popup_option(
             "query".to_string(),
             crate::i18n::search_for(view.lang, query),
             true,
+            highlighted == Some(0),
             theme,
             cx,
         ));
-        if view.suggest_query == query && !view.suggestions.is_empty() {
-            options.push(popup_separator(edge));
-            for item in &view.suggestions {
-                options.push(popup_option(
-                    format!("suggest:{item}"),
-                    item.clone(),
-                    false,
-                    theme,
-                    cx,
-                ));
+        for (index, key) in keys.iter().enumerate().skip(1) {
+            if index == 1 {
+                options.push(popup_separator(edge));
             }
+            let label = key
+                .strip_prefix("suggest:")
+                .unwrap_or(key)
+                .to_string();
+            options.push(popup_option(
+                key.clone(),
+                label,
+                false,
+                highlighted == Some(index),
+                theme,
+                cx,
+            ));
         }
     }
     v_flex()
         .absolute()
         .left(bounds.origin.x)
         .top(bounds.bottom() + px(6.))
-        .w(bounds.size.width)
+        .min_w(bounds.size.width)
+        .max_w(px(SIDEBAR_WIDTH + 60.))
         .p(px(5.))
         .gap(px(1.))
         .rounded(px(12.))
@@ -316,6 +395,7 @@ fn popup_option(
     key: String,
     label: String,
     strong: bool,
+    highlighted: bool,
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
@@ -330,9 +410,11 @@ fn popup_option(
         .rounded(px(6.))
         .items_center()
         .cursor_pointer()
+        .when(highlighted, |row| row.bg(press))
         .hover(move |row| row.bg(press))
         .child(
             div()
+                .min_w_0()
                 .truncate()
                 .text_size(px(13.))
                 .when(strong, |label| label.font_medium())
@@ -356,7 +438,7 @@ fn popup_separator(edge: Hsla) -> AnyElement {
 
 /// The colors of a popup surface, as `popoverColors` in `ui_kit.go` reads
 /// them.
-fn popover_colors(theme: &Theme) -> (Hsla, Hsla) {
+pub(crate) fn popover_colors(theme: &Theme) -> (Hsla, Hsla) {
     if theme.background.l < 0.5 {
         (Hsla::from(rgb(0x2b2b2e)), ink(255, 255, 255, 0.14))
     } else {
@@ -365,7 +447,7 @@ fn popover_colors(theme: &Theme) -> (Hsla, Hsla) {
 }
 
 /// A color from its parts, as `ui.RGBA` reads them.
-fn ink(r: u32, g: u32, b: u32, a: f32) -> Hsla {
+pub(crate) fn ink(r: u32, g: u32, b: u32, a: f32) -> Hsla {
     Hsla::from(Rgba {
         r: r as f32 / 255.,
         g: g as f32 / 255.,

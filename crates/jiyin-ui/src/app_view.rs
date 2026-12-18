@@ -100,6 +100,8 @@ pub struct AppView {
     pub(crate) suggestions: Vec<String>,
     pub(crate) suggest_query: String,
     suggest_generation: u64,
+    /// Which option in that list the arrow keys have brought to.
+    pub(crate) search_highlight: Option<usize>,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
@@ -283,6 +285,7 @@ impl AppView {
             suggestions: Vec::new(),
             suggest_query: String::new(),
             suggest_generation: 0,
+            search_highlight: None,
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,
@@ -711,12 +714,15 @@ impl AppView {
             let opened = gpui_kit::open_window(options, cx, move |_window, cx| {
                 cx.new(|cx| crate::settings_window::SettingsWindow::new(read_by_window.clone(), cx))
             });
-            if let Ok((handle, _)) = opened {
-                app.update(cx, |view, cx| {
-                    view.settings_window = Some(handle);
-                    cx.notify();
-                });
-            }
+            cx.spawn(async move |cx| {
+                if let Ok((handle, _)) = opened.await {
+                    app.update(cx, |view, cx| {
+                        view.settings_window = Some(handle);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
         });
     }
 
@@ -914,6 +920,7 @@ impl AppView {
         self.suggest_generation += 1;
         self.suggest_query.clear();
         self.suggestions.clear();
+        self.search_highlight = None;
     }
 
     /// Clears what was typed and the way back to what it found, as
@@ -935,6 +942,7 @@ impl AppView {
         self.settings.clear_search_history();
         self.settings.save();
         self.search_open = false;
+        self.search_highlight = None;
         cx.notify();
     }
 
@@ -1226,6 +1234,7 @@ fn subscribe_search(
         InputEvent::Focus => {
             view.search_focused = true;
             view.search_open = true;
+            view.search_highlight = None;
             let query = state.read(cx).value().trim().to_string();
             if !query.is_empty() {
                 view.suggest(&query, cx);
@@ -1235,6 +1244,7 @@ fn subscribe_search(
         InputEvent::Blur => {
             view.search_focused = false;
             view.search_open = false;
+            view.search_highlight = None;
             cx.notify();
         }
         InputEvent::Change => {
@@ -1254,6 +1264,7 @@ fn subscribe_search(
             }
             view.dismiss_suggestions();
             view.search_open = false;
+            view.search_highlight = None;
             cx.notify();
         }
     })
