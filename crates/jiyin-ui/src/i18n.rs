@@ -17,6 +17,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Recent Searches" => "最近搜索",
         "Clear Recent Searches" => "清除最近搜索",
         "Suggestions" => "搜索建议",
+        "Volume" => "音量",
         "Home" => "首页",
         "Liked Songs" => "喜欢的音乐",
         "Search Results" => "搜索结果",

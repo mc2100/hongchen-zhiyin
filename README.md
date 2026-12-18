@@ -88,3 +88,7 @@ derivative work and is distributed under the same license.
   through its options with the current one lit as MyGo's combobox lights it, Enter takes the one
   lit or searches the query as typed, Escape puts the list away, and the list stays legible past
   the field's width up to MyGo's limit — done.
+- M24: the speaker at the end of the player bar as MyGo draws it — its waves follow the volume,
+  the wheel over it turns the volume a fixed step per notch and proportionally on a touchpad,
+  and a click opens the upright slider in a 52-wide popover above it with the percentage, the
+  arrow pointing at the speaker, the accent track and the knob in MyGo's popover colours — done.

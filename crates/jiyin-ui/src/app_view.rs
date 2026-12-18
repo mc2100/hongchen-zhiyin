@@ -102,6 +102,10 @@ pub struct AppView {
     suggest_generation: u64,
     /// Which option in that list the arrow keys have brought to.
     pub(crate) search_highlight: Option<usize>,
+    /// Whether the speaker's popover is open, and where it is anchored.
+    pub(crate) volume_open: bool,
+    pub(crate) volume_bounds: Option<Bounds<Pixels>>,
+    pub(crate) player_bar_bounds: Option<Bounds<Pixels>>,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
@@ -286,6 +290,9 @@ impl AppView {
             suggest_query: String::new(),
             suggest_generation: 0,
             search_highlight: None,
+            volume_open: false,
+            volume_bounds: None,
+            player_bar_bounds: None,
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,

@@ -6,6 +6,7 @@ use crate::{artwork, clock, home, i18n, AppView, PLAYER_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::Track;
 use jiyin_player::{Repeat, Snapshot};
@@ -16,6 +17,29 @@ use std::time::Duration;
 pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
     let theme = cx.theme().clone();
     let snapshot = view.player.snapshot();
+    let entity = cx.entity();
+    let popup = if view.volume_open {
+        match (view.volume_bounds, view.player_bar_bounds) {
+            (Some(button), Some(bar)) => {
+                let left = f32::from(button.origin.x - bar.origin.x)
+                    + f32::from(button.size.width) / 2.0
+                    - 26.0;
+                let button_top = f32::from(button.origin.y - bar.origin.y);
+                let bottom = f32::from(bar.size.height) - button_top + 10.0;
+                Some(volume_popover(
+                    snapshot.volume,
+                    &theme,
+                    left,
+                    bottom,
+                    view.t("Volume"),
+                    cx,
+                ))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     v_flex()
         .absolute()
         .left_0()
@@ -27,6 +51,9 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .border_color(theme.border)
         .bg(theme.background)
         .px(px(20.))
+        .on_prepaint(move |bounds, _, cx| {
+            entity.update(cx, |view, _| view.player_bar_bounds = Some(bounds));
+        })
         .child(
             h_flex()
                 .h_full()
@@ -72,8 +99,10 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                         .child(transport(&snapshot, view))
                         .child(progress(&snapshot, &theme, cx)),
                 )
-                .child(right_controls(&snapshot, &theme, cx)),
+                .child(right_controls(&snapshot, view, &theme, cx)),
         )
+        .when(view.volume_open, |bar| bar.child(volume_dismiss(cx)))
+        .when_some(popup, |bar, popup| bar.child(popup))
 }
 
 fn control_button(
@@ -394,13 +423,10 @@ fn seek(view: &AppView, duration: Duration, ratio: f32) {
 
 fn right_controls(
     snapshot: &Snapshot,
+    view: &AppView,
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> Div {
-    let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
-    let down_bounds = bounds.clone();
-    let move_bounds = bounds.clone();
-    let paint_bounds = bounds;
     let muted = theme.muted_foreground;
     let hover = theme.muted;
     h_flex()
@@ -443,65 +469,302 @@ fn right_controls(
                     cx.notify();
                 })),
         )
+        .child(volume_button(
+            snapshot.volume,
+            view.t("Volume"),
+            theme,
+            cx,
+        ))
+}
+
+/// The speaker for a volume, as `volumeIcon` in `ui_player.go` picks it:
+/// silent, low, or full.
+fn volume_icon(volume: f32) -> IconName {
+    if volume <= 0.0 {
+        IconName::VolumeOff
+    } else if volume < 0.4 {
+        IconName::Volume1
+    } else {
+        IconName::Volume2
+    }
+}
+
+/// How much one scroll turns the volume down, as `volumeScroll` in
+/// `ui_player.go` reads it.
+fn volume_scroll(event: &ScrollEvent) -> f32 {
+    match event.delta {
+        ScrollDelta::Pixels(delta) => f32::from(delta.y) / 400.0,
+        ScrollDelta::Lines(delta) => {
+            if delta.y > 0.0 {
+                0.03
+            } else if delta.y < 0.0 {
+                -0.03
+            } else {
+                0.0
+            }
+        }
+        ScrollDelta::Pages(_) => 0.0,
+    }
+}
+
+fn scroll_volume(view: &AppView, event: &ScrollEvent) {
+    let current = view.player.snapshot().volume;
+    let next = (current - volume_scroll(event)).clamp(0.0, 1.0);
+    if (next - current).abs() > f32::EPSILON {
+        view.player.set_volume(next);
+    }
+}
+
+fn volume_button(
+    volume: f32,
+    label: &'static str,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let hover = theme.muted;
+    let icon_colour = theme.foreground.opacity(0.75);
+    let entity = cx.entity();
+    div()
+        .id("volume-button-wrap")
+        .relative()
+        .size(px(28.))
         .child(
-            h_flex()
-                .gap_2()
+            div()
+                .id("volume-button")
+                .flex()
                 .items_center()
+                .justify_center()
+                .size(px(28.))
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(move |this| this.bg(hover))
+                .aria_label(label)
+                .on_prepaint(move |bounds, _, cx| {
+                    entity.update(cx, |view, _| view.volume_bounds = Some(bounds));
+                })
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.volume_open = !view.volume_open;
+                    cx.notify();
+                }))
+                .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                    scroll_volume(view, event);
+                    cx.notify();
+                }))
                 .child(
-                    Icon::new(IconName::Volume2)
+                    Icon::new(volume_icon(volume))
                         .size(px(16.))
-                        .text_color(theme.muted_foreground),
-                )
-                .child(
-                    div()
-                        .id("volume-track")
-                        .relative()
-                        .w(px(80.))
-                        .h(px(16.))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, event: &MouseDownEvent, _, _| {
-                                if let Some(area) = down_bounds.get() {
-                                    view.player.set_volume(ratio_at(event.position, area));
-                                }
-                            }),
-                        )
-                        .on_mouse_move(cx.listener(
-                            move |view, event: &MouseMoveEvent, _, _| {
-                                if event.dragging() {
-                                    if let Some(area) = move_bounds.get() {
-                                        view.player.set_volume(ratio_at(event.position, area));
-                                    }
-                                }
-                            },
-                        ))
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(theme.muted)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(theme.foreground)
-                                        .w(relative(snapshot.volume)),
-                                ),
-                        )
-                        .child(
-                            canvas(
-                                move |area, _, _| paint_bounds.set(Some(area)),
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .top(px(0.))
-                            .left(px(0.))
-                            .size_full(),
-                        ),
+                        .text_color(icon_colour),
                 ),
         )
+        .into_any_element()
+}
+
+/// A click anywhere while the speaker's popover is open puts it away.
+fn volume_dismiss(cx: &mut Context<AppView>) -> AnyElement {
+    div()
+        .id("volume-dismiss")
+        .absolute()
+        .top(px(-2000.))
+        .bottom(px(-2000.))
+        .left(px(-2000.))
+        .right(px(-2000.))
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                view.volume_open = false;
+                view.volume_bounds = None;
+                cx.notify();
+            }),
+        )
+        .into_any_element()
+}
+
+fn volume_popover(
+    volume: f32,
+    theme: &Theme,
+    left: f32,
+    bottom: f32,
+    label: &'static str,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let volume = volume.clamp(0.0, 1.0);
+    let (fill, edge) = crate::sidebar::popover_colors(theme);
+    let dark = theme.background.l < 0.5;
+    let track_colour = if dark {
+        crate::sidebar::ink(255, 255, 255, 0.16)
+    } else {
+        crate::sidebar::ink(0, 0, 0, 0.12)
+    };
+    let knob_colour = if dark {
+        Hsla::from(rgb(0xececec))
+    } else {
+        Hsla::from(rgb(0xffffff))
+    };
+    let accent = theme.primary;
+    let muted = theme.muted_foreground;
+    let percent = format!("{}%", (volume * 100.0 + 0.5).floor() as i32);
+
+    let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let down_bounds = bounds.clone();
+    let move_bounds = bounds.clone();
+    let paint_bounds = bounds;
+    let slider = div()
+        .id("volume-slider")
+        .relative()
+        .w(px(28.))
+        .h(px(124.))
+        .flex()
+        .justify_center()
+        .cursor_pointer()
+        .aria_label(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                if let Some(area) = down_bounds.get() {
+                    view.player.set_volume(volume_at(event.position.y, area));
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+            if event.dragging() {
+                if let Some(area) = move_bounds.get() {
+                    view.player.set_volume(volume_at(event.position.y, area));
+                    cx.notify();
+                }
+            }
+        }))
+        .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+            scroll_volume(view, event);
+            cx.notify();
+        }))
+        .child(
+            div()
+                .absolute()
+                .left(px(12.))
+                .top(px(8.))
+                .w(px(4.))
+                .h(px(108.))
+                .rounded_full()
+                .bg(track_colour),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(12.))
+                .bottom(px(8.))
+                .w(px(4.))
+                .h(px(104.0 * volume + 2.0))
+                .rounded_full()
+                .bg(accent),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(4.))
+                .bottom(px(104.0 * volume))
+                .size(px(20.))
+                .rounded_full()
+                .bg(knob_colour)
+                .border(px(0.5))
+                .border_color(crate::sidebar::ink(0, 0, 0, 0.08))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), crate::sidebar::ink(0, 0, 0, 0.3))
+                        .blur_radius(px(1.5))
+                        .spread_radius(px(0.5)),
+                    BoxShadow::new(px(0.), px(1.), crate::sidebar::ink(0, 0, 0, 0.12))
+                        .blur_radius(px(4.))
+                        .spread_radius(px(0.)),
+                ]),
+        )
+        .child(
+            canvas(
+                move |area, _, _| paint_bounds.set(Some(area)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full(),
+        );
+
+    v_flex()
+        .id("volume-popover")
+        .absolute()
+        .left(px(left))
+        .bottom(px(bottom))
+        .w(px(52.))
+        .pt(px(11.))
+        .pb(px(12.))
+        .gap(px(8.))
+        .items_center()
+        .rounded(px(12.))
+        .bg(fill)
+        .border(px(0.5))
+        .border_color(edge)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(8.), crate::sidebar::ink(0, 0, 0, 0.2))
+                .blur_radius(px(24.))
+                .spread_radius(px(-4.)),
+        ])
+        .occlude()
+        .child(
+            div()
+                .text_size(px(11.))
+                .font_medium()
+                .text_color(muted)
+                .child(percent),
+        )
+        .child(slider)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |area, _, window, _| {
+                    let centre = area.origin.x + area.size.width / 2.0;
+                    let foot = area.origin.y + px(1.);
+                    let mut tip = PathBuilder::fill();
+                    tip.move_to(point(centre - px(8.), foot - px(0.75)));
+                    tip.line_to(point(centre - px(1.2), foot + px(5.8)));
+                    tip.curve_to(
+                        point(centre + px(1.2), foot + px(5.8)),
+                        point(centre, foot + px(7.)),
+                    );
+                    tip.line_to(point(centre + px(8.), foot - px(0.75)));
+                    tip.close();
+                    if let Ok(path) = tip.build() {
+                        window.paint_path(path, fill);
+                    }
+                    let mut side = PathBuilder::stroke(px(0.5));
+                    side.move_to(point(centre - px(8.), foot));
+                    side.line_to(point(centre - px(1.2), foot + px(5.8)));
+                    side.curve_to(
+                        point(centre + px(1.2), foot + px(5.8)),
+                        point(centre, foot + px(7.)),
+                    );
+                    side.line_to(point(centre + px(8.), foot));
+                    if let Ok(path) = side.build() {
+                        window.paint_path(path, edge);
+                    }
+                },
+            )
+            .absolute()
+            .left(px(16.))
+            .bottom(px(-7.))
+            .w(px(20.))
+            .h(px(8.)),
+        )
+        .into_any_element()
+}
+
+/// Where on the upright slider a pointer is, 0 at the foot to 1 at the top.
+fn volume_at(y: Pixels, area: Bounds<Pixels>) -> f32 {
+    let top = f32::from(area.origin.y) + 10.0;
+    let foot = f32::from(area.origin.y) + f32::from(area.size.height) - 10.0;
+    let span = foot - top;
+    if span <= 0.0 {
+        return 0.0;
+    }
+    let ratio = ((foot - f32::from(y)) / span).clamp(0.0, 1.0);
+    (ratio * 100.0).round() / 100.0
 }
