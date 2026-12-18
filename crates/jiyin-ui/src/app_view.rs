@@ -106,6 +106,8 @@ pub struct AppView {
     pub(crate) volume_open: bool,
     pub(crate) volume_bounds: Option<Bounds<Pixels>>,
     pub(crate) player_bar_bounds: Option<Bounds<Pixels>>,
+    /// The volume before Now Playing's speaker muted it.
+    pub(crate) muted_from: f32,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
@@ -293,6 +295,7 @@ impl AppView {
             volume_open: false,
             volume_bounds: None,
             player_bar_bounds: None,
+            muted_from: 0.0,
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,

@@ -8,7 +8,6 @@ use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use jiyin_core::Track;
 use jiyin_player::{Repeat, Snapshot};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -71,11 +70,12 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                                 .flex_1()
                                 .min_w_0()
                                 .cursor_pointer()
+                                .aria_label(view.t("Open Now Playing"))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.now_playing = true;
                                     cx.notify();
                                 }))
-                                .child(track_info(snapshot.track.as_ref(), &theme, view.lang)),
+                                .child(track_info(&snapshot, &theme, view.lang)),
                         )
                         .children(snapshot.track.as_ref().and_then(|track| {
                             home::like_button(
@@ -171,43 +171,105 @@ fn transport(snapshot: &Snapshot, view: &AppView) -> AnyElement {
         .into_any_element()
 }
 
-fn track_info(track: Option<&Track>, theme: &Theme, language: Language) -> Div {
-    let picture = track
-        .and_then(|track| track.album.image_url.as_deref())
+fn track_info(snapshot: &Snapshot, theme: &Theme, language: Language) -> Div {
+    let Some(track) = snapshot.track.as_ref() else {
+        return h_flex()
+            .w_full()
+            .gap(px(12.))
+            .items_center()
+            .child(
+                div()
+                    .size(px(48.))
+                    .flex_shrink_0()
+                    .rounded(px(8.))
+                    .bg(theme.muted)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Music)
+                            .size(px(18.))
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.muted_foreground)
+                    .child(i18n::tr(language, "Not Playing")),
+            );
+    };
+    let picture = match track
+        .album
+        .image_url
+        .as_deref()
         .filter(|url| !url.is_empty())
-        .map(|url| {
-            img(artwork(url))
-                .size(px(48.))
-                .rounded(theme.radius)
-                .into_any_element()
-        })
-        .unwrap_or_else(|| {
+    {
+        Some(url) => img(artwork(url))
+            .size(px(48.))
+            .rounded(px(8.))
+            .into_any_element(),
+        None => div()
+            .size(px(48.))
+            .rounded(px(8.))
+            .bg(theme.muted)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::Music)
+                    .size(px(18.))
+                    .text_color(theme.muted_foreground),
+            )
+            .into_any_element(),
+    };
+    let cover = div()
+        .id("bar-cover")
+        .group("bar-cover")
+        .relative()
+        .flex_shrink_0()
+        .size(px(48.))
+        .rounded(px(8.))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(2.), crate::sidebar::ink(0, 0, 0, 0.14))
+                .blur_radius(px(8.))
+                .spread_radius(px(0.)),
+        ])
+        .child(picture)
+        .child(
             div()
-                .size(px(48.))
-                .rounded(theme.radius)
-                .bg(theme.muted)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(px(8.))
+                .bg(crate::sidebar::ink(0, 0, 0, 0.35))
                 .flex()
                 .items_center()
                 .justify_center()
+                .opacity(0.)
+                .group_hover("bar-cover", |overlay| overlay.opacity(1.))
                 .child(
-                    Icon::new(IconName::Music)
-                        .size(px(20.))
-                        .text_color(theme.muted_foreground),
-                )
-                .into_any_element()
-        });
-    let (title, subtitle) = match track {
-        Some(track) => (track.name.clone(), track.artist_names()),
-        None => (
-            i18n::tr(language, "Nothing playing").to_string(),
-            String::new(),
-        ),
+                    Icon::new(IconName::ChevronUp)
+                        .size(px(18.))
+                        .text_color(Hsla::from(rgb(0xffffff))),
+                ),
+        );
+    let (subtitle, subtitle_colour) = if snapshot.loading {
+        (
+            i18n::tr(language, "Buffering…").to_string(),
+            theme.muted_foreground,
+        )
+    } else if !snapshot.error.is_empty() {
+        (snapshot.error.clone(), theme.primary)
+    } else {
+        (track.artist_names(), theme.muted_foreground)
     };
     h_flex()
         .w_full()
-        .gap_3()
+        .gap(px(12.))
         .items_center()
-        .child(picture)
+        .child(cover)
         .child(
             v_flex()
                 .min_w_0()
@@ -219,13 +281,13 @@ fn track_info(track: Option<&Track>, theme: &Theme, language: Language) -> Div {
                         .text_size(px(13.5))
                         .font_semibold()
                         .text_color(theme.foreground)
-                        .child(title),
+                        .child(track.name.clone()),
                 )
                 .child(
                     div()
                         .truncate()
                         .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
+                        .text_color(subtitle_colour)
                         .child(subtitle),
                 ),
         )
@@ -429,6 +491,12 @@ fn right_controls(
 ) -> Div {
     let muted = theme.muted_foreground;
     let hover = theme.muted;
+    let lyrics_colour = if view.now_playing {
+        theme.primary
+    } else {
+        muted
+    };
+    let has_track = snapshot.track.is_some();
     h_flex()
         .flex_1()
         .flex_shrink(0.0)
@@ -445,11 +513,17 @@ fn right_controls(
                 .rounded(theme.radius)
                 .cursor_pointer()
                 .hover(move |this| this.bg(hover))
-                .child(Icon::new(IconName::AudioLines).size(px(16.)).text_color(muted))
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.now_playing = true;
-                    view.now_pane = crate::now_playing::NowPane::Lyrics;
-                    cx.notify();
+                .child(
+                    Icon::new(IconName::AudioLines)
+                        .size(px(16.))
+                        .text_color(lyrics_colour),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if has_track {
+                        view.now_playing = true;
+                        view.now_pane = crate::now_playing::NowPane::Lyrics;
+                        cx.notify();
+                    }
                 })),
         )
         .child(
@@ -463,10 +537,12 @@ fn right_controls(
                 .cursor_pointer()
                 .hover(move |this| this.bg(hover))
                 .child(Icon::new(IconName::ListMusic).size(px(16.)).text_color(muted))
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.now_playing = true;
-                    view.now_pane = crate::now_playing::NowPane::Queue;
-                    cx.notify();
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if has_track {
+                        view.now_playing = true;
+                        view.now_pane = crate::now_playing::NowPane::Queue;
+                        cx.notify();
+                    }
                 })),
         )
         .child(volume_button(

@@ -92,3 +92,9 @@ derivative work and is distributed under the same license.
   the wheel over it turns the volume a fixed step per notch and proportionally on a touchpad,
   and a click opens the upright slider in a 52-wide popover above it with the percentage, the
   arrow pointing at the speaker, the accent track and the knob in MyGo's popover colours — done.
+- M25: what the player bar says, and the speaker in Now Playing — the empty bar stands in
+  MyGo's 48-square note and "Not Playing", the mini cover lifts on a shadow and shows the chevron
+  when the pointer is on it, its subtitle says "Buffering…" or the error in the accent where
+  MyGo says so, the lyrics and queue buttons do nothing without a song and the lyrics one takes
+  the accent while Now Playing is up, and the speaker under Now Playing mutes to the mute icon
+  and comes back to the volume it had — done.

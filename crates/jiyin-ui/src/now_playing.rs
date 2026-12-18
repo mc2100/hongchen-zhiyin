@@ -209,7 +209,7 @@ fn body(
     let track = snapshot.track.as_ref();
     let title = track
         .map(|track| track.name.clone())
-        .unwrap_or_else(|| i18n::tr(lang, "Nothing playing").into());
+        .unwrap_or_else(|| i18n::tr(lang, "Not Playing").into());
     let artists = track.map(|track| track.artist_names()).unwrap_or_default();
     let position = snapshot.position;
     let remaining = snapshot.duration.saturating_sub(position);
@@ -293,7 +293,7 @@ fn body(
                 .mb(px(18.))
                 .child(controls(snapshot, player, accent, 28.)),
         )
-        .child(volume_row(snapshot, player, cx));
+        .child(volume_row(snapshot, view, cx));
 
     let pane = v_flex()
         .flex_1()
@@ -485,15 +485,22 @@ fn controls(snapshot: &Snapshot, player: &Player, accent: Hsla, size: f32) -> An
 
 /// The volume, centered under the transport: the speaker, which mutes, and a
 /// slim slider.
-fn volume_row(snapshot: &Snapshot, player: &Player, cx: &mut Context<AppView>) -> AnyElement {
+fn volume_row(snapshot: &Snapshot, view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
     let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
     let down_bounds = bounds.clone();
     let move_bounds = bounds.clone();
     let paint_bounds = bounds;
+    let player = view.player.clone();
     let down_player = player.clone();
     let move_player = player.clone();
-    let mute_player = player.clone();
     let level = snapshot.volume;
+    let mute_icon = if level <= 0.0 {
+        IconName::VolumeOff
+    } else {
+        IconName::Volume2
+    };
+    let mute_label = crate::i18n::tr(view.lang, "Mute");
+    let volume_label = crate::i18n::tr(view.lang, "Volume");
     h_flex()
         .w_full()
         .justify_center()
@@ -507,14 +514,23 @@ fn volume_row(snapshot: &Snapshot, player: &Player, cx: &mut Context<AppView>) -
                 .justify_center()
                 .size(px(16.))
                 .cursor_pointer()
+                .aria_label(mute_label)
                 .child(
-                    Icon::new(IconName::Volume2)
+                    Icon::new(mute_icon)
                         .size(px(16.))
                         .text_color(white(0.7)),
                 )
-                .on_click(move |_, _, _| {
-                    mute_player.set_volume(if level > 0. { 0. } else { 0.5 });
-                }),
+                .on_click(cx.listener(|view, _, _, cx| {
+                    let current = view.player.snapshot().volume;
+                    let next = if current > 0.0 {
+                        view.muted_from = current;
+                        0.0
+                    } else {
+                        view.muted_from.max(0.5)
+                    };
+                    view.player.set_volume(next);
+                    cx.notify();
+                })),
         )
         .child(
             div()
@@ -525,6 +541,7 @@ fn volume_row(snapshot: &Snapshot, player: &Player, cx: &mut Context<AppView>) -
                 .flex()
                 .items_center()
                 .cursor_pointer()
+                .aria_label(volume_label)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, event: &MouseDownEvent, _, _| {
@@ -1113,7 +1130,7 @@ fn wall_song(snapshot: &Snapshot, lang: Language, height: f32) -> AnyElement {
     let track = snapshot.track.as_ref();
     let title = track
         .map(|track| track.name.clone())
-        .unwrap_or_else(|| i18n::tr(lang, "Nothing playing").into());
+        .unwrap_or_else(|| i18n::tr(lang, "Not Playing").into());
     let artists = track.map(|track| track.artist_names()).unwrap_or_default();
     let cover = height - 48.;
     let picture = track
