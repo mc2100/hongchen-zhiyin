@@ -127,6 +127,9 @@ pub struct AppView {
     /// Where the wall is scrolled, and the song it last brought to the middle.
     pub(crate) wall_scroll: ScrollHandle,
     pub(crate) wall_at: Option<String>,
+    /// Where the queue is scrolled, and the row last brought into view.
+    pub(crate) queue_scroll: ScrollHandle,
+    pub(crate) queue_at: i32,
     /// What is typed in the search field atop the sidebar.
     pub(crate) search: Entity<InputState>,
     _search_subscription: Subscription,
@@ -513,6 +516,8 @@ impl AppView {
             now_lyric_at: None,
             wall_scroll: ScrollHandle::new(),
             wall_at: None,
+            queue_scroll: ScrollHandle::new(),
+            queue_at: -1,
             search,
             _search_subscription: subscription,
             search_loading: false,

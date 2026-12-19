@@ -318,3 +318,7 @@ derivative work and is distributed under the same license.
   becomes a comet streak brightening to a glowing playhead, and wisps of smoke are shed from the
   playhead in turn, each drifting back along the bar and rising, growing and fading over its life,
   thicker as the song swells, redrawn as the music moves — done.
+
+- M65: the queue pane follows the song playing, as `queuePane` in `ui_nowplaying.go` scrolls it:
+  opened, the queue brings the track playing to its top; after that, as the song changes, it scrolls
+  just enough to keep the new one in view rather than moving the list at all — done.

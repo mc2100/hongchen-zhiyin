@@ -457,7 +457,7 @@ fn body(
             NowPane::Lyrics => lyrics_pane(view, snapshot, lang, height, window, cx),
             NowPane::Show => show_pane(snapshot, lang),
             NowPane::Comments => comments_pane(view, theme, lang, cx),
-            _ => queue(snapshot, player, lang, view, cx),
+            _ => queue(snapshot, player, lang, view, window, cx),
         });
 
     h_flex()
@@ -3015,11 +3015,53 @@ fn queue(
     snapshot: &Snapshot,
     player: &Player,
     lang: Language,
-    view: &AppView,
+    view: &mut AppView,
+    window: &Window,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     if snapshot.order.is_empty() {
+        view.queue_at = -1;
         return message(i18n::tr(lang, "Nothing queued yet."));
+    }
+    // Opened, it shows the track playing at its top; after, it follows it
+    // as little as keeps it in view, as `queuePane` in `ui_nowplaying.go`
+    // scrolls it.
+    let at = snapshot.at;
+    if at < 0 {
+        view.queue_at = -1;
+    } else if view.queue_at != at {
+        let bounds = view.queue_scroll.bounds();
+        if bounds.size.height > px(0.) {
+            match view.queue_scroll.bounds_for_item(at as usize) {
+                Some(item) => {
+                    let base = view.queue_scroll.offset();
+                    let max = view.queue_scroll.max_offset().y;
+                    let target = if view.queue_at < 0 {
+                        // The track playing goes to the top.
+                        base.y + bounds.origin.y + px(8.) - item.origin.y
+                    } else {
+                        let top = bounds.origin.y;
+                        let bottom = bounds.origin.y + bounds.size.height;
+                        if item.origin.y < top {
+                            base.y + top + px(8.) - item.origin.y
+                        } else if item.origin.y + item.size.height > bottom {
+                            base.y + bottom - px(8.) - item.origin.y - item.size.height
+                        } else {
+                            base.y
+                        }
+                    };
+                    view.queue_scroll.set_offset(Point {
+                        x: base.x,
+                        y: target.max(-max).min(px(0.)),
+                    });
+                    view.queue_at = at;
+                }
+                // The rows are not laid out yet: the next frame finds it.
+                None => cx.defer_in(window, |_, _, cx| cx.notify()),
+            }
+        } else {
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
     }
     let rows: Vec<AnyElement> = snapshot
         .order
@@ -3035,6 +3077,7 @@ fn queue(
         .gap(px(2.))
         .py(px(8.))
         .pb(px(40.))
+        .track_scroll(&view.queue_scroll)
         .children(rows)
         .overflow_y_scrollbar()
         .into_any_element()
