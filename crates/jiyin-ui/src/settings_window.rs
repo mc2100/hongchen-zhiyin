@@ -109,6 +109,17 @@ pub struct SettingsWindow {
     _search: Subscription,
     /// The app notifies this window as what it chose changes.
     _app: Subscription,
+    /// Where the page is scrolled, so another page or another search starts
+    /// at its top, as `settingsScroll` in `ui_settings.go` does.
+    scroll: ScrollHandle,
+    /// The page and query the scroll belongs to.
+    scrolled: (usize, String),
+}
+
+/// What a settings page's scroll belongs to, as the content key in
+/// `ui_settings.go` resets `settingsScroll` when the page or search changes.
+fn scroll_key(page: usize, query: &str) -> (usize, String) {
+    (page, query.to_string())
 }
 
 impl SettingsWindow {
@@ -133,6 +144,8 @@ impl SettingsWindow {
             search,
             _search: subscription,
             _app: observed,
+            scroll: ScrollHandle::new(),
+            scrolled: (usize::MAX, String::new()),
         }
     }
 
@@ -362,6 +375,11 @@ impl Render for SettingsWindow {
         self.page = self.page.min(pages.len().saturating_sub(1));
         let page = self.page;
         let query = self.search.read(cx).value().trim().to_lowercase();
+        let key = scroll_key(page, &query);
+        if self.scrolled != key {
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            self.scrolled = key;
+        }
         let title = if query.is_empty() {
             pages[page].title.clone()
         } else {
@@ -517,6 +535,7 @@ impl Render for SettingsWindow {
                             .pt(px(24.))
                             .pb(px(32.))
                             .gap(px(8.))
+                            .track_scroll(&self.scroll)
                             .overflow_y_scrollbar()
                             .child(card)
                             .children((!settings_error.is_empty()).then(|| {
@@ -1323,7 +1342,15 @@ fn row(label: &str, detail: &str, control: AnyElement, theme: &Theme) -> AnyElem
 
 #[cfg(test)]
 mod tests {
-    use super::{shortcut, SettingsWindow, Shortcut};
+    use super::{scroll_key, shortcut, SettingsWindow, Shortcut};
+
+    #[test]
+    fn another_page_or_search_starts_the_settings_at_the_top() {
+        assert_eq!(scroll_key(1, ""), scroll_key(1, ""));
+        assert_ne!(scroll_key(1, ""), scroll_key(2, ""));
+        assert_ne!(scroll_key(1, ""), scroll_key(1, "fog"));
+        assert_ne!(scroll_key(1, "fog"), scroll_key(1, "smoke"));
+    }
 
     #[test]
     fn a_search_finds_settings_by_any_of_their_texts() {
