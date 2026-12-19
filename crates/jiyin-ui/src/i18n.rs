@@ -96,6 +96,13 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't load your albums" => "专辑加载失败",
         "Couldn't load your liked songs" => "喜欢的音乐加载失败",
         "Couldn't load this podcast" => "播客加载失败",
+        "Couldn't load this page" => "页面加载失败",
+        "Couldn't load this album" => "专辑加载失败",
+        "Couldn't load this artist" => "歌手加载失败",
+        "Couldn't load this playlist" => "歌单加载失败",
+        "Couldn't load your podcasts" => "播客加载失败",
+        "Couldn't load the stations" => "电台加载失败",
+        "The search failed" => "搜索失败，请稍后再试",
         "Save" => "保存",
         "Saved" => "已收藏",
         "Added to Liked Songs" => "已添加到我喜欢的音乐",
@@ -260,6 +267,10 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
             "带有插件的仓库，填写 owner/repo 或它在 GitHub 上的地址"
         },
         "owner/repo or URL" => "owner/repo 或链接",
+        "Write a repository as owner/repo, or its address on GitHub" => {
+            "请填写 owner/repo，或仓库的 GitHub 地址"
+        }
+        "There's no such public repository on GitHub" => "GitHub 上没有这个公开仓库",
         "Install a Plugin" => "安装插件",
         "From GitHub…" => "从 GitHub…",
         "From a Folder…" => "从文件夹…",
@@ -271,6 +282,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Up to date" => "已是最新",
         "Checking for updates…" => "正在检查更新…",
         "Couldn't check for updates" => "无法检查更新",
+        "Couldn't change that" => "无法更改",
+        "The station didn't answer" => "电台没有响应",
         "Updating…" => "正在更新…",
         "Grow From the Cover" => "从封面展开",
         "Now Playing opens out of the cover in the player bar and shrinks back into it, rather than sliding up from the bottom" => {

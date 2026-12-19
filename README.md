@@ -400,3 +400,9 @@ derivative work and is distributed under the same license.
   keeps what it asked for, opens the Plugins page the first time and says it needs setting up on its
   page; the plugin card shows a dot and what it asked for, or the settings still empty, or that it
   needs setting up, and the mark clears once a page loads — done.
+
+- M80: saying why a page or an install failed, as `problem` in `sources.go` and `installError` in
+  `plugin_install.go` do: a page that won't load says what it was ("Couldn't load this album",
+  "Couldn't load the stations", "The search failed" and so on) before the source's own words, or
+  alone for an unsupported one; the install dialog refuses a repository not written as `owner/repo`
+  or its GitHub address, and a missing public repository says so in the listener's language — done.

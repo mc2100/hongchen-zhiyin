@@ -3568,7 +3568,7 @@ impl AppView {
                         view.toast(message, cx);
                     }
                     Err(error) => {
-                        view.plugin_install_error = error.to_string();
+                        view.plugin_install_error = plugin_failure(view, &error);
                         cx.notify();
                     }
                 }
@@ -3601,10 +3601,14 @@ impl AppView {
         if self.plugin_installing.is_some() {
             return;
         }
-        let repo = self.plugin_repo.read(cx).value().trim().to_string();
-        if repo.is_empty() {
+        let typed = self.plugin_repo.read(cx).value().trim().to_string();
+        let Ok(repo) = jiyin_plugin::parse_repo(&typed) else {
+            self.plugin_install_error = self
+                .t("Write a repository as owner/repo, or its address on GitHub")
+                .to_string();
+            cx.notify();
             return;
-        }
+        };
         self.install_plugin(&repo, cx);
     }
 
@@ -3672,7 +3676,7 @@ impl AppView {
                         view.toast(message, cx);
                     }
                     Err(error) => {
-                        view.plugin_install_error = error.to_string();
+                        view.plugin_install_error = plugin_failure(view, &error);
                         cx.notify();
                     }
                 }
@@ -3864,7 +3868,8 @@ impl AppView {
                         view.toast(message, cx);
                     }
                     Err(error) => {
-                        view.plugin_update_errors.insert(id, error.to_string());
+                        let message = plugin_failure(view, &error);
+                        view.plugin_update_errors.insert(id, message);
                         cx.notify();
                     }
                 }
@@ -4375,6 +4380,7 @@ impl AppView {
         self.error.clear();
         let source = self.sources[self.active].clone();
         let route = self.route.clone();
+        let error_route = self.route.clone();
         cx.spawn(async move |this, cx| {
             // Sources answer from the network or the disk: on a background
             // executor thread, never the UI's.
@@ -4430,7 +4436,15 @@ impl AppView {
                             let name = view.infos[index].name.clone();
                             view.error = i18n::sign_in_to_see(view.lang, &name);
                         } else {
-                            view.error = error.reason_text().to_string();
+                            let fallback = load_failed_fallback(&error_route, view.lang);
+                            let detail = error.reason_text();
+                            view.error = if error.kind() == SourceErrorKind::Unsupported
+                                || detail.is_empty()
+                            {
+                                fallback.to_string()
+                            } else {
+                                format!("{fallback}: {detail}")
+                            };
                         }
                     }
                 }
@@ -4728,6 +4742,33 @@ pub(crate) fn first_playable(tracks: &[Track]) -> usize {
 /// Asks the source for the next songs of the station `id`, trying again when
 /// it answers with none playable, as `radioFeed` in `ui_radio.go` fills the
 /// queue.
+/// Why installing a plugin failed, in the listener's words when the reason is
+/// one many share, as `installError` in `plugin_install.go` says it.
+fn plugin_failure(view: &AppView, error: &jiyin_plugin::InstallError) -> String {
+    let text = error.to_string();
+    if text.contains("no such public repository on GitHub") {
+        return view.t("There's no such public repository on GitHub").to_string();
+    }
+    text
+}
+
+/// What a page that would not load says first, by what it is, as the messages
+/// `problem` in `sources.go` is given say it.
+fn load_failed_fallback(route: &Route, lang: crate::settings::Language) -> &'static str {
+    match route {
+        Route::Album(_) => i18n::tr(lang, "Couldn't load this album"),
+        Route::Artist(_) => i18n::tr(lang, "Couldn't load this artist"),
+        Route::Playlist(_) => i18n::tr(lang, "Couldn't load this playlist"),
+        Route::Show(_) => i18n::tr(lang, "Couldn't load this podcast"),
+        Route::Shows => i18n::tr(lang, "Couldn't load your podcasts"),
+        Route::Stations => i18n::tr(lang, "Couldn't load the stations"),
+        Route::Liked => i18n::tr(lang, "Couldn't load your liked songs"),
+        Route::SavedAlbums => i18n::tr(lang, "Couldn't load your albums"),
+        Route::Search { .. } => i18n::tr(lang, "The search failed"),
+        _ => i18n::tr(lang, "Couldn't load this page"),
+    }
+}
+
 fn station_feed(source: Arc<dyn Source>, id: String) -> jiyin_player::Feed {
     Arc::new(move |got| {
         let mut tracks: Vec<Track> = Vec::new();
