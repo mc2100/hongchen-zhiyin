@@ -86,6 +86,386 @@ mod mutex {
     }
 }
 
+/// The scheme of the app's links, as `linkScheme` in `plugin_install.go` is
+/// `mygo-music`, declared with the desktop when the app starts.
+pub const LINK_SCHEME: &str = "mygo-music";
+
+/// The link this copy of the app was started with, if any: the desktop hands
+/// a link over as an argument on the command line, as `mygo.App.OnOpenURL`
+/// takes it.
+pub fn link_from_args() -> Option<String> {
+    link_in_args(std::env::args().skip(1))
+}
+
+fn link_in_args(args: impl Iterator<Item = String>) -> Option<String> {
+    let prefix = format!("{LINK_SCHEME}:");
+    args.into_iter().find(|arg| {
+        arg.get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(&prefix))
+    })
+}
+
+/// Declares the app's link scheme with the desktop, so a `mygo-music://`
+/// link opens the app, as `RegisterURLScheme` does for the development app.
+pub fn register_url_scheme(scheme: &str) {
+    #[cfg(windows)]
+    {
+        if let Err(error) = register_url_scheme_impl(scheme) {
+            eprintln!("registering {scheme} links: {error}");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = scheme;
+}
+
+#[cfg(windows)]
+fn register_url_scheme_impl(scheme: &str) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+    fn set_default(key: HKEY, text: &str) -> Result<(), String> {
+        // The value with no name is the key's own.
+        let data: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        let bytes =
+            unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 2) };
+        let result = unsafe { RegSetValueExW(key, PCWSTR::null(), None, REG_SZ, Some(bytes)) };
+        if result != ERROR_SUCCESS {
+            return Err(format!("setting a value failed ({result:?})"));
+        }
+        Ok(())
+    }
+
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let keys = [
+        (
+            format!("Software\\Classes\\{scheme}"),
+            format!("URL:{scheme}"),
+        ),
+        (
+            format!("Software\\Classes\\{scheme}\\URL Protocol"),
+            String::new(),
+        ),
+        (
+            format!("Software\\Classes\\{scheme}\\shell\\open\\command"),
+            command,
+        ),
+    ];
+    for (path, value) in keys {
+        let path = wide(&path);
+        let mut key = HKEY::default();
+        let result = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(path.as_ptr()),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut key,
+                None,
+            )
+        };
+        if result != ERROR_SUCCESS {
+            return Err(format!("opening {scheme}'s key failed ({result:?})"));
+        }
+        let set = set_default(key, &value);
+        let _ = unsafe { RegCloseKey(key) };
+        set?;
+    }
+    Ok(())
+}
+
+/// A copy of the app already running, listening for links another copy or the
+/// desktop hands over, as `OnOpenURL` and `OnSecondInstance` in `app.go` do.
+pub struct LinkListener {
+    #[cfg(windows)]
+    window: isize,
+    #[cfg(windows)]
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl Drop for LinkListener {
+    fn drop(&mut self) {
+        if self.window != 0 {
+            unsafe { links::PostMessageW(self.window, links::WM_CLOSE, 0, 0) };
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Listens for links another copy of the app hands over, calling `handler` from
+/// its own thread. None where the desktop has no way to pass one.
+pub fn receive_links(handler: impl Fn(String) + Send + 'static) -> Option<LinkListener> {
+    #[cfg(windows)]
+    {
+        return links::listen(Box::new(handler));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = handler;
+        None
+    }
+}
+
+/// Hands `raw` to the copy of the app already running, if it listens: what a
+/// second copy started with a link does before it leaves. Answers whether it
+/// was taken.
+pub fn forward_link(raw: &str) -> bool {
+    #[cfg(windows)]
+    {
+        return links::send(raw);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = raw;
+        false
+    }
+}
+
+#[cfg(windows)]
+mod links {
+    use super::LinkListener;
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+
+    pub(super) const WM_CLOSE: u32 = 0x0010;
+    const WM_DESTROY: u32 = 0x0002;
+    const WM_COPYDATA: u32 = 0x004A;
+    /// What the copy data says it carries, so nothing else is taken for a link.
+    const COPYDATA_MAGIC: usize = 0x4A4C_4E4B;
+    const WINDOW_CLASS: &str = "jiyin-link-window";
+
+    #[repr(C)]
+    struct CopyDataStruct {
+        magic: usize,
+        size: u32,
+        data: *const c_void,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Msg {
+        window: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        point: Point,
+    }
+
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        class_proc: Option<unsafe extern "system" fn(isize, u32, usize, isize) -> isize>,
+        class_extra: i32,
+        window_extra: i32,
+        instance: isize,
+        icon: isize,
+        cursor: isize,
+        background: isize,
+        menu_name: *const u16,
+        class_name: *const u16,
+    }
+
+    extern "system" {
+        fn RegisterClassW(class: *const WndClassW) -> u16;
+        fn CreateWindowExW(
+            ex_style: u32,
+            class_name: *const u16,
+            title: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            parent: isize,
+            menu: isize,
+            instance: isize,
+            parameter: *const c_void,
+        ) -> isize;
+        fn DefWindowProcW(window: isize, message: u32, w_param: usize, l_param: isize) -> isize;
+        fn DestroyWindow(window: isize) -> i32;
+        fn PostQuitMessage(code: i32);
+        pub(super) fn PostMessageW(
+            window: isize,
+            message: u32,
+            w_param: usize,
+            l_param: isize,
+        ) -> i32;
+        fn GetMessageW(message: *mut Msg, window: isize, first: u32, last: u32) -> i32;
+        fn TranslateMessage(message: *const Msg) -> i32;
+        fn DispatchMessageW(message: *const Msg) -> isize;
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+        fn SendMessageW(window: isize, message: u32, w_param: usize, l_param: isize) -> isize;
+        fn GetModuleHandleW(name: *const u16) -> isize;
+    }
+
+    thread_local! {
+        /// What to give each link to, set on the listener's thread.
+        static HANDLER: RefCell<Option<Box<dyn Fn(String)>>> = const { RefCell::new(None) };
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+
+    pub(super) fn listen(handler: Box<dyn Fn(String) + Send>) -> Option<LinkListener> {
+        let (ready, built) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("jiyin-links".into())
+            .spawn(move || {
+                let handler: Box<dyn Fn(String)> = handler;
+                HANDLER.with(|slot| *slot.borrow_mut() = Some(handler));
+                let class_name = wide(WINDOW_CLASS);
+                let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+                let class = WndClassW {
+                    style: 0,
+                    class_proc: Some(window_proc),
+                    class_extra: 0,
+                    window_extra: 0,
+                    instance,
+                    icon: 0,
+                    cursor: 0,
+                    background: 0,
+                    menu_name: std::ptr::null(),
+                    class_name: class_name.as_ptr(),
+                };
+                // A class already left behind by a listener ending is still ours.
+                unsafe { RegisterClassW(&class) };
+                let window = unsafe {
+                    CreateWindowExW(
+                        0,
+                        class_name.as_ptr(),
+                        wide("jiyin").as_ptr(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        // A window never shown, only found to be handed a link.
+                        0,
+                        0,
+                        instance,
+                        std::ptr::null(),
+                    )
+                };
+                if window == 0 {
+                    let _ = ready.send(0);
+                    return;
+                }
+                let _ = ready.send(window);
+                let mut message = Msg::default();
+                while unsafe { GetMessageW(&mut message, 0, 0, 0) } > 0 {
+                    unsafe {
+                        TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                }
+            })
+            .ok()?;
+        let window = built.recv().unwrap_or(0);
+        if window != 0 {
+            Some(LinkListener {
+                window,
+                thread: Some(thread),
+            })
+        } else {
+            let _ = thread.join();
+            None
+        }
+    }
+
+    pub(super) fn send(raw: &str) -> bool {
+        if raw.is_empty() {
+            return false;
+        }
+        let class_name = wide(WINDOW_CLASS);
+        // The running copy may be a moment away from listening.
+        let mut window = 0;
+        for _ in 0..20 {
+            window = unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) };
+            if window != 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        if window == 0 {
+            return false;
+        }
+        let bytes = raw.as_bytes();
+        let copy = CopyDataStruct {
+            magic: COPYDATA_MAGIC,
+            size: bytes.len() as u32,
+            data: bytes.as_ptr() as *const c_void,
+        };
+        let result = unsafe {
+            SendMessageW(
+                window,
+                WM_COPYDATA,
+                0,
+                &copy as *const CopyDataStruct as isize,
+            )
+        };
+        result != 0
+    }
+
+    unsafe extern "system" fn window_proc(
+        window: isize,
+        message: u32,
+        _w_param: usize,
+        l_param: isize,
+    ) -> isize {
+        match message {
+            WM_COPYDATA => {
+                if l_param != 0 {
+                    let copy = unsafe { &*(l_param as *const CopyDataStruct) };
+                    if copy.magic == COPYDATA_MAGIC && !copy.data.is_null() && copy.size > 0 {
+                        let bytes = unsafe {
+                            std::slice::from_raw_parts(copy.data as *const u8, copy.size as usize)
+                        };
+                        let text = String::from_utf8_lossy(bytes).into_owned();
+                        HANDLER.with(|slot| {
+                            if let Some(handler) = slot.borrow().as_ref() {
+                                handler(text);
+                            }
+                        });
+                        return 1;
+                    }
+                }
+                0
+            }
+            WM_CLOSE => {
+                unsafe { DestroyWindow(window) };
+                0
+            }
+            WM_DESTROY => {
+                unsafe { PostQuitMessage(0) };
+                0
+            }
+            _ => unsafe { DefWindowProcW(window, message, _w_param, l_param) },
+        }
+    }
+}
+
 /// The app's data folder, such as `%APPDATA%\jiyin`.
 pub fn data_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("JIYIN_DATA_DIR") {
@@ -1577,6 +1957,17 @@ mod tests {
     fn a_card_needs_a_window() {
         // Zero is no window: there is no card to ask for.
         assert!(NowPlaying::new(0, |_| {}).is_none());
+    }
+
+    #[test]
+    fn finds_a_link_among_the_arguments() {
+        let args = ["--flag", "MYGO-MUSIC://install-plugin?repo=owner/repo"];
+        assert_eq!(
+            link_in_args(args.iter().map(|arg| arg.to_string())).as_deref(),
+            Some("MYGO-MUSIC://install-plugin?repo=owner/repo")
+        );
+        assert!(link_in_args(std::iter::empty()).is_none());
+        assert!(link_in_args(["https://example.com"].iter().map(|arg| arg.to_string())).is_none());
     }
 
     #[test]

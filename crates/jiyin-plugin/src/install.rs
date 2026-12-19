@@ -76,6 +76,35 @@ pub struct Installed {
     pub manifest: Manifest,
 }
 
+/// The scheme of the app's links, as `linkScheme` in `plugin_install.go` is
+/// `mygo-music`.
+pub const LINK_SCHEME: &str = "mygo-music";
+
+/// Reads a link that installs a plugin, as `openLink` in `plugin_install.go`
+/// does: `mygo-music://install-plugin?repo=owner/repo`, also spelled
+/// `mygo-music:install-plugin?repo=owner/repo`. Answers the repository the
+/// link names, trimmed (possibly empty), and `None` for any other link.
+pub fn parse_install_link(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    if !url.scheme().eq_ignore_ascii_case(LINK_SCHEME) {
+        return None;
+    }
+    // mygo-music://install-plugin, or mygo-music:install-plugin.
+    let action = match url.host_str() {
+        Some(host) if !host.is_empty() => host.to_string(),
+        _ => url.path().to_string(),
+    };
+    if action.trim_matches('/') != "install-plugin" {
+        return None;
+    }
+    let repo = url
+        .query_pairs()
+        .find(|(key, _)| key == "repo")
+        .map(|(_, value)| value.trim().to_string())
+        .unwrap_or_default();
+    Some(repo)
+}
+
 /// Reads `owner/repo` as the listener may write it, or its address on GitHub.
 pub fn parse_repo(input: &str) -> Result<String, String> {
     let mut s = input.trim().to_string();
@@ -444,6 +473,27 @@ mod tests {
             "egoist/mygo-music"
         );
         assert!(parse_repo("not a repo").is_err());
+    }
+
+    #[test]
+    fn reads_links_to_install_a_plugin() {
+        assert_eq!(
+            parse_install_link("mygo-music://install-plugin?repo=owner/repo").as_deref(),
+            Some("owner/repo")
+        );
+        assert_eq!(
+            parse_install_link(
+                "mygo-music:install-plugin?repo=https%3A%2F%2Fgithub.com%2Fowner%2Frepo%2Ftree%2Fmain"
+            )
+            .as_deref(),
+            Some("https://github.com/owner/repo/tree/main")
+        );
+        assert_eq!(
+            parse_install_link("mygo-music://install-plugin").as_deref(),
+            Some("")
+        );
+        assert!(parse_install_link("mygo-music://settings").is_none());
+        assert!(parse_install_link("https://example.com/install-plugin?repo=owner/repo").is_none());
     }
 
     #[test]

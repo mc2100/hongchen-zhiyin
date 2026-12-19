@@ -3809,6 +3809,28 @@ impl AppView {
         .detach();
     }
 
+    /// Opens a link of the app's scheme, as `openLink` and `installRepo` in
+    /// `plugin_install.go` do: one to install a plugin shows the Plugins page
+    /// with its repository in the dialog's field, asking to install it there;
+    /// links to anything else do nothing.
+    pub fn open_link(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = jiyin_plugin::parse_install_link(raw) else {
+            return;
+        };
+        if repo.is_empty() {
+            return;
+        }
+        self.plugin_repo
+            .update(cx, |state, cx| state.set_value(repo, window, cx));
+        self.plugin_dialog_open = true;
+        self.plugin_install_error.clear();
+        if self.route != Route::Plugins {
+            self.go(Route::Plugins, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     /// Opens the dialog that asks for a GitHub repository to install a plugin
     /// from, as `askForRepo` in `plugin_install.go` does.
     pub(crate) fn open_plugin_dialog(&mut self, cx: &mut Context<Self>) {

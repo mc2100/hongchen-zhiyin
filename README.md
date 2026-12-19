@@ -483,3 +483,10 @@ derivative work and is distributed under the same license.
   do: GBK or UTF-8 written where ISO-8859-1 belongs comes back whole in titles, artists, albums
   and lyrics while real Latin-1 stays as it is, and the library index reads once more to pick it
   up; an m4a's sound track is read for its codec so ALAC and FLAC request lossless quality — done.
+
+- M95: plugin install links from the browser followed as `openLink`, `installRepo` and
+  `RegisterURLScheme` in `plugin_install.go` do: `mygo-music://install-plugin?repo=owner/repo`
+  (also `mygo-music:install-plugin?...`) is read from the command line or handed over from a
+  second copy through a window message to the running one, which comes forward and opens the
+  Plugins page with the repository in the install dialog's field to confirm; the scheme is
+  declared under `HKCU\Software\Classes\mygo-music`, and links to anything else do nothing — done.

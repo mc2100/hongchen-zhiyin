@@ -9,10 +9,26 @@ fn main() {
     // shell the app itself would.
     jiyin_plugin::set_open_url(|url| jiyin_platform::open_url(&url));
     let data_dir = jiyin_platform::data_dir();
-    // Another copy already runs: this one leaves before touching anything.
+    let initial_link = jiyin_platform::link_from_args();
+    // Another copy already runs: this one leaves before touching anything,
+    // handing over the link it was started with, if it has one.
     let Some(_instance) = jiyin_platform::single_instance() else {
+        if let Some(link) = initial_link {
+            jiyin_platform::forward_link(&link);
+        }
         return;
     };
+    // The app's links are declared with the desktop, and taken from the
+    // arguments and any copy started after this one, as `mygo.App` does with
+    // its scheme.
+    jiyin_platform::register_url_scheme(jiyin_platform::LINK_SCHEME);
+    let (link_tx, link_rx) = std::sync::mpsc::channel();
+    if let Some(link) = initial_link {
+        let _ = link_tx.send(link);
+    }
+    let _links = jiyin_platform::receive_links(move |link| {
+        let _ = link_tx.send(link);
+    });
     let app = jiyin_app::App::load(data_dir.join("plugins"), data_dir.clone());
     let sources = app.sources.clone();
     let player = app.player.clone();
@@ -171,6 +187,24 @@ fn main() {
                             .detach();
                         }
                     }
+                    // Links handed to the running app open the Plugins page
+                    // with the repository asked about, bringing the window
+                    // forward as `showMain` and `openLink` do.
+                    let link_view = view.downgrade();
+                    cx.spawn(async move |cx| loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(150))
+                            .await;
+                        while let Ok(link) = link_rx.try_recv() {
+                            if let Some(handle) = handle {
+                                jiyin_platform::show_window(handle);
+                            }
+                            let _ = link_view.update_in(cx, |view, window, cx| {
+                                view.open_link(&link, window, cx)
+                            });
+                        }
+                    })
+                    .detach();
                     view
                 }
             });

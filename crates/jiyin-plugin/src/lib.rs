@@ -26,8 +26,8 @@ pub use community::{
 };
 pub use headers::{RequestHeaders, KIND_AUDIO, KIND_IMAGE};
 pub use install::{
-    install_dir, install_repo, install_zip, inspect, latest_version, parse_repo, read_origin,
-    write_origin, InstallError, Installed, Origin, Pending,
+    install_dir, install_repo, install_zip, inspect, latest_version, parse_install_link,
+    parse_repo, read_origin, write_origin, InstallError, Installed, Origin, Pending, LINK_SCHEME,
 };
 pub use jiyin_core::Source;
 pub use lang::{language, set_language, LANGUAGES};
