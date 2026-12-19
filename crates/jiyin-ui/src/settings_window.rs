@@ -5,7 +5,9 @@
 
 use crate::app_view::SettingEdit;
 use crate::i18n;
-use crate::settings::{Appearance, Language, Quality, SettingControl, CACHE_LIMITS};
+use crate::settings::{
+    Appearance, Language, PlayerStyle, Quality, SettingControl, CACHE_LIMITS,
+};
 use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -72,6 +74,7 @@ struct Page {
 enum AppSettingKind {
     Appearance,
     Language,
+    PlayerStyle,
     Quality,
     HotComments,
     Normalize,
@@ -188,6 +191,15 @@ impl SettingsWindow {
                     kind: AppSettingKind::Language,
                     label: i18n::tr(lang, "Language"),
                     detail: i18n::tr(lang, "The language the app speaks.").to_string(),
+                },
+                AppRow {
+                    kind: AppSettingKind::PlayerStyle,
+                    label: i18n::tr(lang, "Now Playing Style"),
+                    detail: i18n::tr(
+                        lang,
+                        "Show the song playing as its cover, or as a record or a cassette turning as it plays",
+                    )
+                    .to_string(),
                 },
             ],
             PageKind::Playback => {
@@ -478,11 +490,12 @@ impl SettingsWindow {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (appearance, language, quality, hot, normalize, cache, used) = {
+        let (appearance, language, player_style, quality, hot, normalize, cache, used) = {
             let app = self.app.read(cx);
             (
                 app.settings.appearance,
                 app.settings.language,
+                app.settings.player_style,
                 app.settings.quality,
                 app.settings.hot_comments,
                 app.settings.normalize,
@@ -495,6 +508,27 @@ impl SettingsWindow {
                 self.appearance_control(theme, lang, appearance, cx)
             }
             AppSettingKind::Language => self.language_control(theme, lang, language, cx),
+            AppSettingKind::PlayerStyle => {
+                let choices: Vec<AnyElement> = PlayerStyle::ALL
+                    .into_iter()
+                    .map(|choice| {
+                        let selected = player_style == choice;
+                        let app = self.app.clone();
+                        Button::new(SharedString::from(format!(
+                            "settings-player-style-{}",
+                            choice.name()
+                        )))
+                        .label(i18n::tr(lang, choice.name()))
+                        .when(selected, |button| button.primary())
+                        .when(!selected, |button| button.ghost())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            app.update(cx, |view, cx| view.set_player_style(choice, cx));
+                        }))
+                        .into_any_element()
+                    })
+                    .collect();
+                h_flex().gap(px(8.)).children(choices).into_any_element()
+            }
             AppSettingKind::Quality => {
                 let choices: Vec<AnyElement> = Quality::ALL
                     .into_iter()

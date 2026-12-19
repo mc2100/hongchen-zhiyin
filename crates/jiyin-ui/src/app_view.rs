@@ -1,7 +1,7 @@
 //! The window's state and its content pane: which source is showing, which
 //! page, and what the source answered for it.
 
-use crate::settings::{Appearance, Language, Quality, Settings};
+use crate::settings::{Appearance, Language, PlayerStyle, Quality, Settings};
 use crate::{
     home, i18n, now_playing, player_bar, sidebar, song_file_name, Route, TOP_BAR_HEIGHT,
 };
@@ -420,9 +420,10 @@ impl AppView {
                     // Sparks fly for a moment after each word: draw the stage
                     // often while they do, as `stageSparks` repaints for them.
                     interval = if view.now_playing
-                        && view.now_pane == now_playing::NowPane::Stage
-                        && view.settings.stage_sparks
                         && snapshot.playing
+                        && ((view.now_pane == now_playing::NowPane::Stage
+                            && view.settings.stage_sparks)
+                            || view.settings.player_style != PlayerStyle::Cover)
                     {
                         Duration::from_millis(50)
                     } else {
@@ -1730,6 +1731,17 @@ impl AppView {
         self.settings.quality = quality;
         self.settings.save();
         self.player.set_quality(quality.level());
+        cx.notify();
+    }
+
+    /// Takes how Now Playing shows the song playing, and keeps it, as the
+    /// Now Playing Style setting in `ui_settings.go` does.
+    pub(crate) fn set_player_style(&mut self, style: PlayerStyle, cx: &mut Context<Self>) {
+        if self.settings.player_style == style {
+            return;
+        }
+        self.settings.player_style = style;
+        self.settings.save();
         cx.notify();
     }
 

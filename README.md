@@ -283,3 +283,11 @@ derivative work and is distributed under the same license.
   Top Comments in Quiet Parts when a source has comments, Even Out Loudness) and Cache (Song Cache with
   the cache's usage, Clear the Cache, disabled while nothing is kept) pages, each with its own icon and
   title, and the search finds the settings of all three pages as well as the sources' — done.
+
+- M60: the Now Playing Style — the General page gains MyGo's Now Playing Style setting (in both the
+  settings window and the settings page), kept in settings.json as `playerStyle` (Cover left out, as
+  MyGo's omitempty leaves it): Cover shows the album art as before; Vinyl draws a record on a turntable
+  with the cover as its round label, grooves and a light turning with playback at 200°/s, and a tonearm
+  resting beside the record while paused and lying on it while playing, moving in towards the label as
+  the song goes; Cassette draws a cassette whose label holds the cover and title, with two reels turning
+  at 150°/s in its window — done.

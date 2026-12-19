@@ -4,7 +4,9 @@
 
 use crate::app_view::SettingEdit;
 use crate::home::heading;
-use crate::settings::{Appearance, Language, Quality, SettingControl, CACHE_LIMITS};
+use crate::settings::{
+    Appearance, Language, PlayerStyle, Quality, SettingControl, CACHE_LIMITS,
+};
 use crate::AppView;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -31,6 +33,15 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
             h_flex()
                 .gap_2()
                 .children(Language::ALL.map(|language| language_choice(view, language, cx)))
+                .into_any_element(),
+            theme,
+        ),
+        section(
+            view.t("Now Playing Style"),
+            view.t("Show the song playing as its cover, or as a record or a cassette turning as it plays"),
+            h_flex()
+                .gap_2()
+                .children(PlayerStyle::ALL.map(|style| player_style_choice(view, style, cx)))
                 .into_any_element(),
             theme,
         ),
@@ -149,6 +160,20 @@ fn language_choice(view: &AppView, language: Language, cx: &mut Context<AppView>
     .on_click(
         cx.listener(move |view, _, window, cx| view.set_language(language, window, cx)),
     )
+    .into_any_element()
+}
+
+/// One player style, to take or to see is already taken.
+fn player_style_choice(view: &AppView, style: PlayerStyle, cx: &mut Context<AppView>) -> AnyElement {
+    let selected = view.settings.player_style == style;
+    Button::new(SharedString::from(format!(
+        "player-style-{}",
+        style.name()
+    )))
+    .label(crate::i18n::tr(view.lang, style.name()))
+    .when(selected, |button| button.primary())
+    .when(!selected, |button| button.ghost())
+    .on_click(cx.listener(move |view, _, _, cx| view.set_player_style(style, cx)))
     .into_any_element()
 }
 

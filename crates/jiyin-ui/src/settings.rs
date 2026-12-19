@@ -150,6 +150,38 @@ impl StageStyle {
     }
 }
 
+/// How Now Playing shows the song playing: its cover, or one of the retro
+/// players, as `playerStyles` in `ui_retro.go` lists them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerStyle {
+    #[default]
+    #[serde(rename = "")]
+    Cover,
+    #[serde(rename = "vinyl")]
+    Vinyl,
+    #[serde(rename = "cassette")]
+    Cassette,
+}
+
+impl PlayerStyle {
+    /// Every style, in the order settings show them.
+    pub const ALL: [PlayerStyle; 3] = [PlayerStyle::Cover, PlayerStyle::Vinyl, PlayerStyle::Cassette];
+
+    /// What it is called.
+    pub fn name(self) -> &'static str {
+        match self {
+            PlayerStyle::Cover => "Cover",
+            PlayerStyle::Vinyl => "Vinyl",
+            PlayerStyle::Cassette => "Cassette",
+        }
+    }
+
+    /// Whether it is the plain cover, which MyGo leaves out of the file.
+    pub fn is_cover(&self) -> bool {
+        *self == PlayerStyle::Cover
+    }
+}
+
 /// The control a source's setting is shown with, as `typedSourceSetting` in
 /// `ui_source_settings.go` decides: a native control only when the metadata
 /// can be trusted, otherwise the text field it has always had.
@@ -264,6 +296,14 @@ pub struct Settings {
     /// `StageSparks` in `settings.go` keeps it.
     #[serde(rename = "stageSparks", default)]
     pub stage_sparks: bool,
+    /// How Now Playing shows the song playing, as `PlayerStyle` in
+    /// `settings.go` keeps it: Cover, left out of the file, Vinyl or Cassette.
+    #[serde(
+        rename = "playerStyle",
+        default,
+        skip_serializing_if = "PlayerStyle::is_cover"
+    )]
+    pub player_style: PlayerStyle,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -282,6 +322,7 @@ impl Default for Settings {
             volume: 0.8,
             stage_style: StageStyle::Flow,
             stage_sparks: false,
+            player_style: PlayerStyle::Cover,
             path: None,
         }
     }
@@ -515,5 +556,18 @@ mod tests {
         let settings: Settings =
             serde_json::from_str(r#"{"stageSparks":true}"#).expect("settings");
         assert!(settings.stage_sparks);
+        // The player style reads as MyGo writes it, and Cover is left out.
+        assert_eq!(Settings::default().player_style, PlayerStyle::Cover);
+        let vinyl: Settings =
+            serde_json::from_str(r#"{"playerStyle":"vinyl"}"#).expect("settings");
+        assert_eq!(vinyl.player_style, PlayerStyle::Vinyl);
+        let cassette: Settings =
+            serde_json::from_str(r#"{"playerStyle":"cassette"}"#).expect("settings");
+        assert_eq!(cassette.player_style, PlayerStyle::Cassette);
+        let cover = Settings::default();
+        let json = serde_json::to_string(&cover).expect("settings");
+        assert!(!json.contains("playerStyle"));
+        let json = serde_json::to_string(&vinyl).expect("settings");
+        assert!(json.contains(r#""playerStyle":"vinyl""#));
     }
 }

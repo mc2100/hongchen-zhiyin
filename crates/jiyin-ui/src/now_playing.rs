@@ -6,7 +6,7 @@
 use crate::home;
 use crate::i18n;
 use crate::player_bar;
-use crate::settings::{Language, StageStyle};
+use crate::settings::{Language, PlayerStyle, StageStyle};
 use crate::{AppView, TOP_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
@@ -269,6 +269,7 @@ fn body(
     let position = snapshot.position;
     let remaining = snapshot.duration.saturating_sub(position);
     let accent = lighten(theme.primary, 0.35);
+    let player_style = view.settings.player_style;
     let status = if snapshot.loading {
         i18n::tr(lang, "Buffering…").to_string()
     } else {
@@ -280,7 +281,7 @@ fn body(
         .h_full()
         .flex_shrink_0()
         .justify_center()
-        .child(cover_box(image, cover_size, theme))
+        .child(cover_box(image, cover_size, theme, player_style, snapshot))
         .child(
             h_flex()
                 .w_full()
@@ -390,27 +391,395 @@ fn body(
         .into_any_element()
 }
 
-/// The cover, or the same room dark while it loads.
-fn cover_box(image: Option<String>, size: f32, theme: &Theme) -> AnyElement {
-    match image {
+/// The cover, or the same room dark while it loads; or the retro player the
+/// settings ask for, as `retroPlayer` in `ui_retro.go` draws it.
+fn cover_box(
+    image: Option<String>,
+    size: f32,
+    theme: &Theme,
+    style: PlayerStyle,
+    snapshot: &Snapshot,
+) -> AnyElement {
+    match style {
+        PlayerStyle::Cover => match image {
+            Some(url) => img(crate::artwork(&url))
+                .size(px(size))
+                .rounded(px(16.))
+                .into_any_element(),
+            None => div()
+                .size(px(size))
+                .flex_shrink_0()
+                .rounded(px(16.))
+                .bg(white(0.08))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::Music)
+                        .size(px(size * 0.2))
+                        .text_color(theme.muted_foreground),
+                )
+                .into_any_element(),
+        },
+        PlayerStyle::Vinyl => vinyl_cover(image, size, snapshot),
+        PlayerStyle::Cassette => {
+            let title = snapshot
+                .track
+                .as_ref()
+                .map(|track| track.name.clone())
+                .unwrap_or_default();
+            cassette_cover(image, &title, size, snapshot.position)
+        }
+    }
+}
+
+/// A record turning on a turntable, its label the cover: the tonearm lies on
+/// it while music plays, at the edge as a song starts and nearing the label
+/// as it ends, and rests beside it while paused, as `turntable` in
+/// `ui_retro.go` draws it.
+fn vinyl_cover(image: Option<String>, size: f32, snapshot: &Snapshot) -> AnyElement {
+    let disc = size * 0.84;
+    let label = disc * 0.42;
+    let spin = (snapshot.position.as_secs_f32() * 200.0) % 360.0;
+    let duration = snapshot.duration.as_secs_f32();
+    let progress = if duration > 0.0 {
+        (snapshot.position.as_secs_f32() / duration).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let art = match image {
         Some(url) => img(crate::artwork(&url))
-            .size(px(size))
-            .rounded(px(16.))
+            .size(px(label))
+            .rounded_full()
             .into_any_element(),
         None => div()
-            .size(px(size))
-            .flex_shrink_0()
-            .rounded(px(16.))
-            .bg(white(0.08))
+            .size(px(label))
+            .rounded_full()
+            .bg(white(0.18))
             .flex()
             .items_center()
             .justify_center()
             .child(
                 Icon::new(IconName::Music)
-                    .size(px(size * 0.2))
-                    .text_color(theme.muted_foreground),
+                    .size(px(label * 0.4))
+                    .text_color(white(0.45)),
             )
             .into_any_element(),
+    };
+    let grooves = canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let width = f32::from(area.size.width);
+            let height = f32::from(area.size.height);
+            let cx = f32::from(area.origin.x) + width / 2.;
+            let cy = f32::from(area.origin.y) + height / 2.;
+            let r = width.min(height) / 2.;
+            for f in [0.52, 0.60, 0.68, 0.76, 0.84, 0.92] {
+                stroke_circle(window, cx, cy, r * f, 1.0, white(0.055));
+            }
+            // The light falling across the record, turning with it.
+            let start = spin.to_radians();
+            for offset in [start, start + std::f32::consts::PI] {
+                let mut points = vec![point(px(cx), px(cy))];
+                for step in 0..=8 {
+                    let angle = offset + 0.5 * step as f32 / 8.0;
+                    points.push(point(
+                        px(cx + r * angle.cos()),
+                        px(cy + r * angle.sin()),
+                    ));
+                }
+                let mut path = PathBuilder::fill();
+                path.add_polygon(&points, true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, white(0.045));
+                }
+            }
+            // A mark on the label, turning with it.
+            let angle = (spin + 37.0).to_radians();
+            let reach = r * 0.42 * 0.86;
+            stroke_line(
+                window,
+                cx + reach * 0.25 * angle.cos(),
+                cy + reach * 0.25 * angle.sin(),
+                cx + reach * angle.cos(),
+                cy + reach * angle.sin(),
+                1.5,
+                white(0.22),
+            );
+        },
+    );
+    div()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .rounded(px(16.))
+        .overflow_hidden()
+        .bg(linear_gradient(
+            140.,
+            linear_color_stop(crate::sidebar::ink(0x28, 0x28, 0x2e, 1.0), 0.),
+            linear_color_stop(crate::sidebar::ink(0x0e, 0x0e, 0x11, 1.0), 1.),
+        ))
+        .border_1()
+        .border_color(white(0.08))
+        .shadow(vec![BoxShadow::new(px(0.), px(24.), crate::sidebar::ink(0, 0, 0, 0.55))
+            .blur_radius(px(48.))
+            .spread_radius(px(-10.))])
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .relative()
+                .size(px(disc))
+                .rounded_full()
+                .bg(crate::sidebar::ink(0x09, 0x09, 0x0b, 1.0))
+                .border_1()
+                .border_color(white(0.10))
+                .shadow(vec![BoxShadow::new(px(0.), px(8.), crate::sidebar::ink(0, 0, 0, 0.5))
+                    .blur_radius(px(24.))])
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(art)
+                .child(grooves.absolute().top(px(0.)).left(px(0.)).size_full()),
+        )
+        .child(tonearm_canvas(snapshot.playing, progress))
+        .into_any_element()
+}
+
+/// The turntable's tonearm, from its pivot: at rest beside the record while
+/// paused, on it while playing, nearing the label as the song ends.
+fn tonearm_canvas(playing: bool, progress: f32) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let s = f32::from(area.size.width);
+            let ox = f32::from(area.origin.x);
+            let oy = f32::from(area.origin.y);
+            let pivot = (ox + s * 0.9, oy + s * 0.06);
+            let length = s * 0.7;
+            let angle = if playing {
+                (18.0 + 16.0 * progress).to_radians()
+            } else {
+                (-15.0f32).to_radians()
+            };
+            let end = (
+                pivot.0 - angle.sin() * length,
+                pivot.1 + angle.cos() * length,
+            );
+            stroke_line(
+                window,
+                pivot.0,
+                pivot.1,
+                end.0,
+                end.1,
+                s * 0.016,
+                white(0.55),
+            );
+            fill_circle(window, end.0, end.1, s * 0.045, white(0.72));
+            fill_circle(window, pivot.0, pivot.1, s * 0.055, crate::sidebar::ink(0x2a, 0x2a, 0x30, 1.0));
+            stroke_circle(window, pivot.0, pivot.1, s * 0.055, 1.5, white(0.28));
+        },
+    )
+    .absolute()
+    .top(px(0.))
+    .left(px(0.))
+    .size_full()
+    .into_any_element()
+}
+
+/// A cassette's reels turning, the tape going from one to the other, as
+/// `cassette` in `ui_retro.go` draws it.
+fn cassette_cover(image: Option<String>, title: &str, size: f32, position: Duration) -> AnyElement {
+    let body_w = size * 0.86;
+    let body_h = size * 0.56;
+    let label_w = body_w * 0.78;
+    let label_h = body_h * 0.40;
+    let window_w = body_w * 0.56;
+    let window_h = body_h * 0.40;
+    let spin = (position.as_secs_f32() * 150.0) % 360.0;
+    let thumb = label_h * 0.68;
+    let art = match image {
+        Some(url) => img(crate::artwork(&url))
+            .size(px(thumb))
+            .rounded(px(3.))
+            .into_any_element(),
+        None => div()
+            .size(px(thumb))
+            .rounded(px(3.))
+            .bg(white(0.10))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::Music)
+                    .size(px(thumb * 0.5))
+                    .text_color(white(0.4)),
+            )
+            .into_any_element(),
+    };
+    let reels = canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let width = f32::from(area.size.width);
+            let height = f32::from(area.size.height);
+            let ox = f32::from(area.origin.x);
+            let oy = f32::from(area.origin.y);
+            for (index, fraction) in [0.28f32, 0.72].into_iter().enumerate() {
+                let cx = ox + width * fraction;
+                let cy = oy + height * 0.5;
+                let r = height * 0.36;
+                fill_circle(window, cx, cy, r, white(0.07));
+                stroke_circle(window, cx, cy, r * 0.52, 1.5, white(0.32));
+                let base = (spin + index as f32 * 60.0).to_radians();
+                for spoke in 0..3 {
+                    let angle = base + spoke as f32 * std::f32::consts::TAU / 3.0;
+                    stroke_line(
+                        window,
+                        cx + r * 0.2 * angle.cos(),
+                        cy + r * 0.2 * angle.sin(),
+                        cx + r * 0.52 * angle.cos(),
+                        cy + r * 0.52 * angle.sin(),
+                        1.5,
+                        white(0.42),
+                    );
+                }
+                fill_circle(window, cx, cy, r * 0.12, white(0.5));
+            }
+        },
+    );
+    div()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .rounded(px(16.))
+        .overflow_hidden()
+        .bg(linear_gradient(
+            160.,
+            linear_color_stop(crate::sidebar::ink(0x2a, 0x2a, 0x30, 1.0), 0.),
+            linear_color_stop(crate::sidebar::ink(0x12, 0x12, 0x16, 1.0), 1.),
+        ))
+        .border_1()
+        .border_color(white(0.08))
+        .shadow(vec![BoxShadow::new(px(0.), px(24.), crate::sidebar::ink(0, 0, 0, 0.55))
+            .blur_radius(px(48.))
+            .spread_radius(px(-10.))])
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .relative()
+                .w(px(body_w))
+                .h(px(body_h))
+                .rounded(px(10.))
+                .bg(linear_gradient(
+                    150.,
+                    linear_color_stop(crate::sidebar::ink(0x44, 0x40, 0x3e, 1.0), 0.),
+                    linear_color_stop(crate::sidebar::ink(0x24, 0x22, 0x23, 1.0), 1.),
+                ))
+                .border_1()
+                .border_color(white(0.14))
+                .shadow(vec![BoxShadow::new(px(0.), px(10.), crate::sidebar::ink(0, 0, 0, 0.45))
+                    .blur_radius(px(22.))
+                    .spread_radius(px(-6.))])
+                .child(
+                    h_flex()
+                        .absolute()
+                        .left(px((body_w - label_w) / 2.))
+                        .top(px(body_h * 0.08))
+                        .w(px(label_w))
+                        .h(px(label_h))
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .items_center()
+                        .rounded(px(4.))
+                        .bg(white(0.07))
+                        .border_1()
+                        .border_color(white(0.10))
+                        .child(art)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px((body_h * 0.11).clamp(9., 14.)))
+                                        .font_bold()
+                                        .text_color(white(0.78))
+                                        .child(title.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(9.))
+                                        .text_color(white(0.35))
+                                        .child("A · SP"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px((body_w - window_w) / 2.))
+                        .top(px(body_h * 0.56))
+                        .w(px(window_w))
+                        .h(px(window_h))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .bg(crate::sidebar::ink(0x08, 0x08, 0x0a, 1.0))
+                        .border_1()
+                        .border_color(white(0.08))
+                        .child(reels.absolute().top(px(0.)).left(px(0.)).size_full()),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Points around a circle, for paths the canvas paints.
+fn circle_points(cx: f32, cy: f32, r: f32, segments: usize) -> Vec<Point<Pixels>> {
+    (0..segments)
+        .map(|index| {
+            let angle = std::f32::consts::TAU * index as f32 / segments as f32;
+            point(px(cx + r * angle.cos()), px(cy + r * angle.sin()))
+        })
+        .collect()
+}
+
+/// A stroked circle on a canvas.
+fn stroke_circle(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, color: Hsla) {
+    let mut path = PathBuilder::stroke(px(width));
+    path.add_polygon(&circle_points(cx, cy, r, 48), true);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// A filled circle on a canvas.
+fn fill_circle(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla) {
+    let mut path = PathBuilder::fill();
+    path.add_polygon(&circle_points(cx, cy, r, 48), true);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// A stroked line on a canvas.
+fn stroke_line(
+    window: &mut Window,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    width: f32,
+    color: Hsla,
+) {
+    let mut path = PathBuilder::stroke(px(width));
+    path.move_to(point(px(x1), px(y1)));
+    path.line_to(point(px(x2), px(y2)));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 
