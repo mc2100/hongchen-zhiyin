@@ -53,6 +53,13 @@ pub trait Source: Send + Sync {
         false
     }
 
+    /// The folders of music the listener chose for a source that keeps its
+    /// own, as `Local.Folders` in MyGo answers, so Home can tell none chosen
+    /// from none found.
+    fn music_folders(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     fn sign_in(&self) -> SourceResult<Account> {
         Err(SourceError::unsupported("sign in"))
     }

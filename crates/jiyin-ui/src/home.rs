@@ -271,33 +271,132 @@ fn browse_children(
         children.push(section_view(section, index == 0, view, width, theme, cx));
     }
     if page.sections.is_empty() {
-        children.push(
-            div()
-                .px(px(12.))
-                .child(notice(view.t("Nothing here yet."), theme))
-                .into_any_element(),
-        );
-        // A source that takes in folders of its own asks for them here, so
-        // the first run has a way in.
-        if view.sources[view.active].can("addMusic") {
+        // Home with nothing to show is the way in to the source, as
+        // `emptyHome` in `ui_pages.go` stands.
+        if view.route == Route::Home {
+            children.push(empty_home(view, theme, cx));
+        } else {
             children.push(
-                v_flex()
-                    .mt(px(12.))
+                div()
                     .px(px(12.))
-                    .child(if view.scanning_music {
-                        notice(view.t("Looking for music…"), theme)
-                    } else {
-                        Button::new("add-music")
-                            .primary()
-                            .icon(IconName::Folder)
-                            .label(view.t("Add music folders"))
-                            .on_click(cx.listener(|view, _, _, cx| view.add_music(cx)))
-                            .into_any_element()
-                    })
+                    .child(notice(view.t("Nothing here yet."), theme))
                     .into_any_element(),
             );
         }
     }
+}
+
+/// What Home says with nothing to show: the local source looking through or
+/// asking for a folder of music, a source that needs signing in asking for
+/// that, and any other saying there is nothing yet, with a search hint.
+fn empty_home(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let index = view.active;
+    let info = view.infos.get(index);
+    let source = view.sources.get(index);
+    let local = info.is_some_and(|info| info.id == "local");
+    let folders = source.map(|source| source.music_folders()).unwrap_or_default();
+    let icon = if local { IconName::Folder } else { IconName::Music };
+    let column = v_flex()
+        .flex_1()
+        .min_h(px(420.))
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(px(10.))
+        .py(px(40.))
+        .child(
+            div()
+                .size(px(72.))
+                .mb(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(20.))
+                .bg(theme.muted)
+                .child(
+                    Icon::new(icon)
+                        .size(px(32.))
+                        .text_color(theme.muted_foreground),
+                ),
+        );
+    let heading = |text: String| {
+        div()
+            .text_size(px(22.))
+            .font_bold()
+            .text_color(theme.foreground)
+            .child(text)
+    };
+    let column = if local && view.scanning_music {
+        column
+            .child(heading(view.t("Looking for music…").to_string()))
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .text_color(theme.muted_foreground)
+                    .text_center()
+                    .child(view.t("Songs will show here as they're found.")),
+            )
+    } else if local {
+        let (title, subtitle) = if folders.is_empty() {
+            (
+                "Add a music folder",
+                "Choose where your music lives, and it will all be here: MP3, FLAC, Ogg, WAV and M4A files, with their tags, covers and lyrics.",
+            )
+        } else {
+            (
+                "No music found",
+                "There are no music files in the folders you chose. Try another.",
+            )
+        };
+        column
+            .child(heading(view.t(title).to_string()))
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .text_center()
+                    .text_size(px(13.5))
+                    .line_height(px(19.6))
+                    .text_color(theme.muted_foreground)
+                    .child(view.t(subtitle)),
+            )
+            .child(
+                div().mt(px(10.)).child(
+                    Button::new("add-folder")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(view.t("Add a Music Folder"))
+                        .on_click(cx.listener(|view, _, _, cx| view.add_music(cx))),
+                ),
+            )
+    } else if view.signed_out() {
+        let name = info.map(|info| info.name.clone()).unwrap_or_default();
+        column
+            .child(heading(crate::i18n::sign_in_to(view.lang, &name)))
+            .child(
+                div().mt(px(10.)).child(
+                    Button::new("sign-in")
+                        .primary()
+                        .icon(IconName::User)
+                        .label(view.t("Sign In"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.prompt_sign_in(view.active, cx)
+                        })),
+                ),
+            )
+    } else {
+        let can_search = source.is_some_and(|source| source.can("search"));
+        column
+            .child(heading(view.t("Nothing here yet").to_string()))
+            .when(can_search, |column| {
+                column.child(
+                    div()
+                        .text_size(px(13.5))
+                        .text_color(theme.muted_foreground)
+                        .child(view.t("Search for something to play.")),
+                )
+            })
+    };
+    column.into_any_element()
 }
 
 /// The day of the week and a hello to the listener, by their name when one is

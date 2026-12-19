@@ -61,6 +61,18 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Loading…" => "加载中…",
         "Add music folders" => "添加音乐文件夹",
         "Looking for music…" => "正在查找音乐…",
+        "Add a Music Folder" => "添加音乐文件夹",
+        "Add a music folder" => "添加音乐文件夹",
+        "Choose where your music lives, and it will all be here: MP3, FLAC, Ogg, WAV and M4A files, with their tags, covers and lyrics." => {
+            "选择存放音乐的位置，歌曲都会出现在这里：MP3、FLAC、Ogg、WAV 与 M4A 文件，连同标签、封面和歌词。"
+        }
+        "No music found" => "没有找到音乐",
+        "There are no music files in the folders you chose. Try another." => {
+            "所选文件夹中没有音乐文件，请换一个试试。"
+        }
+        "Songs will show here as they're found." => "找到的歌曲会显示在这里。",
+        "Nothing here yet" => "这里还没有内容",
+        "Search for something to play." => "搜索想听的音乐。",
         "Not Playing" => "未在播放",
         "Mute" => "静音",
         "Open Now Playing" => "打开正在播放",
@@ -188,7 +200,6 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Next" => "下一首",
         "Previous" => "上一首",
         "Like/Unlike" => "喜欢/取消喜欢",
-        "Settings…" => "设置…",
         _ => key,
     }
 }

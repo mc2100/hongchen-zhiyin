@@ -210,3 +210,10 @@ derivative work and is distributed under the same license.
   separator, the new Settings… that brings up the settings window, separator, Quit jiyin, as `trayMenu` in
   `tray.go` lists them (without Check for Updates), all said in the language the settings ask for when the app starts,
   with the app view made before the tray so its picks reach it — done.
+- M49: the empty Home as MyGo draws it — a rounded square with a note icon, a folder for the local source, and what
+  its source waits for: while the local source looks through folders, Looking for music… with a note that songs show
+  as they are found; with none chosen, Add a music folder with what will be here and a primary Add a Music Folder
+  button; with folders but no music, No music found and try another; for a source signed out, Sign in to it and a
+  primary Sign In button that opens the sign-in dialog; otherwise Nothing here yet with a search hint when the source
+  can search. The local source answers how many folders it holds through a new default `music_folders` on Source, so
+  Home tells none chosen from none found — done.

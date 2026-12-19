@@ -328,6 +328,10 @@ impl Source for Local {
         CAN.contains(&what)
     }
 
+    fn music_folders(&self) -> Vec<String> {
+        Local::folders(self)
+    }
+
     fn setting(&self, _key: &str) -> String {
         String::new()
     }
