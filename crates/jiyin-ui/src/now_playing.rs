@@ -1344,6 +1344,7 @@ fn stage(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let style = view.settings.stage_style;
+    let sparks = view.settings.stage_sparks;
     let accent = lighten(theme.primary, 0.3);
     let quiet = snapshot.track.as_ref().and_then(|track| {
         view.quiet_comment(
@@ -1366,7 +1367,7 @@ fn stage(
                 .px(px(48.))
                 .child(quiet_card(&comment, lang, text, (width * 0.6).min(760.), cx))
         }
-        None => stage_words(snapshot, lang, width, style, accent),
+        None => stage_words(snapshot, lang, width, style, sparks, accent),
     };
     v_flex()
         .flex_1()
@@ -1495,6 +1496,7 @@ fn stage_words(
     lang: Language,
     width: f32,
     style: StageStyle,
+    sparks: bool,
     accent: Hsla,
 ) -> Div {
     let area = v_flex().flex_1().min_h_0().w_full();
@@ -1535,9 +1537,15 @@ fn stage_words(
             interlude(position, lines[index].end, lines[index + 1].at).into_any_element()
         }
         Some(index) => match style {
-            StageStyle::Flow => stage_line(&lines[index], size, width).into_any_element(),
-            StageStyle::Steps => stage_steps(&lines[index], size, width).into_any_element(),
-            StageStyle::Tilt => stage_tilt(&lines[index], width, accent).into_any_element(),
+            StageStyle::Flow => {
+                stage_line(&lines[index], size, width, position, sparks, accent).into_any_element()
+            }
+            StageStyle::Steps => {
+                stage_steps(&lines[index], size, width, position, sparks, accent).into_any_element()
+            }
+            StageStyle::Tilt => {
+                stage_tilt(&lines[index], width, position, sparks, accent).into_any_element()
+            }
         },
     };
     let mut foot: Vec<AnyElement> = Vec::new();
@@ -1579,7 +1587,14 @@ fn stage_words(
 }
 
 /// One line, large, to one side or the middle as MyGo scatters each.
-fn stage_line(line: &Line, size: f32, width: f32) -> Div {
+fn stage_line(
+    line: &Line,
+    size: f32,
+    width: f32,
+    position: Duration,
+    sparks: bool,
+    accent: Hsla,
+) -> Div {
     let seed = line.at.as_millis() as usize;
     let text = div()
         .w_full()
@@ -1594,12 +1609,14 @@ fn stage_line(line: &Line, size: f32, width: f32) -> Div {
         _ => text.text_right(),
     };
     v_flex()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
         .justify_center()
         .px(px(width * 0.1))
         .child(text)
+        .children(sparks.then(|| spark_overlay(line, position, size, accent)))
 }
 
 /// The stage's style button: the name of the style showing, and the menu of
@@ -1607,24 +1624,41 @@ fn stage_line(line: &Line, size: f32, width: f32) -> Div {
 fn stage_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let lang = view.lang;
     let active = view.settings.stage_style;
+    let sparks = view.settings.stage_sparks;
     let current = i18n::tr(lang, active.name());
     let label = i18n::tr(lang, "Stage Style");
-    let handle = cx.entity().downgrade();
+    let entity = cx.entity().downgrade();
     let menu = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
         for style in StageStyle::ALL {
-            let handle = handle.clone();
-            menu = menu.item(PopupMenuItem::new(i18n::tr(lang, style.name())).on_click(
-                move |_, _, cx| {
-                    let _ = handle.update(cx, |view, cx| {
-                        if view.settings.stage_style != style {
-                            view.settings.stage_style = style;
-                            view.settings.save();
-                            cx.notify();
-                        }
-                    });
-                },
-            ));
+            let handle = entity.clone();
+            menu = menu.item(
+                PopupMenuItem::new(i18n::tr(lang, style.name()))
+                    .checked(style == active)
+                    .on_click(move |_, _, cx| {
+                        let _ = handle.update(cx, |view, cx| {
+                            if view.settings.stage_style != style {
+                                view.settings.stage_style = style;
+                                view.settings.save();
+                                cx.notify();
+                            }
+                        });
+                    }),
+            );
         }
+        // Whether the words throw sparks as they are sung, as the menu in
+        // `stageStyleButton` in `ui_stage_styles.go` offers.
+        let handle = entity.clone();
+        menu = menu.separator().item(
+            PopupMenuItem::new(i18n::tr(lang, "Sparks"))
+                .checked(sparks)
+                .on_click(move |_, _, cx| {
+                    let _ = handle.update(cx, |view, cx| {
+                        view.settings.stage_sparks = !view.settings.stage_sparks;
+                        view.settings.save();
+                        cx.notify();
+                    });
+                }),
+        );
         menu
     };
     Button::new("stage-style")
@@ -1710,7 +1744,14 @@ fn stage_rows(units: &[String], count: usize, seed: f64) -> Vec<String> {
 
 /// The stage's Steps style, 云阶: a line stacked in staggered rows, each with
 /// its guide, as `partitaLine` in `ui_stage_styles.go` sets it.
-fn stage_steps(line: &Line, size: f32, width: f32) -> Div {
+fn stage_steps(
+    line: &Line,
+    size: f32,
+    width: f32,
+    position: Duration,
+    sparks: bool,
+    accent: Hsla,
+) -> Div {
     let units = stage_units(line);
     if units.is_empty() {
         return v_flex();
@@ -1750,6 +1791,7 @@ fn stage_steps(line: &Line, size: f32, width: f32) -> Div {
         children.push(row.into_any_element());
     }
     v_flex()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -1758,11 +1800,18 @@ fn stage_steps(line: &Line, size: f32, width: f32) -> Div {
         .gap(px(10.))
         .px(px(width * 0.08))
         .children(children)
+        .children(sparks.then(|| spark_overlay(line, position, size, accent)))
 }
 
 /// The stage's Tilt style, 倾诉: a line broken into a few large parts, one of
 /// them leaning, in the accent, as `tiltLine` in `ui_stage_styles.go` sets it.
-fn stage_tilt(line: &Line, width: f32, accent: Hsla) -> Div {
+fn stage_tilt(
+    line: &Line,
+    width: f32,
+    position: Duration,
+    sparks: bool,
+    accent: Hsla,
+) -> Div {
     let units = stage_units(line);
     if units.is_empty() {
         return v_flex();
@@ -1823,6 +1872,7 @@ fn stage_tilt(line: &Line, width: f32, accent: Hsla) -> Div {
         children.push(text.child(part.clone()).into_any_element());
     }
     v_flex()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -1831,6 +1881,98 @@ fn stage_tilt(line: &Line, width: f32, accent: Hsla) -> Div {
         .gap(px(14.))
         .px(px(width * 0.085))
         .children(children)
+        .children(sparks.then(|| spark_overlay(line, position, base * 0.72, accent)))
+}
+
+/// How long a word's sparks fly after it is sung, as `sparkTime` in
+/// `ui_stage_styles.go` keeps it.
+const SPARK_TIME: f32 = 0.6;
+
+/// Sparks thrown off the words of a line as they are sung, as `stageSparks`
+/// in `ui_stage_styles.go` draws them: short streaks of the accent, white-hot
+/// at first, flying out from each word's edge, slowing, shortening and
+/// fading, more and farther off the line's last word.
+fn spark_overlay(line: &Line, position: Duration, size: f32, accent: Hsla) -> AnyElement {
+    // A word per timed word, or the line's units spread over its time when it
+    // carries none.
+    let words: Vec<(String, Duration)> = if !line.words.is_empty() {
+        line.words
+            .iter()
+            .map(|word| (word.text.clone(), word.start))
+            .collect()
+    } else {
+        let units = stage_units(line);
+        let count = units.len().max(1);
+        let span = line.end.saturating_sub(line.at);
+        units
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                (
+                    text,
+                    line.at + span.mul_f32(index as f32 / count as f32),
+                )
+            })
+            .collect()
+    };
+    if words.is_empty() {
+        return div().into_any_element();
+    }
+    let counts: Vec<usize> = words
+        .iter()
+        .map(|(text, _)| text.trim().chars().count().max(1))
+        .collect();
+    let total: usize = counts.iter().sum::<usize>().max(1);
+    canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let width = f32::from(area.size.width);
+            let height = f32::from(area.size.height);
+            let middle_y = f32::from(area.origin.y) + height / 2.;
+            let span = (width * 0.7).max(120.);
+            let left = f32::from(area.origin.x) + (width - span) / 2.;
+            let mut before = 0usize;
+            for (index, (_, start)) in words.iter().enumerate() {
+                let chars = counts[index];
+                let share = chars as f32 / total as f32;
+                let word_width = (span * share).max(12.);
+                let center = left + span * (before as f32 / total as f32) + word_width / 2.;
+                before += chars;
+                let since = position.saturating_sub(*start).as_secs_f32();
+                if since < 0.0 || since >= SPARK_TIME {
+                    continue;
+                }
+                let t = since / SPARK_TIME;
+                let last = index + 1 == words.len();
+                let rays = if last { 16 } else { 9 };
+                let reach = size.max(word_width) * 0.75 * if last { 1.6 } else { 1.0 };
+                let out = 1.0 - (1.0 - t).powi(3);
+                let fade = (1.0 - t).powi(2);
+                let color = lighten(accent, 0.6 * (1.0 - t)).opacity(0.9 * fade);
+                let seed = start.as_millis() as f64;
+                for ray in 0..rays {
+                    let angle = std::f32::consts::TAU
+                        * (ray as f32 + seeded(seed, ray as f64) * 0.7)
+                        / rays as f32;
+                    let (dx, dy) = (angle.cos(), angle.sin());
+                    let edge = word_width / 2.0 * 0.7 * dx.abs() + size * 0.4 * dy.abs();
+                    let head = edge + reach * (0.55 + 0.45 * seeded(seed, ray as f64 + 50.0)) * out;
+                    let tail = edge.max(head - reach * 0.3 * (1.0 - t));
+                    let mut path = PathBuilder::stroke(px(0.8 + 1.6 * (1.0 - t)));
+                    path.move_to(point(px(center + dx * tail), px(middle_y + dy * tail)));
+                    path.line_to(point(px(center + dx * head), px(middle_y + dy * head)));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .top(px(0.))
+    .left(px(0.))
+    .size_full()
+    .into_any_element()
 }
 
 /// Three dots breathing through a break, filling as the next line nears.

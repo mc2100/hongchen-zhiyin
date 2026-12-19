@@ -268,3 +268,9 @@ derivative work and is distributed under the same license.
   whose save fails keeps the draft and offers to try again or put the source's value back through the
   source, both in the settings page and the settings window, with the draft held by the app as MyGo's
   `settingEdit` does — done.
+
+- M57: stage sparks — the stage's style menu now marks the style showing with a check and gains MyGo's
+  Sparks / 火花 item under a separator, kept in settings.json as `stageSparks`; with sparks on, each word
+  of the line sung throws short streaks of the accent, white-hot at first, out from its edge, slowing,
+  shortening and fading over 0.6 s, more and farther off the line's last word, drawn on a canvas over the
+  stage for Flow, Steps and Tilt, and the app draws the stage every 50 ms while playing for them — done.

@@ -260,6 +260,10 @@ pub struct Settings {
         skip_serializing_if = "StageStyle::is_flow"
     )]
     pub stage_style: StageStyle,
+    /// Whether each word throws sparks on the stage as it is sung, as
+    /// `StageSparks` in `settings.go` keeps it.
+    #[serde(rename = "stageSparks", default)]
+    pub stage_sparks: bool,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -277,6 +281,7 @@ impl Default for Settings {
             cache_mb: 2048,
             volume: 0.8,
             stage_style: StageStyle::Flow,
+            stage_sparks: false,
             path: None,
         }
     }
@@ -505,5 +510,10 @@ mod tests {
         };
         let json = serde_json::to_string(&tilted).expect("settings");
         assert!(json.contains(r#""stageStyle":"tilt""#));
+        // Sparks are off until asked for, and read as MyGo writes them.
+        assert!(!Settings::default().stage_sparks);
+        let settings: Settings =
+            serde_json::from_str(r#"{"stageSparks":true}"#).expect("settings");
+        assert!(settings.stage_sparks);
     }
 }

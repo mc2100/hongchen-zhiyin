@@ -225,6 +225,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Flow" => "流光",
         "Steps" => "云阶",
         "Tilt" => "倾诉",
+        "Sparks" => "火花",
         _ => key,
     }
 }

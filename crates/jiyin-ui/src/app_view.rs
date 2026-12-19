@@ -412,12 +412,22 @@ impl AppView {
             // What was drawn last, so a still player does not redraw the
             // window four times a second for nothing.
             let mut drawn: Option<(u64, bool, i32, bool, bool, String)> = None;
+            let mut interval = Duration::from_millis(250);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+                cx.background_executor().timer(interval).await;
                 let alive = this.update(cx, |view, cx| {
                     let snapshot = view.player.snapshot();
+                    // Sparks fly for a moment after each word: draw the stage
+                    // often while they do, as `stageSparks` repaints for them.
+                    interval = if view.now_playing
+                        && view.now_pane == now_playing::NowPane::Stage
+                        && view.settings.stage_sparks
+                        && snapshot.playing
+                    {
+                        Duration::from_millis(50)
+                    } else {
+                        Duration::from_millis(250)
+                    };
                     let now = (
                         snapshot.position.as_millis() as u64,
                         snapshot.playing,
