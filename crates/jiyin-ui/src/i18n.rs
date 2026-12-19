@@ -661,6 +661,16 @@ pub fn left_radio(language: Language, label: &str) -> String {
     }
 }
 
+/// Saying a setting could not be kept, as `Tf("Couldn't keep the setting: %s",
+/// err)` writes it.
+pub fn keep_setting_failed(language: Language, error: &str) -> String {
+    if language == Language::Chinese {
+        format!("无法保存设置：{error}")
+    } else {
+        format!("Couldn't keep the setting: {error}")
+    }
+}
+
 /// Why the player stopped or would not play a song, in the language the app
 /// speaks, as `errorText` in MyGo's player says it.
 pub fn player_error(language: Language, text: &str) -> String {
@@ -851,6 +861,13 @@ mod tests {
             player_error(Language::Chinese, "Sign in to play this song"),
             "登录后才能播放这首歌"
         );
-        assert_eq!(player_error(Language::English, "Sign in to play this song"), "Sign in to play this song");
+        assert_eq!(
+            player_error(Language::English, "Sign in to play this song"),
+            "Sign in to play this song"
+        );
+        assert_eq!(
+            keep_setting_failed(Language::Chinese, "bad key"),
+            "无法保存设置：bad key"
+        );
     }
 }

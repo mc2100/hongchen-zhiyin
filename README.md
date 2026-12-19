@@ -456,3 +456,9 @@ derivative work and is distributed under the same license.
   `exitRadio` and `errorText` in `ui_nowplaying.go`, `ui_radio.go` and MyGo's player have them:
   the chip says "Leave %s" as its label, leaving the radio says "Left %s" rather than only
   naming it, and the player bar and Now Playing say why a song stopped in Chinese as well — done.
+
+- M90: keeping a source's setting and granting it programs the way `saveSetting` and
+  `grantPrograms` in `ui_settings.go` do: a setting that would not save says "Couldn't keep the
+  setting: %s" over everything, and one that did clears what the plugin needed setting up for,
+  reloads the sidebar's playlists and the page showing, and asks again who is signed in; allowing
+  programs clears the same and reloads, while refusing them only says so — done.

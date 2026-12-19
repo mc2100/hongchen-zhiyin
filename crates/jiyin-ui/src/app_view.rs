@@ -891,9 +891,14 @@ impl AppView {
                     Ok(Some(info)) => {
                         view.infos[source] = info;
                         view.settings_error.clear();
+                        view.setting_saved(source, cx);
                     }
                     Ok(None) => {}
-                    Err(error) => view.settings_error = error.reason_text().to_string(),
+                    Err(error) => {
+                        view.settings_error = error.reason_text().to_string();
+                        let message = i18n::keep_setting_failed(view.lang, &error.to_string());
+                        view.toast(message, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -1007,8 +1012,13 @@ impl AppView {
                     Ok(info) => {
                         view.infos[source] = info;
                         view.settings_error.clear();
+                        view.setting_saved(source, cx);
                     }
-                    Err(error) => view.settings_error = error.reason_text().to_string(),
+                    Err(error) => {
+                        view.settings_error = error.reason_text().to_string();
+                        let message = i18n::keep_setting_failed(view.lang, &error.to_string());
+                        view.toast(message, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -1125,23 +1135,46 @@ impl AppView {
     /// Asks a source who is signed in, as `loadAccount` in `ui_account.go`
     /// does.
     pub(crate) fn load_account(&mut self, cx: &mut Context<Self>) {
-        self.load_account_at(self.active, cx);
+        self.load_account_at(self.active, false, cx);
     }
 
     /// Asks every source who is signed in, as the Plugins page does.
     pub(crate) fn load_accounts(&mut self, cx: &mut Context<Self>) {
         for index in 0..self.sources.len() {
-            self.load_account_at(index, cx);
+            self.load_account_at(index, false, cx);
         }
     }
 
-    fn load_account_at(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Clears what a source needed setting up for, loads anew what may now
+    /// show, and asks again who is signed in, as `saveSetting` and
+    /// `grantPrograms` in `ui_settings.go` do.
+    fn setting_saved(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(needs) = self.needs_setup.get_mut(index) {
+            *needs = false;
+        }
+        if let Some(asked) = self.asked_setup.get_mut(index) {
+            *asked = false;
+        }
+        if let Some(reason) = self.setup_reason.get_mut(index) {
+            reason.clear();
+        }
+        if index == self.active {
+            self.load_playlists(cx);
+            if !matches!(self.route, Route::Settings | Route::Plugins) {
+                self.load(cx);
+            }
+        }
+        self.load_account_at(index, true, cx);
+        cx.notify();
+    }
+
+    fn load_account_at(&mut self, index: usize, force: bool, cx: &mut Context<Self>) {
         let Some(source) = self.sources.get(index).cloned() else {
             return;
         };
         if !source.can("account")
             || self.account_busy.get(index).copied().unwrap_or(false)
-            || self.account_asked.get(index).copied().unwrap_or(false)
+            || (!force && self.account_asked.get(index).copied().unwrap_or(false))
         {
             return;
         }
@@ -4300,11 +4333,11 @@ impl AppView {
                 .background_spawn(async move { source.grant_programs(on) })
                 .await;
             this.update(cx, |view, cx| {
-                if let Err(error) = result {
-                    view.action_failed(index, error, "Couldn't change that", cx);
-                }
-                if index == view.active && !matches!(view.route, Route::Settings | Route::Plugins) {
-                    view.load(cx);
+                match result {
+                    Ok(()) => view.setting_saved(index, cx),
+                    Err(error) => {
+                        view.action_failed(index, error, "Couldn't change that", cx);
+                    }
                 }
                 cx.notify();
             })
