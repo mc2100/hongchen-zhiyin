@@ -1,7 +1,7 @@
 //! The window's state and its content pane: which source is showing, which
 //! page, and what the source answered for it.
 
-use crate::page_cache::{ListsCache, PageCache, PageKey};
+use crate::page_cache::{liked_changes, ListsCache, PageCache, PageKey};
 use crate::settings::{Appearance, Language, PlayerStyle, Quality, Settings};
 use crate::updates::{self, UpdateState};
 use crate::{
@@ -5132,6 +5132,11 @@ impl AppView {
     /// Asks the source for `key`'s page anew while it stays showing, as a
     /// playlist or a page the source makes up does once it was kept a while.
     fn start_refresh(&mut self, key: PageKey, cx: &mut Context<Self>) {
+        // A page of liked songs loading more of its list is not asked for
+        // anew until it has, as `freshenLiked` in `ui_pages.go` waits.
+        if matches!(key.route, Route::Liked) && self.liked_loading {
+            return;
+        }
         let Some(rev) = self.page_cache.begin_refresh(&key) else {
             return;
         };
@@ -5147,9 +5152,35 @@ impl AppView {
                 .background_spawn(async move { load_page(source.as_ref(), &route) })
                 .await;
             this.update(cx, |view, cx| {
+                let old_liked: Vec<String> = match view.page_cache.get(&key) {
+                    Some(PageData::Liked(page)) => {
+                        page.tracks.iter().map(|track| track.id.clone()).collect()
+                    }
+                    _ => Vec::new(),
+                };
                 let applied = view
                     .page_cache
                     .finish_refresh(&key, rev, result.ok(), Instant::now());
+                if applied && matches!(key.route, Route::Liked) {
+                    if let Some(PageData::Liked(page)) = view.page_cache.get(&key) {
+                        let (now, gone) = liked_changes(&old_liked, &page.tracks);
+                        if let Some(liked_index) =
+                            view.infos.iter().position(|info| info.id == key.source)
+                        {
+                            if let Some(map) = view.liked.get_mut(liked_index) {
+                                for id in now {
+                                    map.insert(id, true);
+                                }
+                                for id in gone {
+                                    map.remove(&id);
+                                    if let Some(asked) = view.like_asked.get_mut(liked_index) {
+                                        asked.remove(&id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if !applied || view.current_page_key().as_ref() != Some(&key) {
                     return;
                 }

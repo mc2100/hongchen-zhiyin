@@ -4,7 +4,7 @@
 //! `ui_podcast.go` and `ui_search.go` keep them.
 
 use crate::{PageData, Route};
-use jiyin_core::Playlist;
+use jiyin_core::{Playlist, Track};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -203,6 +203,22 @@ impl PageCache {
 /// Whether two routes show a page of the same kind, so they share a cap.
 fn same_kind(a: &Route, b: &Route) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+/// What a fresh first page of liked songs makes of what was listed before:
+/// the songs it lists, and the songs listed before and not now, which are
+/// asked about again as their hearts show, as `freshenLiked` in `ui_pages.go`
+/// does.
+pub(crate) fn liked_changes(old: &[String], tracks: &[Track]) -> (Vec<String>, Vec<String>) {
+    let now: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+    let listed: std::collections::HashSet<&str> =
+        now.iter().map(|id| id.as_str()).collect();
+    let gone = old
+        .iter()
+        .filter(|id| !listed.contains(id.as_str()))
+        .cloned()
+        .collect();
+    (now, gone)
 }
 
 /// What a source lists in the sidebar, and when it was asked for, as `mine`,
@@ -508,5 +524,23 @@ mod tests {
         assert_eq!(cache.get("fake").unwrap().lists.len(), 2);
         cache.remove("fake");
         assert!(!cache.contains("fake"));
+    }
+
+    #[test]
+    fn a_fresh_liked_page_says_what_was_liked_and_what_left() {
+        let old = vec!["1".to_string(), "2".to_string()];
+        let tracks = vec![
+            Track {
+                id: "3".into(),
+                ..Track::default()
+            },
+            Track {
+                id: "1".into(),
+                ..Track::default()
+            },
+        ];
+        let (now, gone) = liked_changes(&old, &tracks);
+        assert_eq!(now, vec!["3".to_string(), "1".to_string()]);
+        assert_eq!(gone, vec!["2".to_string()]);
     }
 }
