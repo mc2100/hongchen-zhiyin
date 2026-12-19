@@ -1196,7 +1196,12 @@ impl AppView {
                         let had = view.accounts[index].is_some();
                         let has = account.is_some();
                         view.accounts[index] = account;
-                        if first && !had && has {
+                        let needs_sign_in = view
+                            .needs_sign_in
+                            .get(index)
+                            .copied()
+                            .unwrap_or(false);
+                        if first && !had && has && !needs_sign_in {
                             // What it listed as it started was already this
                             // listener's; hearts asked about before are dropped.
                             view.liked[index].clear();
@@ -1207,13 +1212,8 @@ impl AppView {
                         cx.notify();
                     }
                     Err(error) => {
-                        eprintln!(
-                            "source {}: account: {}",
-                            view.infos[index].id,
-                            error.reason_text()
-                        );
                         let message = view.t("Couldn't reach this plugin");
-                        view.toast(message, cx);
+                        let _ = view.problem(index, error, message, cx);
                         cx.notify();
                     }
                 }

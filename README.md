@@ -462,3 +462,9 @@ derivative work and is distributed under the same license.
   setting: %s" over everything, and one that did clears what the plugin needed setting up for,
   reloads the sidebar's playlists and the page showing, and asks again who is signed in; allowing
   programs clears the same and reloads, while refusing them only says so — done.
+
+- M91: who is signed in asked the way `loadAccount` in `ui_account.go` asks it: a source that
+  cannot answer marks a sign-in or setup it wants, asks for it once or opens the Plugins page,
+  rather than only saying the plugin could not be reached; a first account that arrives when the
+  source already asked for a sign-in loads what is personal anew instead of clearing only the
+  hearts — done.
