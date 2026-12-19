@@ -426,3 +426,9 @@ derivative work and is distributed under the same license.
   saving a playlist, adding, removing or moving its songs, renaming, making and deleting one, and
   posting a comment ask for a sign-in or the setting the source wants, marking the plugin and
   opening the Plugins page when it does, or keep their own words when nothing else helps — done.
+
+- M85: labels on the player's controls and cover, as `ui_player.go` and `ui_cover.go` name them:
+  the player bar's lyrics button says "About This Episode" while a podcast plays instead of
+  "Lyrics", the queue button says "Queue", the transport buttons say Shuffle, Previous,
+  Play or Pause, Next and Change Repeat Mode, and Now Playing's cover says "Album Cover", in the
+  listener's language — done.

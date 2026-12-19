@@ -571,6 +571,7 @@ fn body(
             cover_box(image, cover_size, theme, player_style, snapshot),
             cover_size,
             cover_offset,
+            i18n::tr(lang, "Album Cover"),
             cx,
         ))
         .child(
@@ -690,13 +691,16 @@ fn drag_cover(
     inner: AnyElement,
     size: f32,
     offset: f32,
+    label: &'static str,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     div()
+        .id("np-cover")
         .relative()
         .size(px(size))
         .flex_shrink_0()
         .cursor_pointer()
+        .aria_label(label)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {

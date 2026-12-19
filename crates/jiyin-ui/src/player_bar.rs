@@ -127,6 +127,15 @@ fn transport(snapshot: &Snapshot, view: &AppView) -> AnyElement {
     let toggle_player = view.player.clone();
     let shuffle_player = view.player.clone();
     let repeat_player = view.player.clone();
+    let shuffle_label = view.t("Shuffle");
+    let previous_label = view.t("Previous");
+    let play_label = if snapshot.playing {
+        view.t("Pause")
+    } else {
+        view.t("Play")
+    };
+    let next_label = view.t("Next");
+    let repeat_label = view.t("Change Repeat Mode");
     h_flex()
         .justify_center()
         .items_center()
@@ -136,14 +145,20 @@ fn transport(snapshot: &Snapshot, view: &AppView) -> AnyElement {
                 .ghost()
                 .icon(IconName::Shuffle)
                 .toggled(snapshot.shuffle)
+                .tooltip(shuffle_label)
+                .accessibility_label(shuffle_label)
                 .on_click(move |_, _, _| shuffle_player.toggle_shuffle()),
         )
-        .child(control_button(
-            "prev",
-            IconName::SkipBack,
-            view.player.clone(),
-            |player| player.prev(),
-        ))
+        .child(
+            control_button(
+                "prev",
+                IconName::SkipBack,
+                view.player.clone(),
+                |player| player.prev(),
+            )
+            .tooltip(previous_label)
+            .accessibility_label(previous_label),
+        )
         .child(
             Button::new("toggle")
                 .primary()
@@ -152,19 +167,27 @@ fn transport(snapshot: &Snapshot, view: &AppView) -> AnyElement {
                 } else {
                     IconName::Play
                 })
+                .tooltip(play_label)
+                .accessibility_label(play_label)
                 .on_click(move |_, _, _| toggle_player.toggle_play()),
         )
-        .child(control_button(
-            "next",
-            IconName::SkipForward,
-            view.player.clone(),
-            |player| player.next(),
-        ))
+        .child(
+            control_button(
+                "next",
+                IconName::SkipForward,
+                view.player.clone(),
+                |player| player.next(),
+            )
+            .tooltip(next_label)
+            .accessibility_label(next_label),
+        )
         .child(
             Button::new("repeat")
                 .ghost()
                 .icon(repeat_icon)
                 .toggled(snapshot.repeat != Repeat::Off)
+                .tooltip(repeat_label)
+                .accessibility_label(repeat_label)
                 .on_click(move |_, _, _| repeat_player.cycle_repeat()),
         )
         .into_any_element()
@@ -688,6 +711,17 @@ fn right_controls(
         muted
     };
     let has_track = snapshot.track.is_some();
+    let lyrics_label = if snapshot
+        .track
+        .as_ref()
+        .and_then(|track| track.show_id.as_deref())
+        .is_some_and(|show| !show.is_empty())
+    {
+        view.t("About This Episode")
+    } else {
+        view.t("Lyrics")
+    };
+    let queue_label = view.t("Queue");
     h_flex()
         .flex_1()
         .flex_shrink(0.0)
@@ -704,6 +738,7 @@ fn right_controls(
                 .rounded(theme.radius)
                 .cursor_pointer()
                 .hover(move |this| this.bg(hover))
+                .aria_label(lyrics_label)
                 .child(
                     Icon::new(IconName::AudioLines)
                         .size(px(16.))
@@ -727,6 +762,7 @@ fn right_controls(
                 .rounded(theme.radius)
                 .cursor_pointer()
                 .hover(move |this| this.bg(hover))
+                .aria_label(queue_label)
                 .child(Icon::new(IconName::ListMusic).size(px(16.)).text_color(muted))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if has_track {
