@@ -205,6 +205,9 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
         Some(PageData::Show(page)) => {
             children.push(detail::show(page, view, width, &theme, cx))
         }
+        Some(PageData::Stations(stations)) => {
+            children.push(detail::stations(stations, view, width, &theme, cx))
+        }
         None if view.loading => {
             children.push(centered(view.t("Loading…"), false, view, &theme, cx))
         }
@@ -557,6 +560,34 @@ fn section_view(
                     ),
                     cx,
                 )
+            })
+            .collect();
+        children.push(card_rows(cards, columns, size));
+    }
+    if !section.stations.is_empty() {
+        let columns = crate::columns(width, 156.);
+        let size = crate::card_width(width, columns);
+        let cards = section
+            .stations
+            .iter()
+            .map(|station| {
+                let chosen = station.clone();
+                div()
+                    .id(SharedString::from(format!("station-{}", station.id)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.play_station(chosen.clone(), cx)
+                    }))
+                    .child(card(
+                        &station.id,
+                        station.image_url.as_deref(),
+                        &station.name,
+                        station.description.as_deref(),
+                        size,
+                        false,
+                        theme,
+                    ))
+                    .into_any_element()
             })
             .collect();
         children.push(card_rows(cards, columns, size));

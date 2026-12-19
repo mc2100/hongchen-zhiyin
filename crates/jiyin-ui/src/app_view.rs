@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::{
     AlbumList, AlbumPage, ArtistPage, Browse, Info, Page, Playlist, SearchKind, SearchResult,
-    Section, Show, ShowPage, Source, Track,
+    Section, Show, ShowPage, Source, Station, Track,
 };
 use jiyin_player::Player;
 use std::collections::{HashMap, HashSet};
@@ -53,6 +53,7 @@ pub(crate) enum PageData {
     Liked(Page),
     Shows(Vec<Show>),
     Show(ShowPage),
+    Stations(Vec<Station>),
 }
 
 pub struct AppView {
@@ -144,6 +145,12 @@ pub struct AppView {
     /// The podcasts whose subscribing or unsubscribing is on its way, so one
     /// is not asked for twice at once.
     subscribing_shows: HashSet<String>,
+    /// The station being tuned in, by its radio name, while its first songs
+    /// are on their way.
+    pub(crate) radio_starting: String,
+    /// Which station of the source's list the radio card shows when none is
+    /// playing.
+    pub(crate) station_at: usize,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
@@ -364,6 +371,8 @@ impl AppView {
             episodes_loading: false,
             episodes_error: String::new(),
             subscribing_shows: HashSet::new(),
+            radio_starting: String::new(),
+            station_at: 0,
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,
@@ -386,6 +395,7 @@ impl AppView {
         view.apply_appearance(window, cx);
         view.load(cx);
         view.load_playlists(cx);
+        view.attach_restored_radio();
         view
     }
 
@@ -472,6 +482,127 @@ impl AppView {
             })
             .map(|nav| i18n::source_text(self.lang, &nav.title))
             .unwrap_or_else(|| self.t(fallback).to_string())
+    }
+
+    /// Tunes the player to the station `station`: at once if it is already
+    /// playing, or after asking the source for songs to start it with, as
+    /// `playStation` in `ui_radio.go` does.
+    pub(crate) fn play_station(&mut self, station: Station, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if !source.can("stations") || !source.can("stationNext") {
+            return;
+        }
+        let source_id = self.infos[self.active].id.clone();
+        let name = crate::radio_name(&source_id, &station.id, &station.name);
+        let snapshot = self.player.snapshot();
+        if snapshot.radio == name {
+            if !snapshot.playing {
+                self.player.toggle_play();
+            }
+            return;
+        }
+        if self.radio_starting == name {
+            return;
+        }
+        self.radio_starting = name.clone();
+        cx.notify();
+        let station_id = station.id.clone();
+        // Kept for the feed the station calls on to fill the queue after.
+        let feed_source = source.clone();
+        cx.spawn(async move |this, cx| {
+            let sent = station_id.clone();
+            let tracks = cx
+                .background_spawn(async move {
+                    let mut found: Vec<Track> = Vec::new();
+                    for _ in 0..3 {
+                        if !found.is_empty() {
+                            break;
+                        }
+                        match source.station_next(&sent) {
+                            Ok(more) => {
+                                found = more.into_iter().filter(|track| !track.unavailable).collect();
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    found
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.radio_starting != name {
+                    return;
+                }
+                view.radio_starting.clear();
+                if tracks.is_empty() {
+                    let message = view.t("This station can't play right now. Try again later.");
+                    view.toast(message, cx);
+                    return;
+                }
+                let feed = station_feed(feed_source, station_id);
+                view.player.play_radio(name.clone(), tracks, feed);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Picks the `index`th station of the stations page: tuning to it when a
+    /// station of this source is already on, as `stationSwitch` in
+    /// `ui_radio.go` does.
+    pub(crate) fn choose_station(
+        &mut self,
+        index: usize,
+        station: Station,
+        cx: &mut Context<Self>,
+    ) {
+        self.station_at = index;
+        let source_id = self.infos[self.active].id.clone();
+        let snapshot = self.player.snapshot();
+        if let Some((source, id, _)) = crate::radio_parts(&snapshot.radio) {
+            if source == source_id {
+                if id == station.id {
+                    cx.notify();
+                    return;
+                }
+                self.play_station(station, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Leaves the radio the player is tuned to, saying which, as
+    /// `exitRadio` in `ui_radio.go` does.
+    pub(crate) fn exit_radio(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.player.snapshot();
+        let Some((_, _, label)) = crate::radio_parts(&snapshot.radio) else {
+            return;
+        };
+        let label = label.to_string();
+        self.player.end_radio();
+        let message = i18n::leave_radio(self.lang, &label);
+        self.toast(message, cx);
+    }
+
+    /// Gives the radio playback was left on the feed that fills its queue
+    /// again.
+    fn attach_restored_radio(&self) {
+        let snapshot = self.player.snapshot();
+        let Some((source, id, label)) = crate::radio_parts(&snapshot.radio) else {
+            return;
+        };
+        let Some(index) = self.infos.iter().position(|info| info.id == source) else {
+            return;
+        };
+        let source = source.to_string();
+        let id = id.to_string();
+        let label = label.to_string();
+        let feed = station_feed(self.sources[index].clone(), id.clone());
+        self.player
+            .attach_radio(crate::radio_name(&source, &id, &label), feed);
     }
 
     /// Subscribes the listener to the podcast its page shows, or unsubscribes
@@ -1252,7 +1383,10 @@ impl AppView {
                 Some(PageData::Search(result)) => result.tracks.iter().for_each(&mut want),
                 Some(PageData::Liked(page)) => page.tracks.iter().for_each(&mut want),
                 Some(PageData::Show(page)) => page.episodes.iter().for_each(&mut want),
-                Some(PageData::SavedAlbums(_)) | Some(PageData::Shows(_)) | None => {}
+                Some(PageData::SavedAlbums(_))
+                | Some(PageData::Shows(_))
+                | Some(PageData::Stations(_))
+                | None => {}
             }
             if let Some(track) = self.player.snapshot().track.as_ref() {
                 want(track);
@@ -1477,6 +1611,7 @@ impl AppView {
         self.history.clear();
         self.forward.clear();
         self.playlists.clear();
+        self.station_at = 0;
         self.load(cx);
         self.load_playlists(cx);
         cx.notify();
@@ -1975,6 +2110,7 @@ fn load_page(source: &dyn Source, route: &Route) -> Result<PageData, String> {
                 PageData::SavedAlbums(page)
             })
             .map_err(reason),
+        Route::Stations => source.stations().map(PageData::Stations).map_err(reason),
         Route::Shows => source.shows().map(PageData::Shows).map_err(reason),
         Route::Show(id) => source
             .show(id, 0)
@@ -2029,6 +2165,25 @@ pub(crate) fn first_playable(tracks: &[Track]) -> usize {
         .iter()
         .position(|track| !track.unavailable)
         .unwrap_or(0)
+}
+
+/// Asks the source for the next songs of the station `id`, trying again when
+/// it answers with none playable, as `radioFeed` in `ui_radio.go` fills the
+/// queue.
+fn station_feed(source: Arc<dyn Source>, id: String) -> jiyin_player::Feed {
+    Arc::new(move |got| {
+        let mut tracks: Vec<Track> = Vec::new();
+        for _ in 0..3 {
+            if !tracks.is_empty() {
+                break;
+            }
+            match source.station_next(&id) {
+                Ok(more) => tracks = more.into_iter().filter(|track| !track.unavailable).collect(),
+                Err(_) => break,
+            }
+        }
+        got(tracks);
+    })
 }
 
 /// Picks up where playback was left, and answers what was read, so it is not

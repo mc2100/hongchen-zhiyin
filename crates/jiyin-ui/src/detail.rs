@@ -10,7 +10,9 @@ use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use jiyin_core::{Album, AlbumList, AlbumPage, ArtistPage, Page, Playlist, Show, ShowPage, Track};
+use jiyin_core::{
+    Album, AlbumList, AlbumPage, ArtistPage, Page, Playlist, Show, ShowPage, Station, Track,
+};
 
 /// The width of a page's cover and of an artist's round photo.
 const COVER: f32 = 212.0;
@@ -316,6 +318,343 @@ pub fn playlist(
             theme,
             cx,
         ));
+    }
+    v_flex().children(children).into_any_element()
+}
+
+/// The source's stations, as `stationsPage` and `radioCard` in `ui_radio.go`
+/// draw them: the radio card over a station switch or a grid, whichever the
+/// source has.
+pub fn stations(
+    stations: &[Station],
+    view: &AppView,
+    width: f32,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let on_dark = Hsla::from(Rgba {
+        r: 1.,
+        g: 1.,
+        b: 1.,
+        a: 1.,
+    });
+    let ink = Hsla::from(Rgba {
+        r: 0x1d as f32 / 255.,
+        g: 0x1d as f32 / 255.,
+        b: 0x1f as f32 / 255.,
+        a: 1.,
+    });
+    let card_bg = Hsla::from(Rgba {
+        r: 0x23 as f32 / 255.,
+        g: 0x23 as f32 / 255.,
+        b: 0x28 as f32 / 255.,
+        a: 1.,
+    });
+    let snapshot = view.player.snapshot();
+    let source_id = view.infos[view.active].id.clone();
+    let playing = crate::radio_parts(&snapshot.radio)
+        .filter(|(source, _, _)| *source == source_id)
+        .and_then(|(_, id, _)| stations.iter().position(|station| station.id == id));
+    let selected = playing.unwrap_or_else(|| view.station_at.min(stations.len().saturating_sub(1)));
+    let title = view.builtin_title("stations", "Radio");
+    let switch = (stations.len() > 1 && stations.len() <= 4).then(|| {
+        let mut group = h_flex()
+            .gap_1()
+            .rounded(px(10.))
+            .bg(theme.muted)
+            .p(px(2.));
+        for (index, station) in stations.iter().enumerate() {
+            let chosen = station.clone();
+            group = group.child(
+                Button::new(SharedString::from(format!("station-{index}")))
+                    .ghost()
+                    .label(station.name.clone())
+                    .toggled(index == selected)
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.choose_station(index, chosen.clone(), cx)
+                        }),
+                    ),
+            );
+        }
+        group.into_any_element()
+    });
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(
+        h_flex()
+            .items_end()
+            .child(
+                div().flex_1().min_w_0().child(crate::home::heading(
+                    Some(title),
+                    (!stations.is_empty()).then(|| view.t("Music without end").to_string()),
+                    theme,
+                    view.lang,
+                )),
+            )
+            .children(switch)
+            .into_any_element(),
+    );
+    if stations.is_empty() {
+        children.push(notice(view.t("No stations yet"), theme));
+        return v_flex().children(children).into_any_element();
+    }
+    let station = &stations[selected];
+    let radio_on = playing.is_some();
+    let radio_label = crate::radio_parts(&snapshot.radio)
+        .map(|(_, _, label)| label.to_string())
+        .unwrap_or_else(|| station.name.clone());
+    let cover_url = if radio_on {
+        snapshot
+            .track
+            .as_ref()
+            .and_then(|track| track.album.image_url.as_deref())
+            .filter(|url| !url.is_empty())
+    } else {
+        station
+            .image_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+    };
+    let artwork: AnyElement = match cover_url {
+        Some(url) => img(crate::artwork(url))
+            .size(px(232.))
+            .rounded(px(16.))
+            .into_any_element(),
+        None => div()
+            .size(px(232.))
+            .flex_shrink_0()
+            .rounded(px(16.))
+            .bg(on_dark.opacity(0.12))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::Radio)
+                    .size(px(64.))
+                    .text_color(on_dark.opacity(0.85)),
+            )
+            .into_any_element(),
+    };
+    let mut info: Vec<AnyElement> = Vec::new();
+    info.push(
+        h_flex()
+            .gap(px(6.))
+            .items_center()
+            .child(
+                Icon::new(IconName::Radio)
+                    .size(px(13.))
+                    .text_color(on_dark.opacity(0.7)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_semibold()
+                    .text_color(on_dark.opacity(0.7))
+                    .child(radio_label),
+            )
+            .into_any_element(),
+    );
+    if radio_on {
+        if let Some(track) = snapshot.track.as_ref() {
+            info.push(
+                div()
+                    .line_clamp(2)
+                    .line_height(px(36.))
+                    .text_size(px(30.))
+                    .font_bold()
+                    .text_color(on_dark)
+                    .child(track.name.clone())
+                    .into_any_element(),
+            );
+            if snapshot.loading {
+                info.push(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(on_dark.opacity(0.7))
+                        .child(view.t("Buffering…"))
+                        .into_any_element(),
+                );
+            } else if !snapshot.error.is_empty() {
+                info.push(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(on_dark.opacity(0.7))
+                        .child(snapshot.error.clone())
+                        .into_any_element(),
+                );
+            } else {
+                info.push(crate::home::artist_links(
+                    "radio-artists",
+                    track,
+                    14.,
+                    on_dark.opacity(0.7),
+                    on_dark,
+                    true,
+                    view,
+                    cx,
+                ));
+            }
+            let mut controls = h_flex().mt(px(10.)).gap(px(14.)).items_center();
+            if let Some(liked) = crate::home::like_button(
+                "radio-like",
+                track,
+                20.,
+                on_dark.opacity(0.8),
+                view,
+                theme,
+                cx,
+            ) {
+                controls = controls.child(liked);
+            }
+            let playing_now = snapshot.playing;
+            let player = view.player.clone();
+            controls = controls.child(
+                div()
+                    .id("radio-play")
+                    .size(px(52.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(on_dark)
+                    .cursor_pointer()
+                    .hover(|button| button.opacity(0.9))
+                    .on_click(move |_, _, _| player.toggle_play())
+                    .child(
+                        Icon::new(if playing_now {
+                            IconName::Pause
+                        } else {
+                            IconName::Play
+                        })
+                        .size(px(24.))
+                        .text_color(ink),
+                    ),
+            );
+            info.push(controls.into_any_element());
+        } else {
+            info.push(
+                div()
+                    .line_height(px(36.))
+                    .text_size(px(30.))
+                    .font_bold()
+                    .text_color(on_dark)
+                    .child(view.t("Hear something new"))
+                    .into_any_element(),
+            );
+        }
+    } else {
+        info.push(
+            div()
+                .line_clamp(2)
+                .line_height(px(36.))
+                .text_size(px(30.))
+                .font_bold()
+                .text_color(on_dark)
+                .child(view.t("Hear something new"))
+                .into_any_element(),
+        );
+        let description = station
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|description| !description.is_empty())
+            .unwrap_or_else(|| view.t("Music without end"));
+        info.push(
+            div()
+                .line_clamp(2)
+                .line_height(px(22.))
+                .text_size(px(13.5))
+                .text_color(on_dark.opacity(0.75))
+                .child(description.to_string())
+                .into_any_element(),
+        );
+        let tuning = !view.radio_starting.is_empty()
+            && view.radio_starting == crate::radio_name(&source_id, &station.id, &station.name);
+        let label = if tuning {
+            view.t("Tuning in…")
+        } else {
+            view.t("Start Listening")
+        };
+        let chosen = station.clone();
+        let start = h_flex()
+            .id("radio-start")
+            .h(px(44.))
+            .px(px(20.))
+            .gap(px(8.))
+            .items_center()
+            .rounded_full()
+            .bg(on_dark)
+            .text_color(ink)
+            .cursor_pointer()
+            .hover(|button| button.opacity(0.9))
+            .on_click(cx.listener(move |view, _, _, cx| view.play_station(chosen.clone(), cx)))
+            .child(Icon::new(IconName::Play).size(px(16.)))
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .font_semibold()
+                    .child(label),
+            );
+        info.push(div().mt(px(10.)).child(start).into_any_element());
+    }
+    children.push(
+        h_flex()
+            .w_full()
+            .h(px(320.))
+            .items_center()
+            .gap(px(40.))
+            .rounded(px(24.))
+            .bg(card_bg)
+            .shadow_lg()
+            .px(px(40.))
+            .py(px(32.))
+            .child(artwork)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .children(info),
+            )
+            .into_any_element(),
+    );
+    if stations.len() > 4 {
+        children.push(
+            div()
+                .px(px(12.))
+                .mt(px(34.))
+                .mb(px(14.))
+                .text_size(px(19.))
+                .font_bold()
+                .text_color(theme.foreground)
+                .child(view.t("Stations"))
+                .into_any_element(),
+        );
+        let columns = crate::columns(width, 156.);
+        let size = crate::card_width(width, columns);
+        let cards: Vec<AnyElement> = stations
+            .iter()
+            .map(|station| {
+                let chosen = station.clone();
+                div()
+                    .id(SharedString::from(format!("station-card-{}", station.id)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.play_station(chosen.clone(), cx)
+                    }))
+                    .child(crate::home::card(
+                        &station.id,
+                        station.image_url.as_deref(),
+                        &station.name,
+                        station.description.as_deref(),
+                        size,
+                        false,
+                        theme,
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        children.push(card_rows(cards, columns, size));
     }
     v_flex().children(children).into_any_element()
 }

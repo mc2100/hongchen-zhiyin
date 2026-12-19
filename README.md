@@ -155,3 +155,9 @@ derivative work and is distributed under the same license.
 - M37: an episode in Now Playing — an episode's tabs are About and Up Next, and About shows its
   description in place of lyrics, or says it has none, while a song keeps Lyrics, Stage, Up Next
   and Wall — done.
+- M38: the radio — the sidebar's stations entry opens MyGo's stations page: the radio card with
+  the selected station, Start Listening (or Tuning in… while the source is asked for songs), the
+  station switch for two to four stations or a grid for more, and the radio playing the current
+  song's cover, name, artists and like/play/pause controls; radio keeps filling its queue from
+  the source, says so in a chip over the Now Playing title which a click leaves with a toast, is
+  attached again after a restart, and stations in a browse section start playing on click — done.

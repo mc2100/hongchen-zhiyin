@@ -41,6 +41,14 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "No episodes yet" => "暂无节目",
         "About" => "简介",
         "This episode has no description" => "这期节目没有简介",
+        "Radio" => "电台",
+        "Music without end" => "无尽音乐",
+        "No stations yet" => "暂无电台",
+        "Stations" => "电台",
+        "Hear something new" => "听见更多好音乐",
+        "Start Listening" => "开始收听",
+        "Tuning in…" => "正在调频…",
+        "This station can't play right now. Try again later." => "电台暂时无法播放，请稍后再试",
         "Play" => "播放",
         "Shuffle" => "随机播放",
         "See All" => "查看全部",
@@ -182,6 +190,15 @@ pub fn song_count(language: Language, count: usize) -> String {
         "1 song".to_string()
     } else {
         format!("{count} songs")
+    }
+}
+
+/// Leaving the radio station `label`, as `T("Leave %s")` writes it.
+pub fn leave_radio(language: Language, label: &str) -> String {
+    if language == Language::Chinese {
+        format!("退出{label}")
+    } else {
+        format!("Leave {label}")
     }
 }
 

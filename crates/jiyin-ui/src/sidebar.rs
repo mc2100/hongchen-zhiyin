@@ -850,6 +850,7 @@ fn route_of(view: &AppView, nav: &NavItem) -> Option<Route> {
         Some("liked") => source.can("liked").then_some(Route::Liked),
         Some("savedAlbums") => source.can("savedAlbums").then_some(Route::SavedAlbums),
         Some("shows") => source.can("shows").then_some(Route::Shows),
+        Some("stations") => source.can("stations").then_some(Route::Stations),
         Some(_) => None,
         // What a source makes up itself is a page of its own, which it browses.
         None => source
@@ -867,6 +868,7 @@ fn route_title<'a>(view: &'a AppView, route: &'a Route) -> &'a str {
         Route::SavedAlbums => view.t("Saved Albums"),
         Route::Shows => view.t("Podcasts"),
         Route::Show(_) => view.t("Podcast"),
+        Route::Stations => view.t("Radio"),
         Route::Album(_) => view.t("Album"),
         Route::Artist(_) => view.t("Artist"),
         Route::Playlist(_) => view.t("Playlist"),

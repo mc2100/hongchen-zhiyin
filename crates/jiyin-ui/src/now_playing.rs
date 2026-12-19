@@ -270,6 +270,10 @@ fn body(
                         .flex_1()
                         .min_w_0()
                         .gap(px(4.))
+                        .children(
+                            (!snapshot.radio.is_empty())
+                                .then(|| radio_chip(snapshot, cx)),
+                        )
                         .child(
                             div()
                                 .truncate()
@@ -703,6 +707,40 @@ fn show_pane(snapshot: &Snapshot, lang: Language) -> AnyElement {
                 .line_height(px(25.5))
                 .text_color(white(0.75))
                 .child(description),
+        )
+        .into_any_element()
+}
+
+/// The chip over what plays while the radio is on: the station's name, which
+/// a click leaves, as `radioChip` in `ui_nowplaying.go` draws it.
+fn radio_chip(snapshot: &Snapshot, cx: &mut Context<AppView>) -> AnyElement {
+    let label = crate::radio_parts(&snapshot.radio)
+        .map(|(_, _, label)| label.to_string())
+        .unwrap_or_default();
+    v_flex()
+        .w_full()
+        .items_start()
+        .child(
+            h_flex()
+                .id("radio-chip")
+                .mb(px(2.))
+                .px(px(8.))
+                .py(px(3.))
+                .gap(px(5.))
+                .items_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_color(white(0.65))
+                .hover(|chip| chip.bg(white(0.12)).text_color(white(0.9)))
+                .on_click(cx.listener(|view, _, _, cx| view.exit_radio(cx)))
+                .child(Icon::new(IconName::Radio).size(px(12.)))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(Icon::new(IconName::X).size(px(11.))),
         )
         .into_any_element()
 }

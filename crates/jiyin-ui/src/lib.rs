@@ -26,6 +26,26 @@ pub use settings::{Appearance, Language, Settings};
 use gpui_kit::*;
 use jiyin_core::SearchKind;
 
+/// The name a station goes by while it plays: where it comes from, which one
+/// it is and what it is called, as `radioName` in `ui_radio.go` writes it.
+pub(crate) fn radio_name(source: &str, station: &str, label: &str) -> String {
+    format!("{source}\0{station}\0{label}")
+}
+
+/// What `radio_name` wrote, split again: the source, the station and its
+/// name.
+pub(crate) fn radio_parts(name: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = name.splitn(3, '\0');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(source), Some(station), Some(label))
+            if !source.is_empty() && !station.is_empty() =>
+        {
+            Some((source, station, label))
+        }
+        _ => None,
+    }
+}
+
 /// A song's time, as `m:ss` or `h:mm:ss`.
 pub(crate) fn clock(milliseconds: i64) -> String {
     let seconds = milliseconds.max(0) / 1000;
@@ -63,6 +83,8 @@ pub enum Route {
     SavedAlbums,
     /// The podcasts the listener subscribes to.
     Shows,
+    /// The radio stations the source offers.
+    Stations,
     /// One podcast, by its ID at the source.
     Show(String),
     /// An album, by its ID at the source.
