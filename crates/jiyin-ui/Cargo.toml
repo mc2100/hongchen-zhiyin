@@ -11,6 +11,7 @@ publish.workspace = true
 gpui-kit = { path = "../../gpui-kit-main/gpui-kit-main/crates/kit", default-features = false, features = ["gpui-fast", "component", "assets"] }
 jiyin-core.workspace = true
 jiyin-player.workspace = true
+jiyin-platform.workspace = true
 url.workspace = true
 jiyin-lyrics.workspace = true
 serde.workspace = true

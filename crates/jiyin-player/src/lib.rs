@@ -14,6 +14,7 @@ mod download;
 mod engine;
 mod queue;
 
+pub use download::{download_song, Cache};
 pub use queue::Repeat;
 
 use jiyin_core::{Source, Track};
@@ -82,6 +83,7 @@ pub struct Session {
 pub struct Player {
     tx: Sender<engine::Command>,
     shared: Arc<RwLock<Snapshot>>,
+    cache: Cache,
 }
 
 impl Player {
@@ -93,12 +95,13 @@ impl Player {
             ..Snapshot::default()
         }));
         let (tx, rx) = std::sync::mpsc::channel();
-        let engine = engine::Engine::new(shared.clone(), sources, cache_dir.into(), tx.clone());
+        let cache = Cache::new(cache_dir);
+        let engine = engine::Engine::new(shared.clone(), sources, cache.clone(), tx.clone());
         std::thread::Builder::new()
             .name("jiyin-player".into())
             .spawn(move || engine.run(rx))
             .ok();
-        Self { tx, shared }
+        Self { tx, shared, cache }
     }
 
     /// What to draw now.
@@ -231,6 +234,28 @@ impl Player {
     /// Whether to even out the loudness of tracks, by their ReplayGain.
     pub fn set_normalize(&self, on: bool) {
         self.send(engine::Command::SetNormalize(on));
+    }
+
+    /// How many megabytes the song cache may take; 0 keeps none, dropping
+    /// what it kept.
+    pub fn set_cache_limit(&self, megabytes: u64) {
+        self.cache.set_limit(megabytes << 20);
+    }
+
+    /// How many bytes the songs kept take.
+    pub fn cache_size(&self) -> i64 {
+        self.cache.size() as i64
+    }
+
+    /// The song cache, for a download to save what it fetches where it can
+    /// be played again.
+    pub fn cache(&self) -> Cache {
+        self.cache.clone()
+    }
+
+    /// Drops every song the cache kept.
+    pub fn clear_cache(&self) {
+        self.cache.clear();
     }
 
     /// Where playback is, or none with nothing queued.

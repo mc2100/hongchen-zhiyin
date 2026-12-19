@@ -204,6 +204,83 @@ pub fn pick_folders() -> Vec<String> {
     Vec::new()
 }
 
+/// Asks the listener where to save a file, suggesting `suggested` in their
+/// Downloads folder, as `saveSongAs` in `download.go` does. Answers none if
+/// they close the dialog.
+#[cfg(windows)]
+pub fn save_file(title: &str, suggested: &Path, button: &str) -> Option<PathBuf> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileSaveDialog, IFileSaveDialog, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+        FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    };
+
+    // SAFETY: the dialog lives on this thread's apartment, is released before
+    // the apartment is, and the path it answers with is freed once copied.
+    unsafe {
+        let initialised = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let chosen = (|| -> windows::core::Result<Option<PathBuf>> {
+            let dialog: IFileSaveDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+            let options = dialog.GetOptions()?;
+            dialog.SetOptions(
+                options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST,
+            )?;
+            dialog.SetTitle(&HSTRING::from(title))?;
+            dialog.SetOkButtonLabel(&HSTRING::from(button))?;
+            if let Some(name) = suggested.file_name().and_then(|name| name.to_str()) {
+                dialog.SetFileName(&HSTRING::from(name))?;
+            }
+            if let Some(folder) = suggested.parent() {
+                let path = HSTRING::from(folder.to_string_lossy().as_ref());
+                if let Ok(folder) =
+                    windows::Win32::UI::Shell::SHCreateItemFromParsingName::<
+                        _,
+                        _,
+                        windows::Win32::UI::Shell::IShellItem,
+                    >(&path, None)
+                {
+                    let _ = dialog.SetFolder(&folder);
+                }
+            }
+            if dialog.Show(None).is_err() {
+                // Closing the dialog is not a failure, only nothing chosen.
+                return Ok(None);
+            }
+            let item = dialog.GetResult()?;
+            let shown = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let text = shown.to_string().ok();
+            CoTaskMemFree(Some(shown.0 as *const _));
+            Ok(text.map(PathBuf::from))
+        })();
+        if initialised {
+            CoUninitialize();
+        }
+        chosen.ok().flatten()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn save_file(_title: &str, _suggested: &Path, _button: &str) -> Option<PathBuf> {
+    None
+}
+
+/// The listener's Downloads folder, where a saved file is suggested first.
+pub fn downloads_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        return PathBuf::from(profile).join("Downloads");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join("Downloads");
+    }
+    std::env::temp_dir()
+}
+
 /// Gives the window the icon the executable carries, for the task bar, the
 /// switcher and everything else that asks the window what it looks like.
 #[cfg(windows)]

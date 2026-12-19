@@ -190,7 +190,7 @@ impl Engine {
     pub(crate) fn new(
         shared: Arc<RwLock<Snapshot>>,
         sources: Sources,
-        cache_dir: PathBuf,
+        cache: Cache,
         tx: Sender<Command>,
     ) -> Self {
         // Remote commands run one after another, off the engine's thread, for
@@ -207,7 +207,7 @@ impl Engine {
         Self {
             shared,
             sources,
-            cache: Cache::new(cache_dir),
+            cache,
             quality: "high".into(),
             normalize: true,
             queue: Queue::default(),
@@ -1196,19 +1196,43 @@ fn open_audio(
             File::open(&path).map_err(|error| SourceError::message(error.to_string()))?,
         ),
         None => {
+            let limit = cache.limit();
             let kept = cache.path(
                 track.source.as_deref().unwrap_or(""),
                 &track.id,
                 quality,
             );
-            if let Ok(file) = File::open(&kept) {
-                Audio::File(file)
+            let cached = if limit > 0 {
+                // Played now: the last to go.
+                if let Ok(handle) = std::fs::OpenOptions::new().write(true).open(&kept) {
+                    let _ = handle.set_modified(std::time::SystemTime::now());
+                }
+                File::open(&kept).ok()
             } else {
-                let part = Cache::part(&kept);
-                Audio::Network(
-                    Download::start(&stream.url, &stream.headers, part, kept)
-                        .map_err(SourceError::message)?,
-                )
+                None
+            };
+            match cached {
+                Some(file) => Audio::File(file),
+                None => {
+                    // A song more than a quarter of the cache would push out
+                    // too many to keep; one the cache keeps none of streams
+                    // from a file of its own, gone once let go.
+                    let keep = limit > 0
+                        && (stream.size <= 0 || stream.size as u64 <= limit / 4);
+                    let download = if keep {
+                        let part = Cache::part(&kept);
+                        Download::start_cached(
+                            &stream.url,
+                            &stream.headers,
+                            part,
+                            kept,
+                            cache.clone(),
+                        )
+                    } else {
+                        Download::start_uncached(&stream.url, &stream.headers, cache.scratch())
+                    };
+                    Audio::Network(download.map_err(SourceError::message)?)
+                }
             }
         }
     };

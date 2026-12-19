@@ -46,6 +46,40 @@ pub(crate) fn radio_parts(name: &str) -> Option<(&str, &str, &str)> {
     }
 }
 
+/// Names the file of `track` of type `ext` as its credits read, "Artists -
+/// Title.ext", with what no file name may hold taken out, as `songFileName`
+/// in `download.go` names it.
+pub(crate) fn song_file_name(track: &jiyin_core::Track, ext: &str, lang: Language) -> String {
+    let mut name = track.name.clone();
+    let artists = track.artist_names();
+    if !artists.is_empty() {
+        name = format!("{artists} - {name}");
+    }
+    let mut cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    // Most systems take 255 bytes, with room left for the extension.
+    while cleaned.len() > 200 {
+        cleaned.pop();
+    }
+    // Windows drops a trailing dot or space, and a leading dot hides the file.
+    let cleaned = cleaned.trim_matches(|c| c == '.' || c == ' ').to_string();
+    let cleaned = if cleaned.is_empty() {
+        i18n::tr(lang, "Song").to_string()
+    } else {
+        cleaned
+    };
+    let ext = if ext.is_empty() { "mp3" } else { ext };
+    format!("{cleaned}.{ext}")
+}
+
 /// A song's time, as `m:ss` or `h:mm:ss`.
 pub(crate) fn clock(milliseconds: i64) -> String {
     let seconds = milliseconds.max(0) / 1000;

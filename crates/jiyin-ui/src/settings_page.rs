@@ -3,7 +3,7 @@
 //! it needs, such as the server it reads from.
 
 use crate::home::heading;
-use crate::settings::{Appearance, Language};
+use crate::settings::{Appearance, Language, Quality, CACHE_LIMITS};
 use crate::AppView;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -33,6 +33,29 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
                 .into_any_element(),
             theme,
         ),
+        section(
+            view.t("Quality"),
+            view.t("What's asked of plugins that have a choice, from the next song on"),
+            h_flex()
+                .gap_2()
+                .children(Quality::ALL.map(|quality| quality_choice(view, quality, cx)))
+                .into_any_element(),
+            theme,
+        ),
+        {
+            let on = view.settings.normalize;
+            section(
+                view.t("Even Out Loudness"),
+                view.t("Adjust each song's volume by what its plugin measured of it, for them to sound as loud as each other"),
+                Button::new("normalize")
+                    .label(if on { view.t("On") } else { view.t("Off") })
+                    .when(on, |button| button.primary())
+                    .when(!on, |button| button.ghost())
+                    .on_click(cx.listener(move |view, _, _, cx| view.set_normalize(!on, cx)))
+                    .into_any_element(),
+                theme,
+            )
+        },
     ];
     // Only a source that has comments has quiet parts to fill with them.
     if view
@@ -62,6 +85,29 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
                 .into_any_element(),
         );
     }
+    children.push(section(
+        view.t("Song Cache"),
+        &crate::i18n::cache_help(view.lang, view.cache_used),
+        h_flex()
+            .gap_2()
+            .children(CACHE_LIMITS.map(|(mb, label)| {
+                cache_choice(view, mb, crate::i18n::tr(view.lang, label), cx)
+            }))
+            .into_any_element(),
+        theme,
+    ));
+    let used = view.cache_used.unwrap_or(0) > 0;
+    children.push(section(
+        view.t("Clear the Cache"),
+        view.t("Delete all the songs kept here"),
+        Button::new("clear-cache")
+            .label(view.t("Clear"))
+            .ghost()
+            .disabled(!used)
+            .on_click(cx.listener(|view, _, _, cx| view.clear_cache(cx)))
+            .into_any_element(),
+        theme,
+    ));
     // What each source needs, in the source's own words, translated by it.
     for index in 0..view.sources.len() {
         let info = &view.infos[index];
@@ -103,6 +149,28 @@ fn language_choice(view: &AppView, language: Language, cx: &mut Context<AppView>
         cx.listener(move |view, _, window, cx| view.set_language(language, window, cx)),
     )
     .into_any_element()
+}
+
+/// One quality, to take or to see is already taken.
+fn quality_choice(view: &AppView, quality: Quality, cx: &mut Context<AppView>) -> AnyElement {
+    let selected = view.settings.quality == quality;
+    Button::new(SharedString::from(format!("quality-{}", quality.level())))
+        .label(crate::i18n::tr(view.lang, quality.name()))
+        .when(selected, |button| button.primary())
+        .when(!selected, |button| button.ghost())
+        .on_click(cx.listener(move |view, _, _, cx| view.set_quality(quality, cx)))
+        .into_any_element()
+}
+
+/// One size the song cache may take, to take or to see is already taken.
+fn cache_choice(view: &AppView, mb: u64, label: &'static str, cx: &mut Context<AppView>) -> AnyElement {
+    let selected = view.settings.cache_mb == mb;
+    Button::new(SharedString::from(format!("cache-{mb}")))
+        .label(label)
+        .when(selected, |button| button.primary())
+        .when(!selected, |button| button.ghost())
+        .on_click(cx.listener(move |view, _, _, cx| view.set_cache_limit(mb, cx)))
+        .into_any_element()
 }
 
 /// A source's settings, under its name.

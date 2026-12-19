@@ -189,3 +189,10 @@ derivative work and is distributed under the same license.
   one every ten seconds through a long quiet, across all of an instrumental or silent track no
   lyrics at all along; the comments card shows Top Comment, the text, its author and likes and
   takes the lyrics pane or the stage's words in a quiet, and a click opens the comments pane — done.
+- M44: downloads, and the settings for what is played and kept — a song a streaming source has offers Download… in its
+  menu (never one on disk, one that plays elsewhere, or one unavailable): asked off the UI thread, it saves the
+  stream's type and suggests "Artists - Title.ext" in Downloads with what no file name may hold taken out, shows
+  Downloading… and then Downloaded《name》, takes a failure back to the sign-in dialog or settings, and saves from
+  the cache when the song is kept there; the settings gain Quality (Standard/High/Lossless), Even Out Loudness, kept
+  in settings.json as MyGo does and applied to the player at once, and Song Cache, measured in the background as "used"
+  with Off/1/2/5/10 GB limits that drop what was played longest ago and Clear to empty it — done.

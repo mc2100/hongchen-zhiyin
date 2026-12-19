@@ -3408,6 +3408,7 @@ dependencies = [
  "gpui-kit",
  "jiyin-core",
  "jiyin-lyrics",
+ "jiyin-platform",
  "jiyin-player",
  "qrcode",
  "serde",

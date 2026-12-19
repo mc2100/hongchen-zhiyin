@@ -30,6 +30,7 @@ pub(crate) struct SongMenu {
     can_artist: bool,
     can_album: bool,
     can_show: bool,
+    can_download: bool,
     can_add: bool,
     /// Make a new playlist for it, from the Add to Playlist submenu.
     can_create: bool,
@@ -88,6 +89,7 @@ impl SongMenu {
             can_artist: source.can("artist"),
             can_album: source.can("album"),
             can_show: source.can("show"),
+            can_download: view.can_download(track),
             can_add,
             can_create,
             add_targets,
@@ -111,6 +113,7 @@ impl SongMenu {
             can_artist,
             can_album,
             can_show,
+            can_download,
             can_add,
             can_create,
             add_targets,
@@ -169,6 +172,18 @@ impl SongMenu {
                     PopupMenuItem::new(i18n::tr(lang, "Copy Link")).on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
                     }),
+                );
+            }
+            if can_download {
+                let download_view = view.clone();
+                let download_track = track.clone();
+                menu = menu.separator().item(
+                    PopupMenuItem::new(i18n::tr(lang, "Download…")).on_click(
+                        move |_, _, cx| {
+                            let track = download_track.clone();
+                            let _ = download_view.update(cx, |view, cx| view.download(track, cx));
+                        },
+                    ),
                 );
             }
             let linked = (can_album && !track.album.id.is_empty())

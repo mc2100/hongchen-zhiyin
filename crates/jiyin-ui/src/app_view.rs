@@ -1,8 +1,10 @@
 //! The window's state and its content pane: which source is showing, which
 //! page, and what the source answered for it.
 
-use crate::settings::{Appearance, Language, Settings};
-use crate::{home, i18n, now_playing, player_bar, sidebar, Route, TOP_BAR_HEIGHT};
+use crate::settings::{Appearance, Language, Quality, Settings};
+use crate::{
+    home, i18n, now_playing, player_bar, sidebar, song_file_name, Route, TOP_BAR_HEIGHT,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -10,8 +12,9 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::{
-    Account, AlbumList, AlbumPage, ArtistPage, Browse, Comment, Info, Page, Playlist, SearchKind,
-    SearchResult, Section, Show, ShowPage, SignInPrompt, Source, SourceErrorKind, Station, Track,
+    Account, AlbumList, AlbumPage, ArtistPage, Browse, Comment, Info, Page, Playback, Playlist,
+    SearchKind, SearchResult, Section, Show, ShowPage, SignInPrompt, Source, SourceError,
+    SourceErrorKind, Station, Track,
 };
 use jiyin_player::Player;
 use std::collections::{HashMap, HashSet};
@@ -186,6 +189,9 @@ pub struct AppView {
     _setting_inputs: Vec<Subscription>,
     /// Why a setting would not be kept, if one would not.
     pub(crate) settings_error: String,
+    /// How many bytes the song cache takes, or none while it is being
+    /// measured, as `cacheUsed` in `app.go` holds it.
+    pub(crate) cache_used: Option<i64>,
     /// The settings window, once it is opened, to bring it back rather than
     /// open another.
     settings_window: Option<AnyWindowHandle>,
@@ -285,6 +291,9 @@ impl AppView {
         let saved_session = restore_session(&player, &session_path);
         let settings = Settings::load(&data_dir);
         let lang = settings.language.resolved(system_language);
+        player.set_quality(settings.quality.level());
+        player.set_normalize(settings.normalize);
+        player.set_cache_limit(settings.cache_mb);
         // Asked once: drawing a page must not reach into a plugin.
         let infos: Vec<Info> = sources.iter().map(|source| source.info()).collect();
         // As the system goes light or dark, so does the app, if it was told
@@ -480,6 +489,7 @@ impl AppView {
             setting_inputs,
             _setting_inputs: setting_subscriptions,
             settings_error: String::new(),
+            cache_used: None,
             settings_window: None,
             toast: None,
             toast_id: 0,
@@ -501,6 +511,7 @@ impl AppView {
             quiet: QuietState::default(),
         };
         view.apply_appearance(window, cx);
+        view.measure_cache(cx);
         view.load_account(cx);
         view.load(cx);
         view.load_playlists(cx);
@@ -1370,6 +1381,200 @@ impl AppView {
         self.settings.hot_comments = on;
         self.settings.save();
         cx.notify();
+    }
+
+    /// Whether `track` can be saved to a file of the listener's: a song its
+    /// source streams for the app to play, rather than one already on disk or
+    /// one that plays elsewhere, as `canDownload` in `download.go` asks.
+    pub(crate) fn can_download(&self, track: &Track) -> bool {
+        let index = self.source_index(track);
+        !track.unavailable
+            && self.sources.get(index).is_some_and(|source| source.can("stream"))
+            && self.infos.get(index).is_some_and(|info| {
+                info.id != "local" && info.playback == Playback::Stream
+            })
+    }
+
+    /// Saves a copy of `track` where the listener picks, at the quality the
+    /// settings say, from the cache if it is kept there; toasts say how it
+    /// goes, as `download` in `download.go` does.
+    pub(crate) fn download(&mut self, track: Track, cx: &mut Context<Self>) {
+        if !self.can_download(&track) {
+            return;
+        }
+        let index = self.source_index(&track);
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        let quality = self.settings.quality.level().to_string();
+        let cache = self.player.cache();
+        let lang = self.lang;
+        let title = i18n::tr(lang, "Download").to_string();
+        let track_name = track.name.clone();
+        enum Step {
+            Downloading,
+            Done(Result<(), SourceError>),
+            Cancelled,
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Step>();
+        // The picker and the save both block, so they run off the UI thread.
+        std::thread::Builder::new()
+            .name("jiyin-save-song".into())
+            .spawn(move || {
+                let stream = match source.stream(&track.id, &quality) {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        let _ = tx.send(Step::Done(Err(error)));
+                        return;
+                    }
+                };
+                let name = song_file_name(&track, &stream.kind, lang);
+                let suggested = jiyin_platform::downloads_dir().join(name);
+                let Some(path) = jiyin_platform::save_file(&title, &suggested, &title) else {
+                    let _ = tx.send(Step::Cancelled);
+                    return;
+                };
+                let _ = tx.send(Step::Downloading);
+                let result =
+                    jiyin_player::download_song(source.as_ref(), &track, &quality, &cache, &path);
+                let _ = tx.send(Step::Done(result));
+            })
+            .ok();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let outcome = this.update(cx, |view, cx| {
+                let mut done = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(Step::Downloading) => {
+                            let message = view.t("Downloading…");
+                            view.toast(message, cx);
+                        }
+                        Ok(Step::Cancelled) => done = true,
+                        Ok(Step::Done(Ok(()))) => {
+                            let message = i18n::downloaded(view.lang, &track_name);
+                            view.toast(message, cx);
+                            view.measure_cache(cx);
+                            done = true;
+                        }
+                        Ok(Step::Done(Err(error))) => {
+                            view.download_failed(index, error, cx);
+                            done = true;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                done
+            });
+            match outcome {
+                Ok(true) | Err(_) => break,
+                Ok(false) => {}
+            }
+        })
+        .detach();
+    }
+
+    /// Says why a download failed: a sign-in the source wants, the settings
+    /// it needs set up in, or the words for it, as `actionFailed` in
+    /// `sources.go` does.
+    fn download_failed(&mut self, index: usize, error: SourceError, cx: &mut Context<Self>) {
+        match error.kind() {
+            SourceErrorKind::SignIn => self.prompt_sign_in(index, cx),
+            SourceErrorKind::Setup => self.open_settings(cx),
+            _ => {
+                let message = self.t("Couldn't download this song");
+                self.toast(message, cx);
+            }
+        }
+    }
+
+    /// Finds how much the song cache takes, off the UI thread, for the
+    /// settings to show.
+    pub(crate) fn measure_cache(&mut self, cx: &mut Context<Self>) {
+        let player = self.player.clone();
+        cx.spawn(async move |this, cx| {
+            let size = cx.background_spawn(async move { player.cache_size() }).await;
+            let _ = this.update(cx, |view, cx| {
+                view.cache_used = Some(size);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Takes the quality asked of sources, keeps it, and asks for it from the
+    /// next song on, as the quality setting in `ui_settings.go` does.
+    pub(crate) fn set_quality(&mut self, quality: Quality, cx: &mut Context<Self>) {
+        if self.settings.quality == quality {
+            return;
+        }
+        self.settings.quality = quality;
+        self.settings.save();
+        self.player.set_quality(quality.level());
+        cx.notify();
+    }
+
+    /// Takes whether songs' loudness is evened out, keeps it, and does it at
+    /// once, as the normalize setting in `ui_settings.go` does.
+    pub(crate) fn set_normalize(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.normalize == on {
+            return;
+        }
+        self.settings.normalize = on;
+        self.settings.save();
+        self.player.set_normalize(on);
+        cx.notify();
+    }
+
+    /// Gives the song cache the limit the settings say, and measures what it
+    /// takes, as `applyCacheLimit` in `cache.go` does.
+    pub(crate) fn set_cache_limit(&mut self, megabytes: u64, cx: &mut Context<Self>) {
+        if self.settings.cache_mb == megabytes {
+            return;
+        }
+        self.settings.cache_mb = megabytes;
+        self.settings.save();
+        let player = self.player.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let size = cx
+                .background_spawn(async move {
+                    player.set_cache_limit(megabytes);
+                    player.cache_size()
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.cache_used = Some(size);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Drops every song the cache kept, as `clearCache` in `cache.go` does.
+    pub(crate) fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        self.cache_used = Some(0);
+        let player = self.player.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let size = cx
+                .background_spawn(async move {
+                    player.clear_cache();
+                    player.cache_size()
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.cache_used = Some(size);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The count the comments' tab shows, as `commentCount` in

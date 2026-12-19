@@ -84,8 +84,51 @@ impl Language {
 /// `ui_search.go` counts them.
 pub const SEARCH_HISTORY_LIMIT: usize = 20;
 
+/// What is asked of plugins that have a choice, by what it sounds like.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Standard,
+    #[default]
+    High,
+    Lossless,
+}
+
+impl Quality {
+    /// Every quality, in the order settings show them.
+    pub const ALL: [Quality; 3] = [Quality::Standard, Quality::High, Quality::Lossless];
+
+    /// What it is called.
+    pub fn name(self) -> &'static str {
+        match self {
+            Quality::Standard => "Standard",
+            Quality::High => "High",
+            Quality::Lossless => "Lossless",
+        }
+    }
+
+    /// What is asked of the source.
+    pub fn level(self) -> &'static str {
+        match self {
+            Quality::Standard => "standard",
+            Quality::High => "high",
+            Quality::Lossless => "lossless",
+        }
+    }
+}
+
+/// The sizes the song cache may take, in megabytes, as `cacheLimits` in
+/// `settings.go` lists them; 0 keeps none.
+pub const CACHE_LIMITS: [(u64, &str); 5] = [
+    (0, "Off"),
+    (1024, "1 GB"),
+    (2048, "2 GB"),
+    (5120, "5 GB"),
+    (10240, "10 GB"),
+];
+
 /// The listener's choices, and where they were loaded from.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
@@ -97,9 +140,31 @@ pub struct Settings {
     /// as `settings.HotComments` in `settings.go` keeps it.
     #[serde(rename = "hotComments")]
     pub hot_comments: bool,
+    /// What is asked of sources: standard, high or lossless.
+    pub quality: Quality,
+    /// Whether songs' loudness is evened out, by what their source measured.
+    pub normalize: bool,
+    /// How many megabytes the songs kept on disk may take; 0 keeps none.
+    #[serde(rename = "cacheMB")]
+    pub cache_mb: u64,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            language: Language::default(),
+            search_history: Vec::new(),
+            hot_comments: false,
+            quality: Quality::default(),
+            normalize: true,
+            cache_mb: 2048,
+            path: None,
+        }
+    }
 }
 
 impl Settings {
@@ -194,6 +259,23 @@ mod tests {
         assert_eq!(Language::System.resolved("en-GB"), Language::English);
         // A choice stands whatever the system speaks.
         assert_eq!(Language::English.resolved("zh"), Language::English);
+    }
+
+    #[test]
+    fn playback_and_cache_settings_start_as_mygo_does() {
+        let settings = Settings::default();
+        assert_eq!(settings.quality, Quality::High);
+        assert!(settings.normalize);
+        assert_eq!(settings.cache_mb, 2048);
+        let settings: Settings = serde_json::from_str(
+            r#"{"quality":"lossless","normalize":false,"cacheMB":5120}"#,
+        )
+        .expect("settings");
+        assert_eq!(settings.quality, Quality::Lossless);
+        assert!(!settings.normalize);
+        assert_eq!(settings.cache_mb, 5120);
+        assert_eq!(Quality::Standard.level(), "standard");
+        assert_eq!(Quality::Lossless.level(), "lossless");
     }
 
     #[test]

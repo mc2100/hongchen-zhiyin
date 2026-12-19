@@ -157,6 +157,29 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         }
         "Top Comment" => "热评",
         "View Comments" => "查看评论",
+        "Download" => "下载",
+        "Download…" => "下载…",
+        "Downloading…" => "正在下载…",
+        "Couldn't download this song" => "下载失败，请稍后再试",
+        "Song" => "歌曲",
+        "Playback" => "播放",
+        "Quality" => "音质",
+        "Standard" => "标准",
+        "High" => "高",
+        "Lossless" => "无损",
+        "What's asked of plugins that have a choice, from the next song on" => {
+            "向可选音质的插件请求的音质，下一首歌曲开始生效"
+        }
+        "Even Out Loudness" => "音量均衡",
+        "Adjust each song's volume by what its plugin measured of it, for them to sound as loud as each other" => {
+            "按插件测得的响度调整每首歌的音量，让歌曲听起来一样响"
+        }
+        "Cache" => "缓存",
+        "Song Cache" => "歌曲缓存",
+        "Clear the Cache" => "清除缓存",
+        "Delete all the songs kept here" => "删除保存在本机的全部歌曲",
+        "Clear" => "清除",
+        "Measuring the space used…" => "正在计算已用空间…",
         _ => key,
     }
 }
@@ -227,6 +250,51 @@ pub fn not_available(language: Language, name: &str) -> String {
         format!("{name} 暂时不可用")
     } else {
         format!("{name} isn't available right now")
+    }
+}
+
+/// Says a song was saved, as `Tf("Downloaded %s", name)` writes it.
+pub fn downloaded(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("已下载《{name}》")
+    } else {
+        format!("Downloaded {name}")
+    }
+}
+
+/// How much space the song cache takes, as `cacheUsage` in `cache.go` says
+/// it; `None` while it is being measured.
+pub fn cache_usage(language: Language, used: Option<i64>) -> String {
+    let chinese = language == Language::Chinese;
+    match used {
+        None => tr(language, "Measuring the space used…").to_string(),
+        Some(bytes) if bytes >= 1 << 30 => {
+            let gb = bytes as f64 / (1u64 << 30) as f64;
+            if chinese {
+                format!("已用 {gb:.1} GB")
+            } else {
+                format!("{gb:.1} GB used")
+            }
+        }
+        Some(bytes) => {
+            let mb = bytes.max(0) >> 20;
+            if chinese {
+                format!("已用 {mb} MB")
+            } else {
+                format!("{mb} MB used")
+            }
+        }
+    }
+}
+
+/// What the song cache is for and how much space it takes, as the settings
+/// page describes it.
+pub fn cache_help(language: Language, used: Option<i64>) -> String {
+    let usage = cache_usage(language, used);
+    if language == Language::Chinese {
+        format!("听过的歌曲保存在本机，再次播放无需等待，也不耗流量；{usage}")
+    } else {
+        format!("Songs from elsewhere are kept here to play again at once, without the network. {usage}")
     }
 }
 
