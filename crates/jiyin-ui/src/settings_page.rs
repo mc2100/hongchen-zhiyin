@@ -2,8 +2,9 @@
 //! A source brings settings of its own, which is how a plugin asks for what
 //! it needs, such as the server it reads from.
 
+use crate::app_view::SettingEdit;
 use crate::home::heading;
-use crate::settings::{Appearance, Language, Quality, CACHE_LIMITS};
+use crate::settings::{Appearance, Language, Quality, SettingControl, CACHE_LIMITS};
 use crate::AppView;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -207,10 +208,28 @@ pub(crate) fn setting_row(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let control = match setting.kind.as_deref().unwrap_or("text") {
-        "boolean" => boolean_control(view, index, setting, cx),
-        "select" => select_control(view, index, setting, cx),
-        _ => text_control(view, index, setting),
+    let current = view.sources[index].setting(&setting.key);
+    let kind = crate::settings::setting_control(setting, &current);
+    let edit = view.setting_edit(index, &setting.key);
+    let inner = match kind {
+        SettingControl::Boolean => boolean_control(view, index, setting, &edit, cx),
+        SettingControl::Select => select_control(view, index, setting, &edit, cx),
+        SettingControl::Password | SettingControl::Text => text_control(view, index, setting),
+    };
+    // A password is kept by its buttons, and any typed setting that failed to
+    // save offers to try again or put it back, as `ui_source_settings.go`
+    // shows its actions.
+    let control = if kind == SettingControl::Password
+        || (kind != SettingControl::Text && edit.failed)
+    {
+        v_flex()
+            .items_end()
+            .gap_2()
+            .child(inner)
+            .child(typed_actions(view, index, setting, &edit, cx))
+            .into_any_element()
+    } else {
+        inner
     };
     let mut detail = setting.help.clone().unwrap_or_default();
     if let Some(link) = &setting.link {
@@ -230,56 +249,105 @@ fn text_control(view: &AppView, index: usize, setting: &Setting) -> AnyElement {
     }
 }
 
+/// Save changes and Discard changes for a typed setting: both wait while the
+/// value is saving or matches what the source holds, unless the last save
+/// failed.
+fn typed_actions(
+    view: &AppView,
+    index: usize,
+    setting: &Setting,
+    edit: &SettingEdit,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let disabled = edit.saving || (!edit.failed && edit.value == edit.source);
+    let key = setting.key.clone();
+    let save_key = key.clone();
+    h_flex()
+        .gap_2()
+        .child(
+            Button::new(SharedString::from(format!("setting-{index}-{key}-save")))
+                .label(view.t("Save changes"))
+                .primary()
+                .disabled(disabled)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.keep_typed_setting(index, &save_key, cx)
+                }))
+                .into_any_element(),
+        )
+        .child(
+            Button::new(SharedString::from(format!("setting-{index}-{key}-discard")))
+                .label(view.t("Discard changes"))
+                .ghost()
+                .disabled(disabled)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.discard_typed_setting(index, &key, window, cx)
+                }))
+                .into_any_element(),
+        )
+        .into_any_element()
+}
+
 /// A setting that is on or off.
 fn boolean_control(
     view: &AppView,
     index: usize,
     setting: &Setting,
+    edit: &SettingEdit,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let key = setting.key.clone();
-    let on = view.sources[index].setting(&key) == "true";
+    let on = edit.value == "true";
     Button::new(SharedString::from(format!("setting-{index}-{key}")))
         .label(if on { view.t("On") } else { view.t("Off") })
         .when(on, |button| button.primary())
         .when(!on, |button| button.ghost())
+        .disabled(edit.saving)
         .on_click(cx.listener(move |view, _, _, cx| {
             let value = if on { "false" } else { "true" };
-            view.save_setting(index, &key, value, cx)
+            view.set_typed_setting(index, &key, value, cx)
         }))
         .into_any_element()
 }
 
-/// A setting chosen from its options, each shown by its own label.
+/// A setting chosen from its options, each shown by its own label; an
+/// unlisted current value shows first as `Current value [x]`.
 fn select_control(
     view: &AppView,
     index: usize,
     setting: &Setting,
+    edit: &SettingEdit,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let current = view.sources[index].setting(&setting.key);
     let key = setting.key.clone();
-    let options: Vec<AnyElement> = setting
-        .options
-        .iter()
+    let options: Vec<AnyElement> = crate::settings::select_choices(setting, &edit.value, view.lang)
+        .into_iter()
         .enumerate()
-        .map(|(position, option)| {
-            let selected = current == option.value;
-            let value = option.value.clone();
-            let key = key.clone();
-            Button::new(SharedString::from(format!(
+        .map(|(position, (value, label))| {
+            let selected = match &value {
+                Some(value) => value == &edit.value,
+                None => true,
+            };
+            let button = Button::new(SharedString::from(format!(
                 "setting-{index}-{key}-{position}"
             )))
-            .label(option.label.clone())
+            .label(label)
+            .disabled(edit.saving)
             .when(selected, |button| button.primary())
-            .when(!selected, |button| button.ghost())
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.save_setting(index, &key, &value, cx)
-            }))
-            .into_any_element()
+            .when(!selected, |button| button.ghost());
+            match value {
+                Some(value) => {
+                    let key = key.clone();
+                    button
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.set_typed_setting(index, &key, &value, cx)
+                        }))
+                        .into_any_element()
+                }
+                None => button.into_any_element(),
+            }
         })
         .collect();
-    h_flex().gap_1().children(options).into_any_element()
+    h_flex().gap_1().flex_wrap().children(options).into_any_element()
 }
 
 /// A choice's name and what it means, with the control to take it.

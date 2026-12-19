@@ -2,6 +2,7 @@
 //! as `settings.go` keeps them.
 
 use gpui_kit::component::ThemeMode;
+use jiyin_core::{Setting, SettingOption};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -147,6 +148,76 @@ impl StageStyle {
     pub fn is_flow(&self) -> bool {
         *self == StageStyle::Flow
     }
+}
+
+/// The control a source's setting is shown with, as `typedSourceSetting` in
+/// `ui_source_settings.go` decides: a native control only when the metadata
+/// can be trusted, otherwise the text field it has always had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingControl {
+    Text,
+    Password,
+    Boolean,
+    Select,
+}
+
+/// Whether a select's options can be used as they are: some, with each value
+/// and each label distinct and no label empty, as `validSettingOptions` in
+/// `ui_source_settings.go` checks before choosing a native select.
+pub(crate) fn valid_setting_options(options: &[SettingOption]) -> bool {
+    if options.is_empty() {
+        return false;
+    }
+    let mut values = std::collections::HashSet::new();
+    let mut labels = std::collections::HashSet::new();
+    for option in options {
+        if option.label.is_empty()
+            || !values.insert(option.value.as_str())
+            || !labels.insert(option.label.as_str())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// The control a setting gets, given what its source holds now: a boolean
+/// holding anything but empty, `true` or `false`, a select with ambiguous
+/// options, or a kind the app doesn't know, keeps the text field rather than
+/// silently changing the saved value.
+pub(crate) fn setting_control(setting: &Setting, current: &str) -> SettingControl {
+    match setting.kind.as_deref().unwrap_or("text") {
+        "password" => SettingControl::Password,
+        "boolean" if current.is_empty() || current == "true" || current == "false" => {
+            SettingControl::Boolean
+        }
+        "select" if valid_setting_options(&setting.options) => SettingControl::Select,
+        _ => SettingControl::Text,
+    }
+}
+
+/// What a select shows: each option's label with its value, and, when the
+/// current value isn't one of them, that value first as `Current value [x]`
+/// without a value of its own, as `buildOptions` in `ui_source_settings.go`
+/// keeps a legacy value visible and untouched.
+pub(crate) fn select_choices(
+    setting: &Setting,
+    current: &str,
+    lang: Language,
+) -> Vec<(Option<String>, String)> {
+    let mut choices: Vec<(Option<String>, String)> = setting
+        .options
+        .iter()
+        .map(|option| (Some(option.value.clone()), option.label.clone()))
+        .collect();
+    if !setting.options.iter().any(|option| option.value == current) {
+        let mut label = format!("{} [{current}]", crate::i18n::tr(lang, "Current value"));
+        while choices.iter().any(|(_, existing)| existing == &label) {
+            label.push(' ');
+        }
+        choices.insert(0, (None, label));
+    }
+    choices
 }
 
 /// The sizes the song cache may take, in megabytes, as `cacheLimits` in
@@ -349,6 +420,64 @@ mod tests {
         );
         settings.clear_search_history();
         assert!(settings.search_history.is_empty());
+    }
+
+    #[test]
+    fn source_settings_use_a_control_only_when_their_metadata_can_be_trusted() {
+        let setting = |kind: Option<&str>, options: Vec<SettingOption>| Setting {
+            key: "k".into(),
+            label: "K".into(),
+            help: None,
+            link: None,
+            kind: kind.map(str::to_string),
+            options,
+        };
+        let option = |value: &str, label: &str| SettingOption {
+            value: value.into(),
+            label: label.into(),
+        };
+        // A select needs some options, with distinct values and labels.
+        assert!(!valid_setting_options(&[]));
+        assert!(valid_setting_options(&[option("a", "A"), option("b", "B")]));
+        assert!(!valid_setting_options(&[option("a", "A"), option("a", "B")]));
+        assert!(!valid_setting_options(&[option("a", "A"), option("b", "A")]));
+        assert!(!valid_setting_options(&[option("a", "")]));
+        let good = setting(Some("select"), vec![option("a", "A")]);
+        assert_eq!(setting_control(&good, "a"), SettingControl::Select);
+        let bad = setting(Some("select"), vec![option("a", "A"), option("a", "B")]);
+        assert_eq!(setting_control(&bad, "a"), SettingControl::Text);
+        // A boolean knows only empty, true and false.
+        let boolean = setting(Some("boolean"), vec![]);
+        assert_eq!(setting_control(&boolean, ""), SettingControl::Boolean);
+        assert_eq!(setting_control(&boolean, "true"), SettingControl::Boolean);
+        assert_eq!(setting_control(&boolean, "yes"), SettingControl::Text);
+        assert_eq!(
+            setting_control(&setting(Some("password"), vec![]), "secret"),
+            SettingControl::Password
+        );
+        assert_eq!(
+            setting_control(&setting(None, vec![]), "x"),
+            SettingControl::Text
+        );
+        // An unlisted value stays visible first, labelled with what it is.
+        let select = setting(Some("select"), vec![option("a", "A"), option("b", "B")]);
+        assert_eq!(
+            select_choices(&select, "a", Language::English),
+            vec![
+                (Some("a".into()), "A".into()),
+                (Some("b".into()), "B".into())
+            ]
+        );
+        let unlisted = select_choices(&select, "legacy", Language::Chinese);
+        assert_eq!(unlisted[0], (None, "当前值 [legacy]".into()));
+        assert_eq!(unlisted.len(), 3);
+        // A label that matches the unlisted one is kept distinct.
+        let mut colliding = setting(Some("select"), vec![option("x", "A")]);
+        colliding.options.push(option("y", "当前值 [legacy]"));
+        assert_eq!(
+            select_choices(&colliding, "legacy", Language::Chinese)[0].1,
+            "当前值 [legacy] "
+        );
     }
 
     #[test]

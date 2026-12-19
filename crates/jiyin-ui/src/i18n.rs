@@ -218,6 +218,9 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         }
         "Search Settings" => "搜索设置",
         "No settings found" => "没有找到设置",
+        "Current value" => "当前值",
+        "Save changes" => "保存修改",
+        "Discard changes" => "放弃修改",
         "Stage Style" => "律动效果",
         "Flow" => "流光",
         "Steps" => "云阶",

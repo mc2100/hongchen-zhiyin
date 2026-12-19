@@ -258,3 +258,13 @@ derivative work and is distributed under the same license.
   tray gains `set_tray_labels`, which leaves the new words for the tray's thread and wakes its
   window with a message, so the next right click reads Open jiyin / 打开jiyin, Play/Pause, Next,
   Previous, Like/Unlike, Settings… and Quit jiyin in the language chosen — done.
+
+- M56: source settings with typed controls — a source's setting now uses the native control only when its
+  metadata can be trusted, as `ui_source_settings.go` decides: a select needs distinct values and non-empty
+  distinct labels or falls back to the text field, a boolean holding anything but empty, `true` or `false`
+  keeps the text field, and an unlisted select value shows first as `Current value [x]` / `当前值 [x]` and
+  stays untouched until another option is chosen; a password is typed into a draft and kept by Save
+  changes, with Discard changes beside it (both disabled while saving or unchanged), any typed setting
+  whose save fails keeps the draft and offers to try again or put the source's value back through the
+  source, both in the settings page and the settings window, with the draft held by the app as MyGo's
+  `settingEdit` does — done.

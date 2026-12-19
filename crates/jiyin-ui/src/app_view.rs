@@ -29,6 +29,17 @@ pub(crate) struct SettingInput {
     pub input: Entity<InputState>,
 }
 
+/// A source setting being edited: what the source last held, what is typed
+/// for it now, and whether keeping it is on its way or failed, as
+/// `settingEdit` in `ui_source_settings.go` holds it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SettingEdit {
+    pub source: String,
+    pub value: String,
+    pub saving: bool,
+    pub failed: bool,
+}
+
 /// The dialog asking for a playlist's name: a new one's, or the new name of
 /// the playlist `rename`, with the song to add to a new one if `add` is set.
 #[derive(Clone)]
@@ -190,6 +201,9 @@ pub struct AppView {
     /// The text settings sources asked for.
     pub(crate) setting_inputs: Vec<SettingInput>,
     _setting_inputs: Vec<Subscription>,
+    /// The drafts of source settings being edited, by source and key, as
+    /// `settingEdits` in `ui_source_settings.go` keeps them.
+    setting_edits: HashMap<(usize, String), SettingEdit>,
     /// Why a setting would not be kept, if one would not.
     pub(crate) settings_error: String,
     /// How many bytes the song cache takes, or none while it is being
@@ -341,12 +355,16 @@ impl AppView {
         let mut setting_subscriptions = Vec::new();
         for (index, source) in sources.iter().enumerate() {
             for setting in &infos[index].settings {
-                let kind = setting.kind.as_deref().unwrap_or("text");
-                if kind != "text" && kind != "password" {
+                let value = source.setting(&setting.key);
+                let kind = crate::settings::setting_control(setting, &value);
+                let masked = kind == crate::settings::SettingControl::Password;
+                if !matches!(
+                    kind,
+                    crate::settings::SettingControl::Text
+                        | crate::settings::SettingControl::Password
+                ) {
                     continue;
                 }
-                let masked = kind == "password";
-                let value = source.setting(&setting.key);
                 let placeholder = setting
                     .help
                     .clone()
@@ -366,7 +384,15 @@ impl AppView {
                     &input,
                     window,
                     move |view, state, event, _, cx| {
-                        if matches!(
+                        if masked {
+                            // A password is kept by its Save changes button, as
+                            // `typedSourceSetting` in `ui_source_settings.go`
+                            // keeps it; typing only changes the draft.
+                            if matches!(event, InputEvent::Change) {
+                                let value = state.read(cx).value().to_string();
+                                view.draft_setting(index, &key, value, cx);
+                            }
+                        } else if matches!(
                             event,
                             InputEvent::PressEnter { .. } | InputEvent::Blur
                         ) {
@@ -493,6 +519,7 @@ impl AppView {
             _appearance: appearance,
             setting_inputs,
             _setting_inputs: setting_subscriptions,
+            setting_edits: HashMap::new(),
             settings_error: String::new(),
             cache_used: None,
             settings_window: None,
@@ -588,6 +615,153 @@ impl AppView {
             .ok();
         })
         .detach();
+    }
+
+    /// What is being edited for one of a source's settings: a draft from the
+    /// source's value, or the edit kept from before. It starts over when the
+    /// source's value changed and nothing was typed or failed, as `getDraft`
+    /// in `ui_source_settings.go` does.
+    pub(crate) fn setting_edit(&self, source: usize, key: &str) -> SettingEdit {
+        let current = self.sources[source].setting(key);
+        if let Some(edit) = self.setting_edits.get(&(source, key.to_string())) {
+            if edit.saving || edit.failed || edit.value != edit.source || current == edit.source {
+                return edit.clone();
+            }
+        }
+        SettingEdit {
+            source: current.clone(),
+            value: current,
+            saving: false,
+            failed: false,
+        }
+    }
+
+    /// Keeps what is typed in a source's field as its draft.
+    pub(crate) fn draft_setting(
+        &mut self,
+        source: usize,
+        key: &str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.setting_edit(source, key);
+        self.setting_edits.insert(
+            (source, key.to_string()),
+            SettingEdit { value, ..draft },
+        );
+        cx.notify();
+    }
+
+    /// Takes a value from a typed control, such as a switch or a select, and
+    /// keeps it with its source at once, as `typedSourceSetting` in
+    /// `ui_source_settings.go` does.
+    pub(crate) fn set_typed_setting(
+        &mut self,
+        source: usize,
+        key: &str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.setting_edit(source, key);
+        self.setting_edits.insert(
+            (source, key.to_string()),
+            SettingEdit {
+                value: value.to_string(),
+                ..draft
+            },
+        );
+        self.keep_typed_setting(source, key, cx);
+    }
+
+    /// Keeps the draft of a typed setting with its source, off the UI thread,
+    /// and remembers whether it was kept: a failed save keeps the draft, to
+    /// try again or discard. Once something was tried it is written again even
+    /// when the source seems to hold the value, since a failed save may have
+    /// changed memory before it failed, as `keepTypedSetting` in
+    /// `ui_source_settings.go` does.
+    pub(crate) fn keep_typed_setting(
+        &mut self,
+        source: usize,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let id = (source, key.to_string());
+        let mut draft = self.setting_edit(source, key);
+        if draft.saving || (!draft.failed && draft.value == draft.source) {
+            return;
+        }
+        draft.saving = true;
+        let value = draft.value.clone();
+        self.setting_edits.insert(id.clone(), draft);
+        cx.notify();
+        let source_arc = self.sources[source].clone();
+        let key_owned = key.to_string();
+        let value_owned = value.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    source_arc.set_setting(&key_owned, &value_owned)?;
+                    // A setting may change what the source offers.
+                    Ok::<Info, SourceError>(source_arc.info())
+                })
+                .await;
+            let saved = value.clone();
+            let edit_id = id.clone();
+            this.update(cx, move |view, cx| {
+                if let Some(edit) = view.setting_edits.get_mut(&edit_id) {
+                    edit.saving = false;
+                    match &result {
+                        Ok(_) => {
+                            edit.failed = false;
+                            edit.source = saved;
+                        }
+                        Err(_) => edit.failed = true,
+                    }
+                }
+                match result {
+                    Ok(info) => {
+                        view.infos[source] = info;
+                        view.settings_error.clear();
+                    }
+                    Err(error) => view.settings_error = error.reason_text().to_string(),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Puts a typed setting's field back to its source's value. After a failed
+    /// save the source's value is written back through it too, since memory
+    /// may have changed before the save failed, as `Discard changes` in
+    /// `ui_source_settings.go` does.
+    pub(crate) fn discard_typed_setting(
+        &mut self,
+        source: usize,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.setting_edit(source, key);
+        let value = if draft.failed {
+            let id = (source, key.to_string());
+            if let Some(edit) = self.setting_edits.get_mut(&id) {
+                edit.value = edit.source.clone();
+            }
+            draft.source
+        } else {
+            self.setting_edits.remove(&(source, key.to_string()));
+            self.sources[source].setting(key)
+        };
+        if let Some(input) = self.setting_input(source, key).cloned() {
+            input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+        }
+        if draft.failed {
+            self.keep_typed_setting(source, key, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// A word of the app's own, in the language it speaks now.
