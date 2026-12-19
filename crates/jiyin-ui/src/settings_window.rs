@@ -19,6 +19,28 @@ use jiyin_core::Setting;
 /// The width of the list of pages down the left, as MyGo draws it.
 const SIDEBAR_WIDTH: f32 = 200.;
 
+/// What the keyboard does in the settings window, as the shortcuts in
+/// `ui_settings.go` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shortcut {
+    /// Cmd+F puts the keyboard in the search field.
+    FocusSearch,
+    /// Cmd+W puts the window away.
+    Close,
+}
+
+/// The shortcut a key and its modifiers ask for, if any.
+fn shortcut(key: &str, secondary: bool, alt: bool) -> Option<Shortcut> {
+    if !secondary || alt {
+        return None;
+    }
+    match key {
+        "f" => Some(Shortcut::FocusSearch),
+        "w" => Some(Shortcut::Close),
+        _ => None,
+    }
+}
+
 /// One of a source's settings, as the page shows it now.
 struct RowData {
     setting: Setting,
@@ -180,6 +202,21 @@ impl Render for SettingsWindow {
         h_flex()
             .size_full()
             .bg(theme.background)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let mods = event.keystroke.modifiers;
+                match shortcut(event.keystroke.key.as_str(), mods.secondary(cx), mods.alt) {
+                    Some(Shortcut::FocusSearch) => {
+                        let handle = this.search.read(cx).focus_handle(cx);
+                        window.focus(&handle, cx);
+                        cx.stop_propagation();
+                    }
+                    Some(Shortcut::Close) => {
+                        window.remove_window();
+                        cx.stop_propagation();
+                    }
+                    None => {}
+                }
+            }))
             .child(
                 v_flex()
                     .w(px(SIDEBAR_WIDTH))
@@ -778,7 +815,7 @@ fn row(label: &str, detail: &str, control: AnyElement, theme: &Theme) -> AnyElem
 
 #[cfg(test)]
 mod tests {
-    use super::SettingsWindow;
+    use super::{shortcut, SettingsWindow, Shortcut};
 
     #[test]
     fn a_search_finds_settings_by_any_of_their_texts() {
@@ -788,5 +825,14 @@ mod tests {
         ));
         assert!(SettingsWindow::matches("app speaks", &["Language", "The language the app speaks."]));
         assert!(!SettingsWindow::matches("theme", &["Language", "The language the app speaks."]));
+    }
+
+    #[test]
+    fn the_keyboard_finds_and_closes() {
+        assert_eq!(shortcut("f", true, false), Some(Shortcut::FocusSearch));
+        assert_eq!(shortcut("w", true, false), Some(Shortcut::Close));
+        assert_eq!(shortcut("w", false, false), None);
+        assert_eq!(shortcut("w", true, true), None);
+        assert_eq!(shortcut("x", true, false), None);
     }
 }

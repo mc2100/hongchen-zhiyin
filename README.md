@@ -274,3 +274,7 @@ derivative work and is distributed under the same license.
   of the line sung throws short streaks of the accent, white-hot at first, out from its edge, slowing,
   shortening and fading over 0.6 s, more and farther off the line's last word, drawn on a canvas over the
   stage for Flow, Steps and Tilt, and the app draws the stage every 50 ms while playing for them — done.
+
+- M58: the settings window's keyboard — as the shortcuts in `ui_settings.go` do, Cmd/Ctrl+F puts the
+  keyboard in the settings search field from anywhere in the window, and Cmd/Ctrl+W puts the settings
+  window away; a test checks which key and modifiers ask for each — done.
