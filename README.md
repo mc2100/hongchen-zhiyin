@@ -362,3 +362,8 @@ derivative work and is distributed under the same license.
   `installFromDisk` in `plugin_install.go` have it: the + menu asks for a zip with the desktop's
   file picker showing only zip archives, unpacks it in the background, installs the plugin and takes
   it in without reopening the app, with what went wrong shown on the Plugins page — done.
+
+- M73: Now Playing's backdrop fading from one song to the next, as `backdrop` and `backdropFade` in
+  `backdrop.go` do it: when the song's cover changes, the last backdrop stays on top and eases away
+  over three quarters of a second while the new one shows underneath, repainting as it goes, and the
+  last one is forgotten once it is gone — done.

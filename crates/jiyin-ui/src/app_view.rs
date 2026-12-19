@@ -237,6 +237,12 @@ pub struct AppView {
     /// When a heart was liked, and which song, for its burst of ring and
     /// confetti, as `likeButton` in `ui_like.go` draws them.
     pub(crate) like_burst: Option<(String, std::time::Instant)>,
+    /// Now Playing's backdrop as last painted: which cover it was painted
+    /// from, the one before it while the new one fades in, and when the fade
+    /// began, as `backdropCache` in `backdrop.go` holds them.
+    pub(crate) backdrop_key: Option<String>,
+    pub(crate) backdrop_before: Option<String>,
+    pub(crate) backdrop_fade_at: Option<std::time::Instant>,
     _appearance: Subscription,
     /// The text settings sources asked for.
     pub(crate) setting_inputs: Vec<SettingInput>,
@@ -548,7 +554,20 @@ impl AppView {
                                             == section.tracks.last().map(|track| &track.id)
                                 })
                     );
+                    // Another song's backdrop fades in over the last one's for
+                    // three quarters of a second: draw it as it goes.
+                    let backdrop_fading = view.backdrop_fade_at.is_some_and(|at| {
+                        at.elapsed() < Duration::from_millis(700)
+                    });
+                    if view.backdrop_fade_at.is_some() && !backdrop_fading {
+                        view.backdrop_fade_at = None;
+                        view.backdrop_before = None;
+                    }
+                    if backdrop_fading {
+                        cx.notify();
+                    }
                     interval = if burst_active
+                        || backdrop_fading
                         || (snapshot.playing
                             && (view.settings.smoke
                                 || (view.now_playing
@@ -668,6 +687,9 @@ impl AppView {
             liked: vec![HashMap::new(); source_count],
             like_asked: vec![HashSet::new(); source_count],
             like_burst: None,
+            backdrop_key: None,
+            backdrop_before: None,
+            backdrop_fade_at: None,
             _appearance: appearance,
             setting_inputs,
             _setting_inputs: setting_subscriptions,

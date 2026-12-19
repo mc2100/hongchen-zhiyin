@@ -280,7 +280,14 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
             row.child(div().flex_1()).child(stage_style_button(view, cx))
         });
 
+    // How long another song's backdrop takes to fade in, as `backdropFade`
+    // in `backdrop.go` holds it.
+    const BACKDROP_FADE: f32 = 0.7;
+    let mut old_backdrop: Option<AnyElement> = None;
     let background = if view.settings.fog_backdrop && snapshot.track.is_some() {
+        view.backdrop_key = None;
+        view.backdrop_before = None;
+        view.backdrop_fade_at = None;
         let image = snapshot
             .track
             .as_ref()
@@ -297,6 +304,45 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
             .track
             .as_ref()
             .and_then(|track| track.album.image_url.clone());
+        let key = image.clone().unwrap_or_default();
+        match &view.backdrop_key {
+            Some(prev) if *prev == key => {}
+            Some(prev) => {
+                view.backdrop_before = Some(prev.clone());
+                view.backdrop_fade_at = Some(std::time::Instant::now());
+                view.backdrop_key = Some(key);
+            }
+            None => {
+                view.backdrop_key = Some(key);
+                view.backdrop_before = None;
+                view.backdrop_fade_at = None;
+            }
+        }
+        if let (Some(at), Some(before)) = (view.backdrop_fade_at, view.backdrop_before.clone()) {
+            let t = at.elapsed().as_secs_f32() / BACKDROP_FADE;
+            if t < 1.0 {
+                // Eased out, as the last one fades away.
+                let opacity = (1.0 - t).powi(3);
+                let old_image = if before.is_empty() {
+                    None
+                } else {
+                    Some(before.as_str())
+                };
+                old_backdrop = Some(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .size_full()
+                        .opacity(opacity)
+                        .child(cover_backdrop(old_image))
+                        .into_any_element(),
+                );
+            } else {
+                view.backdrop_fade_at = None;
+                view.backdrop_before = None;
+            }
+        }
         cover_backdrop(image.as_deref())
     } else {
         div()
@@ -315,6 +361,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .size_full()
         .bg(ink)
         .child(background)
+        .children(old_backdrop)
         .child(
             v_flex()
                 .size_full()
