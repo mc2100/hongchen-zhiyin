@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 use jiyin_core::{Album, Browse, Section, Track};
 use jiyin_player::Player;
@@ -283,7 +283,7 @@ pub(crate) fn artist_links(
         .into_any_element()
 }
 
-pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> AnyElement {
+pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
     let theme = cx.theme().clone();
     let width = crate::content_width(window);
     let mut children: Vec<AnyElement> = Vec::new();
@@ -291,7 +291,7 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
     if view.route == Route::Settings {
         children.push(crate::settings_page::render(view, &theme, cx));
     } else if view.route == Route::Plugins {
-        children.push(crate::plugins::render(view, &theme, cx));
+        children.push(crate::plugins::render(view, window, &theme, cx));
     }
     match &view.page {
         Some(PageData::Browse(page)) => {
@@ -330,11 +330,17 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
         }
         None => {}
     }
-    scroll_page(children)
+    let plugins_scroll = if view.route == Route::Plugins {
+        Some(&view.plugins_scroll)
+    } else {
+        None
+    };
+    scroll_page(children, plugins_scroll)
 }
 
-fn scroll_page(children: Vec<AnyElement>) -> AnyElement {
-    v_flex()
+fn scroll_page(children: Vec<AnyElement>, handle: Option<&ScrollHandle>) -> AnyElement {
+    let mut page = v_flex()
+        .id("page-scroll")
         .flex_1()
         .min_w_0()
         .min_h_0()
@@ -346,9 +352,11 @@ fn scroll_page(children: Vec<AnyElement>) -> AnyElement {
         // them: its content starts below the one and ends above the other.
         .pt(px(TOP_BAR_HEIGHT + 8.))
         .pb(px(PLAYER_BAR_HEIGHT + 16.))
-        .children(children)
-        .overflow_y_scrollbar()
-        .into_any_element()
+        .children(children);
+    if let Some(handle) = handle {
+        page = page.track_scroll(handle);
+    }
+    page.overflow_y_scrollbar().into_any_element()
 }
 
 fn browse_children(

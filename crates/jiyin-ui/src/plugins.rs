@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 use jiyin_core::Info;
 
@@ -19,7 +19,12 @@ use jiyin_core::Info;
 /// `pluginTileSize` in `ui_plugins.go` holds it.
 const TILE: f32 = 40.;
 
-pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+pub(crate) fn render(
+    view: &mut AppView,
+    window: &mut Window,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
     let mut children: Vec<AnyElement> = vec![h_flex()
         .w_full()
         .items_center()
@@ -40,11 +45,26 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
     }
     for index in 0..view.sources.len() {
         let info = &view.infos[index];
+        let marked = view.plugin_marked.as_deref() == Some(info.id.as_str());
         if info.id == "local" {
             children.push(local_card(view, index, theme, cx));
         } else {
-            children.push(plugin_card(view, index, info, theme, cx));
+            let anchor = if marked {
+                Some(view.plugin_scroll_anchor.clone())
+            } else {
+                None
+            };
+            children.push(plugin_card(view, index, info, theme, marked, anchor, cx));
         }
+    }
+    if view.plugin_reveal
+        && view
+            .plugin_marked
+            .as_ref()
+            .is_some_and(|id| view.infos.iter().any(|info| &info.id == id))
+    {
+        view.plugin_scroll_anchor.scroll_to(window, cx);
+        view.plugin_reveal = false;
     }
     v_flex().gap(px(12.)).children(children).into_any_element()
 }
@@ -458,17 +478,30 @@ fn listing_card(
 /// A card: in its head, its tile, what's said of it, and its controls at the
 /// end; and under a hairline, the body, lined up with what's said.
 fn card(
+    id: SharedString,
     theme: &Theme,
     tile: AnyElement,
     about: Vec<AnyElement>,
     controls: Vec<AnyElement>,
     body: Vec<AnyElement>,
+    marked: bool,
+    anchor: Option<ScrollAnchor>,
 ) -> AnyElement {
     v_flex()
+        .id(id)
         .w_full()
         .rounded(px(14.))
         .border_1()
         .border_color(theme.border)
+        .when(marked, |card| {
+            card.border_color(theme.primary).shadow(vec![
+                BoxShadow::new(px(0.), px(2.), crate::sidebar::ink(0, 0, 0, 0.03)),
+                BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.18))
+                    .blur_radius(px(2.))
+                    .spread_radius(px(3.)),
+            ])
+        })
+        .anchor_scroll(anchor)
         .bg(theme.background)
         .child(
             h_flex()
@@ -612,7 +645,16 @@ fn local_card(
             .collect();
         body.push(v_flex().w_full().gap(px(2.)).children(rows).into_any_element());
     }
-    card(theme, tile, about, controls, body)
+    card(
+        SharedString::from(format!("plugin-card-{}", view.infos[index].id)),
+        theme,
+        tile,
+        about,
+        controls,
+        body,
+        false,
+        None,
+    )
 }
 
 /// A plugin: what it is, where it came from and who's signed in, and its
@@ -623,6 +665,8 @@ fn plugin_card(
     index: usize,
     info: &Info,
     theme: &Theme,
+    marked: bool,
+    anchor: Option<ScrollAnchor>,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let source = &view.sources[index];
@@ -935,7 +979,16 @@ fn plugin_card(
             .collect();
         body.push(v_flex().w_full().children(rows).into_any_element());
     }
-    card(theme, tile, about, controls, body)
+    card(
+        SharedString::from(format!("plugin-card-{id}")),
+        theme,
+        tile,
+        about,
+        controls,
+        body,
+        marked,
+        anchor,
+    )
 }
 
 /// A plugin's tile: the first letter of its name, on a color of its own,

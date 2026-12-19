@@ -373,3 +373,8 @@ derivative work and is distributed under the same license.
   `pluginsChecked` and `pluginUpdates`, the app checks at startup and once a day after that when it has
   been a day, and a plugin's Update button is there again after reopening the app, going away once it is
   updated or removed — done.
+
+- M75: showing a plugin just installed on the Plugins page's Installed tab, as `showInstalled` and
+  `pluginFrame` in `plugin_install.go` and `ui_plugins.go` do: installing one switches to the
+  Installed tab and opens the page, its card is ringed in the accent with a soft glow and scrolled
+  into view, and the mark clears when the listener changes tabs — done.

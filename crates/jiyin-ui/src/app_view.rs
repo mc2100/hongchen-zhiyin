@@ -322,6 +322,15 @@ pub struct AppView {
     /// Checks plugins for new versions once a day while the app runs, as
     /// `keepCheckingPlugins` in `plugin_install.go` does.
     _plugin_checker: Option<Task<()>>,
+    /// Where the Plugins page is scrolled, the anchor a plugin just installed
+    /// carries so its card is scrolled to as it first shows, its ID marked
+    /// until the listener changes tabs, and whether it is still to scroll to,
+    /// as `installer.marked` and `installer.reveal` in `plugin_install.go`
+    /// hold them.
+    pub(crate) plugins_scroll: ScrollHandle,
+    pub(crate) plugin_scroll_anchor: ScrollAnchor,
+    pub(crate) plugin_marked: Option<String>,
+    pub(crate) plugin_reveal: bool,
     /// The playlist name dialog, when it is open, and the deletion one.
     naming: Option<NamingDialog>,
     deleting: Option<DeletingDialog>,
@@ -623,6 +632,8 @@ impl AppView {
             }
         });
         let source_count = sources.len();
+        let plugins_scroll = ScrollHandle::new();
+        let plugin_scroll_anchor = ScrollAnchor::for_handle(plugins_scroll.clone());
         let mut view = Self {
             sources,
             infos,
@@ -740,6 +751,10 @@ impl AppView {
             plugin_update_errors: HashMap::new(),
             deleting_plugin: None,
             _plugin_checker: None,
+            plugins_scroll,
+            plugin_scroll_anchor,
+            plugin_marked: None,
+            plugin_reveal: false,
         };
         view.restore_plugin_updates();
         let checker = cx.spawn(async move |this, cx| {
@@ -3314,6 +3329,8 @@ impl AppView {
     /// `ui_plugins.go` does.
     pub(crate) fn choose_plugins_tab(&mut self, community: bool, cx: &mut Context<Self>) {
         self.plugins_community = community;
+        self.plugin_marked = None;
+        self.plugin_reveal = false;
         if community && !self.community_loaded && !self.community_loading {
             self.load_community(true, cx);
         } else {
@@ -3398,9 +3415,11 @@ impl AppView {
                 view.plugin_installing = None;
                 match result {
                     Ok(installed) => {
-                        view.pending_plugins.push(installed.manifest.id().to_string());
+                        let id = installed.manifest.id().to_string();
+                        view.pending_plugins.push(id.clone());
                         view.plugin_dialog_open = false;
                         view.plugin_install_error.clear();
+                        view.show_installed(&id, cx);
                         let message =
                             format!("{}: {}", view.t("Installed"), installed.manifest.info.name);
                         view.toast(message, cx);
@@ -3502,7 +3521,9 @@ impl AppView {
                 view.plugin_installing = None;
                 match result {
                     Ok(installed) => {
-                        view.pending_plugins.push(installed.manifest.id().to_string());
+                        let id = installed.manifest.id().to_string();
+                        view.pending_plugins.push(id.clone());
+                        view.show_installed(&id, cx);
                         let message =
                             format!("{}: {}", view.t("Installed"), installed.manifest.info.name);
                         view.toast(message, cx);
@@ -3523,6 +3544,20 @@ impl AppView {
         let folder = self.data_dir.join("plugins");
         let _ = std::fs::create_dir_all(&folder);
         let _ = jiyin_platform::reveal(&folder);
+    }
+
+    /// Shows a plugin just installed on the Plugins page's Installed tab, its
+    /// card scrolled to and marked, as `showInstalled` in
+    /// `plugin_install.go` does.
+    fn show_installed(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.plugins_community = false;
+        if self.route != Route::Plugins {
+            self.go(Route::Plugins, cx);
+        } else {
+            cx.notify();
+        }
+        self.plugin_marked = Some(id.to_string());
+        self.plugin_reveal = true;
     }
 
     /// Opens the folder a plugin was installed in.
