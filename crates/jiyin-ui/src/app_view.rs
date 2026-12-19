@@ -2331,13 +2331,13 @@ impl AppView {
                         cx.notify();
                     }
                     Err(error) => {
-                        if error.kind() == SourceErrorKind::SignIn {
-                            view.prompt_sign_in(index, cx);
-                        } else {
-                            eprintln!("post comment: {}", error.reason_text());
-                            let message = view.t("Couldn't post your comment. Try again later.");
-                            view.toast(message, cx);
-                        }
+                        eprintln!("post comment: {}", error.reason_text());
+                        view.action_failed(
+                            index,
+                            error,
+                            "Couldn't post your comment. Try again later.",
+                            cx,
+                        );
                         cx.notify();
                     }
                 }
@@ -2721,6 +2721,7 @@ impl AppView {
         if !self.savable(&playlist) {
             return;
         }
+        let index = self.active;
         let id = playlist.id.clone();
         if !self.saving_playlists.insert(id.clone()) {
             return;
@@ -2769,7 +2770,7 @@ impl AppView {
                         };
                         view.toast(message, cx);
                     }
-                    Err(_) => {
+                    Err(error) => {
                         if let Some(PageData::Playlist(page)) = &mut view.page {
                             if page.id == id {
                                 page.saved = !save;
@@ -2786,8 +2787,7 @@ impl AppView {
                             let at = at.min(view.playlists.len());
                             view.playlists.insert(at, back);
                         }
-                        let message = view.t("That didn't work. Try again later.");
-                        view.toast(message, cx);
+                        view.action_failed(index, error, "That didn't work. Try again later.", cx);
                     }
                 }
             })
@@ -2819,24 +2819,32 @@ impl AppView {
         if !source.can("addToPlaylist") {
             return;
         }
+        let index = self.active;
         cx.spawn(async move |this, cx| {
             let sent = pid.clone();
             let result = cx
                 .background_spawn(async move { source.add_to_playlist(&sent, &[track_id]) })
                 .await;
             this.update(cx, |view, cx| {
-                if result.is_ok() {
-                    let message = view.t("Added to the playlist");
-                    view.toast(message, cx);
-                    view.load_playlists(cx);
-                    // The playlist showing lists the songs it has now.
-                    if matches!(&view.route, Route::Playlist(active) if *active == pid) {
-                        view.load(cx);
+                match result {
+                    Ok(()) => {
+                        let message = view.t("Added to the playlist");
+                        view.toast(message, cx);
+                        view.load_playlists(cx);
+                        // The playlist showing lists the songs it has now.
+                        if matches!(&view.route, Route::Playlist(active) if *active == pid) {
+                            view.load(cx);
+                        }
                     }
-                } else {
-                    let message = view.t("Couldn't add it to the playlist. Try again later.");
-                    view.toast(message, cx);
-                    cx.notify();
+                    Err(error) => {
+                        view.action_failed(
+                            index,
+                            error,
+                            "Couldn't add it to the playlist. Try again later.",
+                            cx,
+                        );
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -2854,6 +2862,7 @@ impl AppView {
         if !source.can("removeFromPlaylist") {
             return;
         }
+        let index = self.active;
         let Route::Playlist(pid) = self.route.clone() else {
             return;
         };
@@ -2882,21 +2891,28 @@ impl AppView {
                 })
                 .await;
             this.update(cx, |view, cx| {
-                if result.is_err() {
-                    if view.generation == generation {
-                        if let Some(PageData::Playlist(page)) = &mut view.page {
-                            if page.id == pid {
-                                page.tracks = before;
+                match result {
+                    Ok(()) => {
+                        // The songs listed are right: only the sidebar's covers
+                        // may have changed.
+                        view.load_playlists(cx);
+                    }
+                    Err(error) => {
+                        if view.generation == generation {
+                            if let Some(PageData::Playlist(page)) = &mut view.page {
+                                if page.id == pid {
+                                    page.tracks = before;
+                                }
                             }
                         }
-                        let message = view.t("Couldn't remove it from the playlist. Try again later.");
-                        view.toast(message, cx);
+                        view.action_failed(
+                            index,
+                            error,
+                            "Couldn't remove it from the playlist. Try again later.",
+                            cx,
+                        );
+                        cx.notify();
                     }
-                    cx.notify();
-                } else {
-                    // The songs listed are right: only the sidebar's covers
-                    // may have changed.
-                    view.load_playlists(cx);
                 }
             })
             .ok();
@@ -2919,6 +2935,7 @@ impl AppView {
         if !source.can("movePlaylistTrack") {
             return;
         }
+        let index = self.active;
         let Route::Playlist(pid) = self.route.clone() else {
             return;
         };
@@ -2955,14 +2972,16 @@ impl AppView {
                 })
                 .await;
             this.update(cx, |view, cx| {
-                if result.is_err() && view.generation == generation {
-                    if let Some(PageData::Playlist(page)) = &mut view.page {
-                        if page.id == pid {
-                            page.tracks = before;
+                if let Err(error) = result {
+                    if view.generation == generation {
+                        if let Some(PageData::Playlist(page)) = &mut view.page {
+                            if page.id == pid {
+                                page.tracks = before;
+                            }
                         }
                     }
-                    let message = view.t("Couldn't move the song. Try again later.");
-                    view.toast(message, cx);
+                    view.action_failed(index, error, "Couldn't move the song. Try again later.", cx);
+                    cx.notify();
                 }
             })
             .ok();
@@ -3018,7 +3037,8 @@ impl AppView {
         if name.is_empty() {
             return;
         }
-        let Some(source) = self.sources.get(self.active).cloned() else {
+        let source_index = self.active;
+        let Some(source) = self.sources.get(source_index).cloned() else {
             return;
         };
         if let Some(id) = naming.rename {
@@ -3052,7 +3072,7 @@ impl AppView {
                     })
                     .await;
                 this.update(cx, |view, cx| {
-                    if result.is_err() {
+                    if let Err(error) = result {
                         if let Some(playlist) =
                             view.playlists.iter_mut().find(|playlist| playlist.id == id)
                         {
@@ -3063,8 +3083,12 @@ impl AppView {
                                 page.name = old.clone();
                             }
                         }
-                        let message = view.t("Couldn't rename the playlist. Try again later.");
-                        view.toast(message, cx);
+                        view.action_failed(
+                            source_index,
+                            error,
+                            "Couldn't rename the playlist. Try again later.",
+                            cx,
+                        );
                     }
                 })
                 .ok();
@@ -3099,9 +3123,13 @@ impl AppView {
                         }
                         cx.notify();
                     }
-                    Err(_) => {
-                        let message = view.t("Couldn't create the playlist. Try again later.");
-                        view.toast(message, cx);
+                    Err(error) => {
+                        view.action_failed(
+                            source_index,
+                            error,
+                            "Couldn't create the playlist. Try again later.",
+                            cx,
+                        );
                     }
                 }
             })
@@ -3135,7 +3163,8 @@ impl AppView {
         let Some(deleting) = self.deleting.take() else {
             return;
         };
-        let Some(source) = self.sources.get(self.active).cloned() else {
+        let source_index = self.active;
+        let Some(source) = self.sources.get(source_index).cloned() else {
             cx.notify();
             return;
         };
@@ -3161,14 +3190,21 @@ impl AppView {
                 .background_spawn(async move { source.delete_playlist(&sent_id) })
                 .await;
             this.update(cx, |view, cx| {
-                if result.is_err() {
-                    let at = index.min(view.playlists.len());
-                    view.playlists.insert(at, removed);
-                    let message = view.t("Couldn't delete the playlist. Try again later.");
-                    view.toast(message, cx);
-                } else {
-                    let message = view.t("Playlist deleted");
-                    view.toast(message, cx);
+                match result {
+                    Ok(()) => {
+                        let message = view.t("Playlist deleted");
+                        view.toast(message, cx);
+                    }
+                    Err(error) => {
+                        let at = index.min(view.playlists.len());
+                        view.playlists.insert(at, removed);
+                        view.action_failed(
+                            source_index,
+                            error,
+                            "Couldn't delete the playlist. Try again later.",
+                            cx,
+                        );
+                    }
                 }
             })
             .ok();

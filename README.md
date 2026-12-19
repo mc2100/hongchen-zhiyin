@@ -421,3 +421,8 @@ derivative work and is distributed under the same license.
   way `actionFailed` in `sources.go` has it: when a source wants a sign-in or a setting, the app
   asks for it or marks the plugin and opens the Plugins page, rather than only saying it didn't
   work; anything else still says so — done.
+
+- M84: playlist edits and posted comments failing the way `actionFailed` in `sources.go` has it:
+  saving a playlist, adding, removing or moving its songs, renaming, making and deleting one, and
+  posting a comment ask for a sign-in or the setting the source wants, marking the plugin and
+  opening the Plugins page when it does, or keep their own words when nothing else helps — done.
