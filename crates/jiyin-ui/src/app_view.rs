@@ -228,6 +228,9 @@ pub struct AppView {
     /// The station being tuned in, by its radio name, while its first songs
     /// are on their way.
     pub(crate) radio_starting: String,
+    /// Why a station asking for more songs did not get any, for the app to
+    /// make out as `radioFeed` in `ui_radio.go` passes it to `problem`.
+    radio_failures: Arc<std::sync::Mutex<Vec<jiyin_player::PlaybackFailure>>>,
     /// Which station of the source's list the radio card shows when none is
     /// playing.
     pub(crate) station_at: usize,
@@ -563,6 +566,14 @@ impl AppView {
                     for failure in view.player.take_failures() {
                         view.playback_failed(failure, cx);
                     }
+                    let radio_failures = view
+                        .radio_failures
+                        .lock()
+                        .map(|mut failures| std::mem::take(&mut *failures))
+                        .unwrap_or_default();
+                    for failure in radio_failures {
+                        view.radio_failed(failure, cx);
+                    }
                     let snapshot = view.player.snapshot();
                     // A heart's burst lasts three quarters of a second, as
                     // `burstTime` in `ui_like.go` holds it.
@@ -721,6 +732,7 @@ impl AppView {
             episodes_error: String::new(),
             subscribing_shows: HashSet::new(),
             radio_starting: String::new(),
+            radio_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
             station_at: 0,
             playlists: Vec::new(),
             mine_collapsed: false,
@@ -1446,6 +1458,25 @@ impl AppView {
         let _ = self.problem(index, error, message, cx);
     }
 
+    /// Hears why a station asking for more songs did not get any, as
+    /// `radioFeed` in `ui_radio.go` passes it to `problem`.
+    fn radio_failed(
+        &mut self,
+        failure: jiyin_player::PlaybackFailure,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .infos
+            .iter()
+            .position(|info| info.id == failure.source)
+        else {
+            return;
+        };
+        let error = SourceError::new(failure.kind, failure.reason);
+        let message = self.t("The station didn't answer");
+        let _ = self.problem(index, error, message, cx);
+    }
+
     /// Says an action a source refused failed, taking the listener where it
     /// can be fixed when it wants a sign-in or a setting, as `actionFailed` in
     /// `sources.go` does.
@@ -1571,44 +1602,17 @@ impl AppView {
                     return;
                 }
                 view.radio_starting.clear();
-                let mut unanswered = false;
                 if let Some(error) = error {
-                    match error.kind() {
-                        SourceErrorKind::SignIn => {
-                            if let Some(needs) = view.needs_sign_in.get_mut(index) {
-                                *needs = true;
-                            }
-                            if !view.asked_sign_in[index] {
-                                view.asked_sign_in[index] = true;
-                                view.prompt_sign_in(index, cx);
-                            }
-                        }
-                        SourceErrorKind::Setup => {
-                            if let Some(needs) = view.needs_setup.get_mut(index) {
-                                *needs = true;
-                            }
-                            if let Some(reason) = view.setup_reason.get_mut(index) {
-                                *reason = error.reason_text().to_string();
-                            }
-                            if !view.asked_setup[index] {
-                                view.asked_setup[index] = true;
-                                view.go(Route::Plugins, cx);
-                            }
-                        }
-                        _ => unanswered = true,
-                    }
-                }
-                if unanswered {
                     let message = view.t("The station didn't answer");
-                    view.toast(message, cx);
-                    return;
+                    let _ = view.problem(index, error, message, cx);
                 }
                 if tracks.is_empty() {
                     let message = view.t("This station can't play right now. Try again later.");
                     view.toast(message, cx);
                     return;
                 }
-                let feed = station_feed(feed_source, station_id);
+                let feed =
+                    station_feed(feed_source, station_id, view.radio_failures.clone());
                 view.player.play_radio(name.clone(), tracks, feed);
                 cx.notify();
             })
@@ -1668,7 +1672,11 @@ impl AppView {
         let source = source.to_string();
         let id = id.to_string();
         let label = label.to_string();
-        let feed = station_feed(self.sources[index].clone(), id.clone());
+        let feed = station_feed(
+            self.sources[index].clone(),
+            id.clone(),
+            self.radio_failures.clone(),
+        );
         self.player
             .attach_radio(crate::radio_name(&source, &id, &label), feed);
     }
@@ -4930,7 +4938,12 @@ fn load_failed_fallback(route: &Route, lang: crate::settings::Language) -> &'sta
     }
 }
 
-fn station_feed(source: Arc<dyn Source>, id: String) -> jiyin_player::Feed {
+fn station_feed(
+    source: Arc<dyn Source>,
+    id: String,
+    failures: Arc<std::sync::Mutex<Vec<jiyin_player::PlaybackFailure>>>,
+) -> jiyin_player::Feed {
+    let source_id = source.info().id;
     Arc::new(move |got| {
         let mut tracks: Vec<Track> = Vec::new();
         for _ in 0..3 {
@@ -4939,7 +4952,16 @@ fn station_feed(source: Arc<dyn Source>, id: String) -> jiyin_player::Feed {
             }
             match source.station_next(&id) {
                 Ok(more) => tracks = more.into_iter().filter(|track| !track.unavailable).collect(),
-                Err(_) => break,
+                Err(error) => {
+                    if let Ok(mut queue) = failures.lock() {
+                        queue.push(jiyin_player::PlaybackFailure {
+                            source: source_id.clone(),
+                            kind: error.kind(),
+                            reason: error.reason_text().to_string(),
+                        });
+                    }
+                    break;
+                }
             }
         }
         got(tracks);

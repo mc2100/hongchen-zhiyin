@@ -445,3 +445,9 @@ derivative work and is distributed under the same license.
   source answers with while playing or while a remote player is driven asks the listener to sign
   in once, or marks the plugin, keeps what it asked for and opens the Plugins page, instead of
   only showing the error in the player bar — done.
+
+- M88: a station's failures the way `radioFeed`, `playStation` and `problem` in `ui_radio.go`
+  have them: when a radio asks for more songs and its source refuses, the app asks for a sign-in
+  once, marks a plugin that needs setting up and opens the Plugins page, or makes out the station
+  didn't answer; tuning in to a station that failed or had nothing to play always says it can't
+  play right now after the source's own wants are met — done.
