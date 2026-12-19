@@ -437,6 +437,17 @@ impl AppView {
         player.set_volume(settings.volume);
         // Asked once: drawing a page must not reach into a plugin.
         let infos: Vec<Info> = sources.iter().map(|source| source.info()).collect();
+        // The source last used opens again, as `settings.Source` in `app.go`
+        // restores it from the sources that are on, or the first when it is
+        // gone or turned off.
+        let active = infos
+            .iter()
+            .position(|info| {
+                !settings.source.is_empty()
+                    && info.id == settings.source
+                    && !settings.disabled_plugins.contains(&info.id)
+            })
+            .unwrap_or(0);
         // As the system goes light or dark, so does the app, if it was told
         // to follow it.
         let appearance = cx.observe_window_appearance(window, |view, window, cx| {
@@ -670,7 +681,7 @@ impl AppView {
             sources,
             infos,
             player,
-            active: 0,
+            active,
             route: Route::Home,
             page: None,
             loading: false,
@@ -4179,6 +4190,9 @@ impl AppView {
         self.plugin_checks.remove(&id);
         self.plugin_updates.remove(&id);
         self.settings.plugin_updates.remove(&id);
+        // With the source that was showing removed, the first takes over and
+        // is the one kept, as `leaveSource` in `sources.go` does.
+        self.settings.source = self.infos[self.active].id.clone();
         self.settings.save();
         self.plugin_update_errors.remove(&id);
         self.plugin_updating.remove(&id);
@@ -4352,6 +4366,11 @@ impl AppView {
             return;
         }
         self.active = index;
+        // Kept so the app opens on the source last used, as `activate` in
+        // `sources.go` writes it.
+        self.settings.source = self.infos[index].id.clone();
+        self.settings.save();
+        self.dismiss_suggestions();
         self.route = Route::Home;
         self.history.clear();
         self.forward.clear();

@@ -468,3 +468,8 @@ derivative work and is distributed under the same license.
   rather than only saying the plugin could not be reached; a first account that arrives when the
   source already asked for a sign-in loads what is personal anew instead of clearing only the
   hearts — done.
+
+- M92: the source last used opened again, as `settings.Source` and `activate` in `sources.go`
+  keep it: switching sources writes the source's id to `source` in settings.json, the app starts
+  on that source when it is still on, and removing or turning off the one showing leaves the
+  first kept in its place — done.

@@ -270,6 +270,10 @@ pub const CACHE_LIMITS: [(u64, &str); 5] = [
 pub struct Settings {
     pub appearance: Appearance,
     pub language: Language,
+    /// The ID of the source last used, which the app opens on again, as
+    /// `Source` in `settings.go` keeps it; empty means the first one.
+    #[serde(rename = "source", default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     /// The searches submitted, most recent first, as MyGo keeps them.
     #[serde(rename = "searchHistory")]
     pub search_history: Vec<String>,
@@ -343,6 +347,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::default(),
             language: Language::default(),
+            source: String::new(),
             search_history: Vec::new(),
             hot_comments: false,
             quality: Quality::default(),
@@ -733,6 +738,15 @@ mod tests {
         assert!(!json.contains("pluginUpdates"));
         assert!(!json.contains("pluginsChecked"));
         assert!(!json.contains("disabledPlugins"));
+        // The source last used reads as MyGo writes it, and is left out until
+        // there is one.
+        assert!(Settings::default().source.is_empty());
+        assert!(!json.contains("\"source\""));
+        let used: Settings =
+            serde_json::from_str(r#"{"source":"netease"}"#).expect("settings");
+        assert_eq!(used.source, "netease");
+        let json = serde_json::to_string(&used).expect("settings");
+        assert!(json.contains(r#""source":"netease""#));
         let off: Settings =
             serde_json::from_str(r#"{"disabledPlugins":["musicbrainz","lastfm"]}"#)
                 .expect("settings");
