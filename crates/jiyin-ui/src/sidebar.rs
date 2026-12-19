@@ -64,11 +64,13 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         })
         .collect();
     let navigation_list = v_flex()
+        .id("sidebar-nav")
         .flex_1()
         .min_h_0()
         .px(px(14.))
         .gap_1()
         .children(items)
+        .track_scroll(&view.nav_scroll)
         .overflow_y_scrollbar()
         .into_any_element();
 

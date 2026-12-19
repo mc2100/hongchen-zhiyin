@@ -370,7 +370,15 @@ pub struct AppView {
     /// until the listener changes tabs, and whether it is still to scroll to,
     /// as `installer.marked` and `installer.reveal` in `plugin_install.go`
     /// hold them.
-    pub(crate) plugins_scroll: ScrollHandle,
+    /// Where the page is scrolled, kept while Now Playing covers it, as
+    /// `pageScroll` in `app.go` is.
+    pub(crate) page_scroll: ScrollHandle,
+    /// The page that scroll belongs to, so a new one starts at its top, as
+    /// `scrolled` in `ui_main.go` tracks it.
+    scrolled: Option<Route>,
+    /// Where the sidebar is scrolled, kept while Now Playing covers it, as
+    /// `navScroll` in `app.go` is.
+    pub(crate) nav_scroll: ScrollHandle,
     pub(crate) plugin_scroll_anchor: ScrollAnchor,
     pub(crate) plugin_marked: Option<String>,
     pub(crate) plugin_reveal: bool,
@@ -717,8 +725,8 @@ impl AppView {
             }
         });
         let source_count = sources.len();
-        let plugins_scroll = ScrollHandle::new();
-        let plugin_scroll_anchor = ScrollAnchor::for_handle(plugins_scroll.clone());
+        let page_scroll = ScrollHandle::new();
+        let plugin_scroll_anchor = ScrollAnchor::for_handle(page_scroll.clone());
         let mut view = Self {
             sources,
             infos,
@@ -857,7 +865,9 @@ impl AppView {
             _update_checker: None,
             deleting_plugin: None,
             _plugin_checker: None,
-            plugins_scroll,
+            page_scroll,
+            scrolled: Some(Route::Home),
+            nav_scroll: ScrollHandle::new(),
             plugin_scroll_anchor,
             plugin_marked: None,
             plugin_reveal: false,
@@ -4463,6 +4473,7 @@ impl AppView {
             self.route = Route::Home;
             self.history.clear();
             self.forward.clear();
+            self.note_scrolled();
             self.page = None;
             let next_id = self.infos[0].id.clone();
             let next_cached = self.source_playlists.get(&next_id).map(|entry| entry.lists.clone());
@@ -4679,6 +4690,7 @@ impl AppView {
         self.route = Route::Home;
         self.history.clear();
         self.forward.clear();
+        self.note_scrolled();
         self.station_at = 0;
         self.account_open = false;
         let cached = self.source_playlists.get(&id).map(|entry| entry.lists.clone());
@@ -4716,8 +4728,19 @@ impl AppView {
     fn after_navigate(&mut self, cx: &mut Context<Self>) {
         self.account_open = false;
         self.artist_tab = 0;
+        self.note_scrolled();
         self.load(cx);
         cx.notify();
+    }
+
+    /// A new page starts at its top, as `scrolled` in `ui_main.go` resets
+    /// `pageScroll`; while Now Playing covers the page showing, its place
+    /// stays.
+    fn note_scrolled(&mut self) {
+        if self.scrolled.as_ref() != Some(&self.route) {
+            self.page_scroll.set_offset(point(px(0.), px(0.)));
+            self.scrolled = Some(self.route.clone());
+        }
     }
 
     pub(crate) fn can_go_back(&self) -> bool {
@@ -5788,6 +5811,11 @@ impl Render for AppView {
             }
         }
         let theme = cx.theme().clone();
+        // Once Now Playing covers the window all the way, the page and the
+        // sidebar under it are not built, and show again where they were
+        // scrolled when it closes, as `TestCoveredPageKeepsItsPlace` in
+        // `covered_test.go` checks.
+        let covered = self.now_playing && self.now_t >= 1.0;
         let mut root = v_flex()
             .relative()
             .size_full()
@@ -5807,30 +5835,32 @@ impl Render for AppView {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|view, _, _, cx| view.go_forward(cx)),
             )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(sidebar::render(self, cx))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(home::render(self, window, cx))
-                            // The strip over the page, and the player under
-                            // it, float over what scrolls: the content goes
-                            // under both, as MyGo draws them. Now Playing
-                            // covers the strip, so it is not drawn under it:
-                            // its window buttons would answer before the
-                            // view's own.
-                            .when(!self.now_playing, |panel| {
-                                panel.child(page_top(self, window, cx))
-                            })
-                            .child(player_bar::render(self, cx)),
-                    ),
-            )
+            .when(!covered, |root| {
+                root.child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(sidebar::render(self, cx))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(home::render(self, window, cx))
+                                // The strip over the page, and the player under
+                                // it, float over what scrolls: the content goes
+                                // under both, as MyGo draws them. Now Playing
+                                // covers the strip, so it is not drawn under it:
+                                // its window buttons would answer before the
+                                // view's own.
+                                .when(!self.now_playing, |panel| {
+                                    panel.child(page_top(self, window, cx))
+                                })
+                                .child(player_bar::render(self, cx)),
+                        ),
+                )
+            })
             .when(self.now_playing || self.now_t > 0.0, |root| {
                 root.child(now_playing::render(self, window, cx))
             });

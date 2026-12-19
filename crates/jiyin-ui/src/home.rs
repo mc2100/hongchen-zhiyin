@@ -336,16 +336,11 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         }
         None => {}
     }
-    let plugins_scroll = if view.route == Route::Plugins {
-        Some(&view.plugins_scroll)
-    } else {
-        None
-    };
-    scroll_page(children, plugins_scroll)
+    scroll_page(children, &view.page_scroll)
 }
 
-fn scroll_page(children: Vec<AnyElement>, handle: Option<&ScrollHandle>) -> AnyElement {
-    let mut page = v_flex()
+fn scroll_page(children: Vec<AnyElement>, handle: &ScrollHandle) -> AnyElement {
+    v_flex()
         .id("page-scroll")
         .flex_1()
         .min_w_0()
@@ -358,11 +353,10 @@ fn scroll_page(children: Vec<AnyElement>, handle: Option<&ScrollHandle>) -> AnyE
         // them: its content starts below the one and ends above the other.
         .pt(px(TOP_BAR_HEIGHT + 8.))
         .pb(px(PLAYER_BAR_HEIGHT + 16.))
-        .children(children);
-    if let Some(handle) = handle {
-        page = page.track_scroll(handle);
-    }
-    page.overflow_y_scrollbar().into_any_element()
+        .children(children)
+        .track_scroll(handle)
+        .overflow_y_scrollbar()
+        .into_any_element()
 }
 
 fn browse_children(
