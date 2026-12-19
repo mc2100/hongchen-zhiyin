@@ -211,7 +211,7 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
             children.push(detail::stations(stations, view, width, &theme, cx))
         }
         None if view.loading => {
-            children.push(centered(view.t("Loading…"), false, view, &theme, cx))
+            children.push(crate::skeleton::page(view, window, width, &theme))
         }
         None if !view.error.is_empty() => {
             children.push(centered(&view.error, true, view, &theme, cx))

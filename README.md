@@ -226,3 +226,10 @@ derivative work and is distributed under the same license.
   scanning), with Rescan and Add Folder… and the folders it looks in, each to remove with its X.
   The core Source gains music_count, remove_music_folder, rescan_music, permissions, granted,
   grant_programs and origin_repo, which the local source and plugins answer — done.
+- M51: loading skeletons — a page that is still loading stands in with gray blocks in its shape, as
+  `ui_skeleton.go` draws them, in place of the Loading… text: Home shows the day and hello lines
+  over two rows of card blocks, pages with a cover (album, artist, playlist, podcast) show the 212
+  cover block beside lines for what it is and two button blocks, other list pages show a header
+  skeleton over rows, and every list page shows eight or more rows of blocks in place of a song's
+  number, cover, title, artist, album and length, dropping the album column on narrow windows —
+  done.
