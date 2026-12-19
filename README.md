@@ -378,3 +378,8 @@ derivative work and is distributed under the same license.
   `pluginFrame` in `plugin_install.go` and `ui_plugins.go` do: installing one switches to the
   Installed tab and opens the page, its card is ringed in the accent with a soft glow and scrolled
   into view, and the mark clears when the listener changes tabs — done.
+
+- M76: Now Playing sliding in and out and pulled down to close, as `nowPlayingLayer` in
+  `ui_nowplaying.go` does it: opening slides it up from below the window over about a third of a
+  second and closing slides it back down, and dragging it down with the pointer follows the pull,
+  let go of far enough or fast enough it closes the rest of the way, else it springs back — done.

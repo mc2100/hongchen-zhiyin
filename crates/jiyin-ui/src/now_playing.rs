@@ -354,12 +354,77 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
             .into_any_element()
     };
 
+    // It slides up from below the window as it opens and back down as it
+    // closes; pulled down, it follows the pointer, as `nowPlayingLayer` in
+    // `ui_nowplaying.go` has it.
+    let layer_top = (1.0 - view.now_t.clamp(0.0, 1.0)) * height + view.now_pull;
     div()
         .absolute()
-        .top(px(0.))
+        .top(px(layer_top))
         .left(px(0.))
         .size_full()
         .bg(ink)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseDownEvent, _, _| {
+                if !view.now_playing {
+                    return;
+                }
+                let y = f32::from(event.position.y);
+                view.now_pull_start = Some(y);
+                view.now_held = false;
+                view.now_pull_v = 0.0;
+                view.now_pull_last = Some((std::time::Instant::now(), y));
+            }),
+        )
+        .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+            if !event.dragging() {
+                return;
+            }
+            let Some(start) = view.now_pull_start else {
+                return;
+            };
+            let y = f32::from(event.position.y);
+            let dy = y - start;
+            if !view.now_held && dy.abs() < 3.0 {
+                return;
+            }
+            view.now_held = true;
+            // Pulled up, it gives less and less.
+            view.now_pull = if dy >= 0.0 { dy } else { dy * 0.35 };
+            let now = std::time::Instant::now();
+            if let Some((at, last_y)) = view.now_pull_last {
+                let dt = now.duration_since(at).as_secs_f32();
+                if dt > 0.001 {
+                    view.now_pull_v = (y - last_y) / dt;
+                }
+            }
+            view.now_pull_last = Some((now, y));
+            cx.notify();
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|view, _: &MouseUpEvent, window, cx| {
+                let Some(_) = view.now_pull_start.take() else {
+                    return;
+                };
+                let held = view.now_held;
+                view.now_held = false;
+                if held && view.now_playing {
+                    let height = f32::from(window.viewport_size().height);
+                    let pull = view.now_pull;
+                    let velocity = view.now_pull_v;
+                    if pull > height * 0.2 || (pull > 24.0 && velocity > 700.0) {
+                        view.now_playing = false;
+                    }
+                }
+                view.now_pull_v = 0.0;
+                if held {
+                    view.start_now_animation(cx);
+                    cx.notify();
+                }
+            }),
+        )
         .child(background)
         .children(old_backdrop)
         .child(

@@ -133,6 +133,18 @@ pub struct AppView {
     pub(crate) artist_tab: usize,
     /// The Now Playing page covers the window.
     pub(crate) now_playing: bool,
+    /// How far Now Playing is open, from 0 to 1, as `npT` in
+    /// `ui_nowplaying.go` holds it; and how far it is pulled down, whether
+    /// the pointer holds it, how fast it last moved and the last sample, as
+    /// `npShift` and `npPull` hold them there.
+    pub(crate) now_t: f32,
+    pub(crate) now_pull: f32,
+    pub(crate) now_pull_start: Option<f32>,
+    pub(crate) now_held: bool,
+    pub(crate) now_pull_last: Option<(std::time::Instant, f32)>,
+    pub(crate) now_pull_v: f32,
+    now_anim_open: bool,
+    now_anim_gen: u64,
     /// The cover being dragged across to change the song, while it is dragged.
     pub(crate) cover_drag: Option<CoverDrag>,
     /// Which pane it shows beside its cover.
@@ -648,6 +660,14 @@ impl AppView {
             forward: Vec::new(),
             artist_tab: 0,
             now_playing: false,
+            now_t: 0.0,
+            now_pull: 0.0,
+            now_pull_start: None,
+            now_held: false,
+            now_pull_last: None,
+            now_pull_v: 0.0,
+            now_anim_open: false,
+            now_anim_gen: 0,
             cover_drag: None,
             now_pane: now_playing::NowPane::default(),
             now_scroll: ScrollHandle::new(),
@@ -2181,6 +2201,50 @@ impl AppView {
                 }
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Moves Now Playing toward open or closed, and the pull back to rest,
+    /// every sixteenth of a second until it settles, as `npSpring` in
+    /// `ui_nowplaying.go` does over a third of a second.
+    pub(crate) fn start_now_animation(&mut self, cx: &mut Context<Self>) {
+        self.now_anim_gen += 1;
+        let generation = self.now_anim_gen;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.now_anim_gen != generation {
+                        return false;
+                    }
+                    let target = if view.now_playing { 1.0 } else { 0.0 };
+                    let step = 16.0 / 340.0;
+                    if view.now_t < target {
+                        view.now_t = (view.now_t + step).min(target);
+                    } else if view.now_t > target {
+                        view.now_t = (view.now_t - step).max(target);
+                    }
+                    if !view.now_held {
+                        view.now_pull += (0.0 - view.now_pull) * 0.18;
+                        if view.now_pull.abs() < 0.5 {
+                            view.now_pull = 0.0;
+                        }
+                    }
+                    let moving =
+                        (view.now_t - target).abs() > 0.0001 || view.now_pull != 0.0;
+                    if !moving {
+                        view.now_t = target;
+                    }
+                    cx.notify();
+                    moving
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
         })
         .detach();
     }
@@ -4765,6 +4829,10 @@ fn shade(color: Hsla, factor: f32) -> Hsla {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.now_playing != self.now_anim_open {
+            self.now_anim_open = self.now_playing;
+            self.start_now_animation(cx);
+        }
         if !self.pending_plugins.is_empty() {
             let pending: Vec<String> = self.pending_plugins.drain(..).collect();
             for id in pending {
@@ -4805,7 +4873,7 @@ impl Render for AppView {
                             .child(player_bar::render(self, cx)),
                     ),
             )
-            .when(self.now_playing, |root| {
+            .when(self.now_playing || self.now_t > 0.0, |root| {
                 root.child(now_playing::render(self, window, cx))
             });
         if self.naming.is_some() {
