@@ -6,11 +6,14 @@
 use crate::home;
 use crate::i18n;
 use crate::player_bar;
-use crate::settings::Language;
+use crate::settings::{Language, StageStyle};
 use crate::{AppView, TOP_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::menu::{
+    ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem,
+};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::*;
@@ -154,10 +157,14 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .absolute()
         .top(px(TOP_BAR_HEIGHT))
         .left(px(pad_x))
+        .right(px(pad_x))
         .h(px(NP_TABS_HEIGHT))
         .gap(px(6.))
         .items_center()
-        .child(pane_tabs(episode, can_comments, comment_count, view, cx));
+        .child(pane_tabs(episode, can_comments, comment_count, view, cx))
+        .when(view.now_pane == NowPane::Stage, |row| {
+            row.child(div().flex_1()).child(stage_style_button(view, cx))
+        });
 
     div()
         .absolute()
@@ -1344,6 +1351,8 @@ fn stage(
     width: f32,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
+    let style = view.settings.stage_style;
+    let accent = lighten(theme.primary, 0.3);
     let quiet = snapshot.track.as_ref().and_then(|track| {
         view.quiet_comment(
             track,
@@ -1365,7 +1374,7 @@ fn stage(
                 .px(px(48.))
                 .child(quiet_card(&comment, lang, text, (width * 0.6).min(760.), cx))
         }
-        None => stage_words(snapshot, lang, width),
+        None => stage_words(snapshot, lang, width, style, accent),
     };
     v_flex()
         .flex_1()
@@ -1489,7 +1498,13 @@ fn quiet_card(
 
 /// The line sung, or the dots through a break, with the translation and the
 /// line coming next along the foot.
-fn stage_words(snapshot: &Snapshot, lang: Language, width: f32) -> Div {
+fn stage_words(
+    snapshot: &Snapshot,
+    lang: Language,
+    width: f32,
+    style: StageStyle,
+    accent: Hsla,
+) -> Div {
     let area = v_flex().flex_1().min_h_0().w_full();
     let lines = snapshot.lyrics.as_ref().filter(|lines| !lines.is_empty());
     let Some(lines) = lines else {
@@ -1519,7 +1534,11 @@ fn stage_words(snapshot: &Snapshot, lang: Language, width: f32) -> Div {
         {
             interlude(position, lines[index].end, lines[index + 1].at).into_any_element()
         }
-        Some(index) => stage_line(&lines[index], size, width).into_any_element(),
+        Some(index) => match style {
+            StageStyle::Flow => stage_line(&lines[index], size, width).into_any_element(),
+            StageStyle::Steps => stage_steps(&lines[index], size, width).into_any_element(),
+            StageStyle::Tilt => stage_tilt(&lines[index], width, accent).into_any_element(),
+        },
     };
     let mut foot: Vec<AnyElement> = Vec::new();
     if let Some(index) = current {
@@ -1581,6 +1600,237 @@ fn stage_line(line: &Line, size: f32, width: f32) -> Div {
         .justify_center()
         .px(px(width * 0.1))
         .child(text)
+}
+
+/// The stage's style button: the name of the style showing, and the menu of
+/// the others, as `stageStyleButton` in `ui_stage_styles.go` draws it.
+fn stage_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let lang = view.lang;
+    let active = view.settings.stage_style;
+    let current = i18n::tr(lang, active.name());
+    let label = i18n::tr(lang, "Stage Style");
+    let handle = cx.entity().downgrade();
+    let menu = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+        for style in StageStyle::ALL {
+            let handle = handle.clone();
+            menu = menu.item(PopupMenuItem::new(i18n::tr(lang, style.name())).on_click(
+                move |_, _, cx| {
+                    let _ = handle.update(cx, |view, cx| {
+                        if view.settings.stage_style != style {
+                            view.settings.stage_style = style;
+                            view.settings.save();
+                            cx.notify();
+                        }
+                    });
+                },
+            ));
+        }
+        menu
+    };
+    Button::new("stage-style")
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(white(0.55))
+                .hover(white(0.06))
+                .active(white(0.06)),
+        )
+        .rounded_full()
+        .label(current)
+        .icon(Icon::new(IconName::ChevronDown).size(px(12.)))
+        .tooltip(label)
+        .accessibility_label(label)
+        .dropdown_menu_with_anchor(Anchor::TopRight, menu)
+        .into_any_element()
+}
+
+/// A small number from 0 to 1, from a seed and a key, as `lineRandom` in
+/// `ui_stage_styles.go` scatters the words.
+fn seeded(seed: f64, key: f64) -> f32 {
+    let value = ((seed * 12.9898 + key * 78.233).sin() * 43758.5453).fract().abs();
+    value as f32
+}
+
+/// The units a line breaks into on the stage, as `stageUnits` splits a line:
+/// its timed words, or, for a line with none, its words or a run of Chinese
+/// or Japanese in pieces of about four characters.
+fn stage_units(line: &Line) -> Vec<String> {
+    if !line.words.is_empty() {
+        return line.words.iter().map(|word| word.text.clone()).collect();
+    }
+    let text = line.text.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if text.contains(char::is_whitespace) {
+        return text
+            .split_whitespace()
+            .map(|word| {
+                let lead = word.chars().next();
+                match lead {
+                    Some(c) if c.is_ascii_alphanumeric() => format!("{word} "),
+                    _ => word.to_string(),
+                }
+            })
+            .collect();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= 6 {
+        return vec![text.to_string()];
+    }
+    let pieces = (chars.len() + 3) / 4;
+    let each = (chars.len() + pieces - 1) / pieces;
+    chars
+        .chunks(each)
+        .map(|chunk| chunk.iter().collect())
+        .collect()
+}
+
+/// `units` broken into up to `count` uneven rows, each holding its share of
+/// the characters, as `partitaRows` and `tiltParts` split a line.
+fn stage_rows(units: &[String], count: usize, seed: f64) -> Vec<String> {
+    let count = count.min(units.len()).max(1);
+    let mut rows = Vec::with_capacity(count);
+    let mut at = 0;
+    let mut left = units.len();
+    for index in 0..count {
+        let share = if index + 1 == count {
+            left
+        } else {
+            let average = left as f32 / (count - index) as f32;
+            let jitter = seeded(seed, index as f64 + 30.);
+            let wanted = (average + (jitter - 0.5) * average).round() as usize;
+            wanted.max(1).min(left - (count - index - 1))
+        };
+        rows.push(units[at..at + share].join(""));
+        at += share;
+        left -= share;
+    }
+    rows
+}
+
+/// The stage's Steps style, 云阶: a line stacked in staggered rows, each with
+/// its guide, as `partitaLine` in `ui_stage_styles.go` sets it.
+fn stage_steps(line: &Line, size: f32, width: f32) -> Div {
+    let units = stage_units(line);
+    if units.is_empty() {
+        return v_flex();
+    }
+    let seed = line.at.as_millis() as f64 / 1000.;
+    let count = units.len().min(3).max(1);
+    let rows = stage_rows(&units, count, seed);
+    let mut children: Vec<AnyElement> = Vec::new();
+    for (index, text) in rows.iter().enumerate() {
+        let left = index % 2 == 0;
+        let stagger = 20. + seeded(seed, index as f64 + 1.) * 70.;
+        let scale = 0.85 + seeded(seed, index as f64 + 10.) * 0.5;
+        let height = size * 0.85 * scale;
+        let shift = if left { -stagger } else { stagger };
+        let guide = || {
+            div()
+                .w(px(2.))
+                .h(px(height * 0.9))
+                .flex_shrink_0()
+                .bg(white(0.16))
+        };
+        let mut row = h_flex().items_center().gap(px(10.)).ml(px(shift));
+        if left {
+            row = row.child(guide());
+        }
+        row = row.child(
+            div()
+                .text_size(px(height))
+                .font_weight(FontWeight::EXTRA_BOLD)
+                .line_height(px(height * 1.15))
+                .text_color(white(0.95))
+                .child(text.clone()),
+        );
+        if !left {
+            row = row.child(guide());
+        }
+        children.push(row.into_any_element());
+    }
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(px(10.))
+        .px(px(width * 0.08))
+        .children(children)
+}
+
+/// The stage's Tilt style, 倾诉: a line broken into a few large parts, one of
+/// them leaning, in the accent, as `tiltLine` in `ui_stage_styles.go` sets it.
+fn stage_tilt(line: &Line, width: f32, accent: Hsla) -> Div {
+    let units = stage_units(line);
+    if units.is_empty() {
+        return v_flex();
+    }
+    let seed = line.at.as_millis() as f64 / 1000.;
+    let chars: usize = units
+        .iter()
+        .map(|unit| unit.trim().chars().count())
+        .sum();
+    let score = ((chars as f32 + 4.).ln() / 24f32.ln())
+        * (seeded(seed, 1.) * 0.6 + 0.7)
+        * 0.75;
+    let count = if score < 0.45 {
+        1
+    } else if score < 1.05 {
+        2
+    } else if score < 1.7 {
+        3
+    } else {
+        4
+    }
+    .min(units.len())
+    .max(1);
+    let parts = stage_rows(&units, count, seed);
+    let mut lean_at: Option<usize> = None;
+    for index in 0..parts.len() {
+        if seeded(seed, 100. + index as f64) < 0.35 {
+            lean_at = Some(index);
+            break;
+        }
+    }
+    let base = (width * 0.06875).min(88.);
+    let mut children: Vec<AnyElement> = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let lean = lean_at == Some(index);
+        let short = part.trim().chars().count();
+        let tail = index + 1 == parts.len()
+            && parts.len() > 1
+            && !lean
+            && short <= 2
+            && parts[index - 1].trim().chars().count() >= short * 2;
+        let size = if tail {
+            base * 1.18
+        } else if lean {
+            base * 0.92
+        } else {
+            base
+        };
+        let mut text = div()
+            .text_size(px(size))
+            .line_height(px(size * 1.2))
+            .text_color(if lean { accent } else { white(0.95) });
+        if lean {
+            text = text.italic().font_weight(FontWeight::LIGHT);
+        } else {
+            text = text.font_weight(FontWeight::MEDIUM);
+        }
+        children.push(text.child(part.clone()).into_any_element());
+    }
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(px(14.))
+        .px(px(width * 0.085))
+        .children(children)
 }
 
 /// Three dots breathing through a break, filling as the next line nears.

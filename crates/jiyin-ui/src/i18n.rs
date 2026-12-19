@@ -216,6 +216,10 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "This plugin wants to start programs, which can do anything you can. Only allow it if you trust it." => {
             "这个插件想要启动程序。程序能做你能做的一切，只有信任它时才允许。"
         }
+        "Stage Style" => "律动效果",
+        "Flow" => "流光",
+        "Steps" => "云阶",
+        "Tilt" => "倾诉",
         _ => key,
     }
 }

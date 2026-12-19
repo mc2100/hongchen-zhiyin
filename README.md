@@ -233,3 +233,11 @@ derivative work and is distributed under the same license.
   skeleton over rows, and every list page shows eight or more rows of blocks in place of a song's
   number, cover, title, artist, album and length, dropping the album column on narrow windows —
   done.
+- M52: the stage's styles — the Stage pane's tabs row gains MyGo's stage style button at its end,
+  naming the style showing and opening the menu of the three, as `stageStyles` and
+  `stageStyleButton` in `ui_stage_styles.go` list them, kept in settings.json as `stageStyle`
+  (left out for Flow, as MyGo's omitempty leaves it): Flow (流光), the classic line set large to
+  one side or the middle; Steps (云阶), the line stacked in up to three staggered rows, each with
+  its guide bar and its own size, alternating sides; and Tilt (倾诉), the line broken into one to
+  four large parts, one leaning italic in the accent, a short tail larger, as `partitaLine` and
+  `tiltLine` set them — done.

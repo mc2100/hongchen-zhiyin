@@ -117,6 +117,38 @@ impl Quality {
     }
 }
 
+/// How the stage sets its lyrics: Flow, Folia's classic, or one of its other
+/// visualizers, as `stageStyles` in `ui_stage_styles.go` lists them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StageStyle {
+    #[default]
+    #[serde(rename = "")]
+    Flow,
+    #[serde(rename = "partita")]
+    Steps,
+    #[serde(rename = "tilt")]
+    Tilt,
+}
+
+impl StageStyle {
+    /// Every style, in the order the stage's menu lists them.
+    pub const ALL: [StageStyle; 3] = [StageStyle::Flow, StageStyle::Steps, StageStyle::Tilt];
+
+    /// What it is called.
+    pub fn name(self) -> &'static str {
+        match self {
+            StageStyle::Flow => "Flow",
+            StageStyle::Steps => "Steps",
+            StageStyle::Tilt => "Tilt",
+        }
+    }
+
+    /// Whether it is the classic Flow, which MyGo leaves out of the file.
+    pub fn is_flow(&self) -> bool {
+        *self == StageStyle::Flow
+    }
+}
+
 /// The sizes the song cache may take, in megabytes, as `cacheLimits` in
 /// `settings.go` lists them; 0 keeps none.
 pub const CACHE_LIMITS: [(u64, &str); 5] = [
@@ -149,6 +181,14 @@ pub struct Settings {
     pub cache_mb: u64,
     /// Where the volume was left, from 0 to 1, as `settings.Volume` keeps it.
     pub volume: f32,
+    /// How the stage sets its lyrics, as `StageStyle` in `settings.go` keeps
+    /// it: Flow, which is left out of the file, Steps or Tilt.
+    #[serde(
+        rename = "stageStyle",
+        default,
+        skip_serializing_if = "StageStyle::is_flow"
+    )]
+    pub stage_style: StageStyle,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -165,6 +205,7 @@ impl Default for Settings {
             normalize: true,
             cache_mb: 2048,
             volume: 0.8,
+            stage_style: StageStyle::Flow,
             path: None,
         }
     }
@@ -308,5 +349,32 @@ mod tests {
         );
         settings.clear_search_history();
         assert!(settings.search_history.is_empty());
+    }
+
+    #[test]
+    fn the_stage_style_reads_as_mygo_writes_it() {
+        let settings = Settings::default();
+        assert_eq!(settings.stage_style, StageStyle::Flow);
+        let settings: Settings =
+            serde_json::from_str(r#"{"stageStyle":"partita"}"#).expect("settings");
+        assert_eq!(settings.stage_style, StageStyle::Steps);
+        let settings: Settings =
+            serde_json::from_str(r#"{"stageStyle":"tilt"}"#).expect("settings");
+        assert_eq!(settings.stage_style, StageStyle::Tilt);
+        let settings: Settings = serde_json::from_str(r#"{"stageStyle":""}"#).expect("settings");
+        assert_eq!(settings.stage_style, StageStyle::Flow);
+        // Flow is left out of the file, as MyGo's omitempty leaves it.
+        let flow = Settings {
+            stage_style: StageStyle::Flow,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&flow).expect("settings");
+        assert!(!json.contains("stageStyle"));
+        let tilted = Settings {
+            stage_style: StageStyle::Tilt,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&tilted).expect("settings");
+        assert!(json.contains(r#""stageStyle":"tilt""#));
     }
 }
