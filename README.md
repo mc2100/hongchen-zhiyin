@@ -406,3 +406,8 @@ derivative work and is distributed under the same license.
   "Couldn't load the stations", "The search failed" and so on) before the source's own words, or
   alone for an unsupported one; the install dialog refuses a repository not written as `owner/repo`
   or its GitHub address, and a missing public repository says so in the listener's language — done.
+
+- M81: hearing why a station would not tune in, as `feed` and `problem` in `ui_radio.go` do: when
+  the station keeps failing, a sign-in it wants asks for it once, a setting it needs marks the
+  plugin and opens the Plugins page, and anything else says the station didn't answer instead of
+  only that it can't play — done.

@@ -1404,6 +1404,7 @@ impl AppView {
         if !source.can("stations") || !source.can("stationNext") {
             return;
         }
+        let index = self.active;
         let source_id = self.infos[self.active].id.clone();
         let name = crate::radio_name(&source_id, &station.id, &station.name);
         let snapshot = self.player.snapshot();
@@ -1423,9 +1424,10 @@ impl AppView {
         let feed_source = source.clone();
         cx.spawn(async move |this, cx| {
             let sent = station_id.clone();
-            let tracks = cx
+            let (tracks, error) = cx
                 .background_spawn(async move {
                     let mut found: Vec<Track> = Vec::new();
+                    let mut error = None;
                     for _ in 0..3 {
                         if !found.is_empty() {
                             break;
@@ -1434,10 +1436,13 @@ impl AppView {
                             Ok(more) => {
                                 found = more.into_iter().filter(|track| !track.unavailable).collect();
                             }
-                            Err(_) => break,
+                            Err(failed) => {
+                                error = Some(failed);
+                                break;
+                            }
                         }
                     }
-                    found
+                    (found, error)
                 })
                 .await;
             this.update(cx, |view, cx| {
@@ -1445,6 +1450,38 @@ impl AppView {
                     return;
                 }
                 view.radio_starting.clear();
+                let mut unanswered = false;
+                if let Some(error) = error {
+                    match error.kind() {
+                        SourceErrorKind::SignIn => {
+                            if let Some(needs) = view.needs_sign_in.get_mut(index) {
+                                *needs = true;
+                            }
+                            if !view.asked_sign_in[index] {
+                                view.asked_sign_in[index] = true;
+                                view.prompt_sign_in(index, cx);
+                            }
+                        }
+                        SourceErrorKind::Setup => {
+                            if let Some(needs) = view.needs_setup.get_mut(index) {
+                                *needs = true;
+                            }
+                            if let Some(reason) = view.setup_reason.get_mut(index) {
+                                *reason = error.reason_text().to_string();
+                            }
+                            if !view.asked_setup[index] {
+                                view.asked_setup[index] = true;
+                                view.go(Route::Plugins, cx);
+                            }
+                        }
+                        _ => unanswered = true,
+                    }
+                }
+                if unanswered {
+                    let message = view.t("The station didn't answer");
+                    view.toast(message, cx);
+                    return;
+                }
                 if tracks.is_empty() {
                     let message = view.t("This station can't play right now. Try again later.");
                     view.toast(message, cx);
