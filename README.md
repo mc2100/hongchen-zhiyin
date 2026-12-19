@@ -345,3 +345,8 @@ derivative work and is distributed under the same license.
   its address, downloading and installing it in the background with its progress and what went wrong
   shown there, closing itself when it lands; From a Folder… asks for a plugin's folder with the
   desktop's picker and installs it the same way; Show Plugins Folder opens where plugins are kept — done.
+
+- M70: Now Playing's backdrop is painted from the cover's colors, as `backdrop` in `backdrop.go`
+  paints it: a deep gradient of the cover's main color, lighter at the top, the cover itself faintly
+  through it, and a soft glow around the upper middle; still, painted once a song, behind the cover
+  and the pane, while the fog experiment still takes its place when turned on — done.

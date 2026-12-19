@@ -99,6 +99,67 @@ fn fog_backdrop(deep: Hsla, rich: Hsla, glow: Hsla, phase: f32) -> AnyElement {
         .into_any_element()
 }
 
+/// Now Playing's backdrop, as `backdrop` in `backdrop.go` paints it: a deep
+/// gradient of the cover's main color, lighter at the top, with the cover
+/// itself faintly through it. It stays still, painted once a song.
+fn cover_backdrop(image: Option<&str>) -> AnyElement {
+    let (deep, rich, glow) = crate::home::daily_palette(image);
+    let top = lighten(deep, 0.14);
+    let bottom = Hsla {
+        l: (deep.l * 0.55).max(0.03),
+        ..deep
+    };
+    let mut stack = div()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .size_full()
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(top, 0.),
+            linear_color_stop(bottom, 1.),
+        ));
+    if let Some(url) = image.filter(|url| !url.is_empty()) {
+        stack = stack.child(
+            img(crate::artwork(url))
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .opacity(0.14),
+        );
+    }
+    stack
+        .child(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(Hsla { a: 0.30, ..deep }, 0.),
+                    linear_color_stop(Hsla { a: 0.82, ..rich }, 1.),
+                )),
+        )
+        .child(
+            // A broad glow behind it all, darker at the corners: lightest
+            // around the upper middle, in the cover's glow color.
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .bg(linear_gradient(
+                    130.,
+                    linear_color_stop(Hsla { a: 0.10, ..glow }, 0.),
+                    linear_color_stop(Hsla { a: 0.0, ..glow }, 0.7),
+                )),
+        )
+        .into_any_element()
+}
+
 /// The room the cover and the pane beside it keep together in, at most.
 const NP_MAX_WIDTH: f32 = 1280.;
 /// How tall the row of tabs is.
@@ -231,6 +292,12 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
             0.0
         };
         fog_backdrop(deep, rich, glow, phase)
+    } else if snapshot.track.is_some() {
+        let image = snapshot
+            .track
+            .as_ref()
+            .and_then(|track| track.album.image_url.clone());
+        cover_backdrop(image.as_deref())
     } else {
         div()
             .absolute()
