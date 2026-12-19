@@ -323,7 +323,13 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
             children.push(detail::stations(stations, view, width, &theme, cx))
         }
         None if view.loading => {
-            children.push(crate::skeleton::page(view, window, width, &theme))
+            children.push(crate::skeleton::page(
+                view,
+                window,
+                width,
+                &theme,
+                cx.reduce_motion(),
+            ))
         }
         None if !view.error.is_empty() => {
             children.push(centered(&view.error, true, view, &theme, cx))

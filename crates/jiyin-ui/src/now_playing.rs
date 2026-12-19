@@ -1565,7 +1565,7 @@ fn comments_pane(
             .map(|comment| comment_row(comment, theme, lang, now_ms, can_like, cx))
             .collect();
         if loading {
-            rows.extend(crate::skeleton::comments(2));
+            rows.extend(crate::skeleton::comments(2, cx.reduce_motion()));
         } else if !err.is_empty() {
             rows.push(
                 h_flex()
@@ -1642,7 +1642,7 @@ fn comments_pane(
                 .pr(px(8.))
                 .pb(px(48.))
                 .overflow_y_scrollbar()
-                .children(crate::skeleton::comments(6)),
+                .children(crate::skeleton::comments(6, cx.reduce_motion())),
         );
     } else if !err.is_empty() {
         column = column.child(
@@ -1948,7 +1948,7 @@ fn lyrics_pane(
     }
     // While the lyrics are on their way, the lines stand in as blocks.
     if snapshot.track.is_some() && !snapshot.lyrics_loaded {
-        return crate::skeleton::lyrics();
+        return crate::skeleton::lyrics(cx.reduce_motion());
     }
     let Some(lines) = snapshot.lyrics.clone() else {
         return message(i18n::tr(lang, "Lyrics will show here."));
@@ -2104,7 +2104,7 @@ fn stage(
                 .px(px(48.))
                 .child(quiet_card(&comment, lang, text, (width * 0.6).min(760.), cx))
         }
-        None => stage_words(snapshot, lang, width, style, sparks, accent),
+        None => stage_words(snapshot, lang, width, style, sparks, accent, cx.reduce_motion()),
     };
     v_flex()
         .flex_1()
@@ -2235,6 +2235,7 @@ fn stage_words(
     style: StageStyle,
     sparks: bool,
     accent: Hsla,
+    motion: bool,
 ) -> Div {
     let area = v_flex().flex_1().min_h_0().w_full();
     // While the lyrics are on their way, blocks stand in for the words.
@@ -2243,7 +2244,7 @@ fn stage_words(
         return area
             .items_center()
             .justify_center()
-            .child(crate::skeleton::stage_skeleton(font, width));
+            .child(crate::skeleton::stage_skeleton(font, width, motion));
     }
     let lines = snapshot.lyrics.as_ref().filter(|lines| !lines.is_empty());
     let Some(lines) = lines else {
