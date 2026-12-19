@@ -766,6 +766,46 @@ fn plugin_card(
     }
     about.push(h_flex().min_w_0().children(from_line).into_any_element());
     let id = info.id.clone();
+    if enabled && view.needs_setup.get(index).copied().unwrap_or(false) {
+        let reason = view.setup_reason.get(index).cloned().unwrap_or_default();
+        let notice = if !reason.is_empty() {
+            reason
+        } else {
+            let empty: Vec<String> = info
+                .settings
+                .iter()
+                .filter(|setting| source.setting(&setting.key).trim().is_empty())
+                .map(|setting| setting.label.clone())
+                .collect();
+            if !empty.is_empty() {
+                i18n::fill_in_for_work(lang, &empty.join(", "))
+            } else {
+                i18n::needs_setup(lang, &info.name)
+            }
+        };
+        about.push(
+            h_flex()
+                .gap(px(6.))
+                .items_start()
+                .mt(px(2.))
+                .child(
+                    div()
+                        .size(px(6.))
+                        .rounded(px(3.))
+                        .flex_shrink_0()
+                        .mt(px(5.))
+                        .bg(theme.primary),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(1.4))
+                        .text_color(theme.primary)
+                        .child(notice),
+                )
+                .into_any_element(),
+        );
+    }
     if let Some(err) = view.plugin_update_errors.get(&id) {
         about.push(
             div()

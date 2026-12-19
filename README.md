@@ -394,3 +394,9 @@ derivative work and is distributed under the same license.
   the plugin, off plugins fade their tile and about, hide their permissions and settings, leave the
   player, and disappear from the sidebar's source list, kept in the settings as `disabledPlugins`;
   turning the active one off moves to another source, and the last one on cannot be turned off — done.
+
+- M79: a plugin that needs setting up saying so, as `problem`, `setupNotice` and `pluginFrame` in
+  `sources.go`, `ui_settings.go` and `ui_plugins.go` do: a page saying `ErrSetup` marks the plugin,
+  keeps what it asked for, opens the Plugins page the first time and says it needs setting up on its
+  page; the plugin card shows a dot and what it asked for, or the settings still empty, or that it
+  needs setting up, and the mark clears once a page loads — done.

@@ -575,6 +575,26 @@ pub fn update_to(language: Language, version: &str) -> String {
     }
 }
 
+/// Saying a plugin needs setting up before it works, as
+/// `Tf("%s needs setting up first", name)` writes it.
+pub fn needs_setup(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("{name} 需要先进行设置")
+    } else {
+        format!("{name} needs setting up first")
+    }
+}
+
+/// Saying which settings are still empty, as
+/// `Tf("Fill in %s for it to work", labels)` writes it.
+pub fn fill_in_for_work(language: Language, labels: &str) -> String {
+    if language == Language::Chinese {
+        format!("填写{labels}后才能使用")
+    } else {
+        format!("Fill in {labels} for it to work")
+    }
+}
+
 /// The switch that turns a plugin on or off, as `Tf("Enable %s", name)`
 /// labels it.
 pub fn enable_plugin(language: Language, name: &str) -> String {

@@ -284,6 +284,12 @@ pub struct AppView {
     /// A source said it needs the listener to sign in for what was asked.
     pub(crate) needs_sign_in: Vec<bool>,
     asked_sign_in: Vec<bool>,
+    /// The sources that last said they need setting up, what they said was
+    /// wanted, and whether the Plugins page was opened for it, as
+    /// `needsSetup`, `setupReason` and `askedSetup` in `sources.go` hold them.
+    pub(crate) needs_setup: Vec<bool>,
+    pub(crate) setup_reason: Vec<String>,
+    asked_setup: Vec<bool>,
     /// The sign-in dialog, when it is open, and which try it shows.
     sign_in: Option<SignInDialog>,
     sign_in_gen: u64,
@@ -739,6 +745,9 @@ impl AppView {
             account_open: false,
             needs_sign_in: vec![false; source_count],
             asked_sign_in: vec![false; source_count],
+            needs_setup: vec![false; source_count],
+            setup_reason: vec![String::new(); source_count],
+            asked_setup: vec![false; source_count],
             sign_in: None,
             sign_in_gen: 0,
             naming: None,
@@ -3909,6 +3918,9 @@ impl AppView {
         remove_at(&mut self.account_busy, index);
         remove_at(&mut self.needs_sign_in, index);
         remove_at(&mut self.asked_sign_in, index);
+        remove_at(&mut self.needs_setup, index);
+        remove_at(&mut self.setup_reason, index);
+        remove_at(&mut self.asked_setup, index);
         let mut fields = Vec::new();
         let mut subs = Vec::new();
         for (mut field, sub) in self
@@ -4002,6 +4014,9 @@ impl AppView {
                 self.account_busy.push(false);
                 self.needs_sign_in.push(false);
                 self.asked_sign_in.push(false);
+                self.needs_setup.push(false);
+                self.setup_reason.push(String::new());
+                self.asked_setup.push(false);
                 index
             }
         };
@@ -4374,21 +4389,45 @@ impl AppView {
                 match result {
                     Ok(page) => {
                         view.page = Some(page);
+                        if let Some(needs) = view.needs_setup.get_mut(view.active) {
+                            *needs = false;
+                        }
+                        if let Some(reason) = view.setup_reason.get_mut(view.active) {
+                            reason.clear();
+                        }
                         // The hearts on it wait on the source, which is asked
                         // once the page is there to point them out.
                         view.ask_page_likes(cx);
                     }
                     Err(error) => {
-                        if error.kind() == SourceErrorKind::SignIn {
-                            if let Some(needs) = view.needs_sign_in.get_mut(view.active) {
+                        let index = view.active;
+                        if error.kind() == SourceErrorKind::Setup {
+                            if let Some(needs) = view.needs_setup.get_mut(index) {
                                 *needs = true;
                             }
-                            if !view.asked_sign_in[view.active] {
-                                view.asked_sign_in[view.active] = true;
-                                let index = view.active;
+                            if let Some(reason) = view.setup_reason.get_mut(index) {
+                                *reason = error.reason_text().to_string();
+                            }
+                            let reason = error.reason_text().to_string();
+                            let name = view.infos[index].name.clone();
+                            view.error = if reason.is_empty() {
+                                i18n::needs_setup(view.lang, &name)
+                            } else {
+                                reason
+                            };
+                            if !view.asked_setup[index] {
+                                view.asked_setup[index] = true;
+                                view.go(Route::Plugins, cx);
+                            }
+                        } else if error.kind() == SourceErrorKind::SignIn {
+                            if let Some(needs) = view.needs_sign_in.get_mut(index) {
+                                *needs = true;
+                            }
+                            if !view.asked_sign_in[index] {
+                                view.asked_sign_in[index] = true;
                                 view.prompt_sign_in(index, cx);
                             }
-                            let name = view.infos[view.active].name.clone();
+                            let name = view.infos[index].name.clone();
                             view.error = i18n::sign_in_to_see(view.lang, &name);
                         } else {
                             view.error = error.reason_text().to_string();
