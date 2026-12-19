@@ -36,7 +36,11 @@ pub fn album(
         pill(
             "album-save",
             if saved { IconName::Check } else { IconName::Plus },
-            if saved { view.t("Saved") } else { view.t("Save") },
+            if saved {
+                view.t("Saved")
+            } else {
+                i18n::save_to_library(view.lang)
+            },
             ink,
             hover,
             cx,
@@ -233,6 +237,26 @@ pub fn playlist(
     }
     about.push(i18n::song_count(view.lang, page.tracks.len()));
     let about = about.join(" · ");
+    // As `playlistHeader` in `ui_pages.go` puts it beside the play buttons.
+    let save = view.savable(page).then(|| {
+        let saved = view.is_saved(page);
+        let ink = theme.foreground;
+        let hover = theme.muted_foreground.opacity(0.12);
+        let playlist = page.clone();
+        pill(
+            "playlist-save",
+            if saved { IconName::Check } else { IconName::Plus },
+            if saved {
+                view.t("Saved")
+            } else {
+                i18n::save_to_library(view.lang)
+            },
+            ink,
+            hover,
+            cx,
+            move |view, cx| view.toggle_saved(playlist.clone(), cx),
+        )
+    });
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(detail_header(
         view.t("Playlist"),
@@ -242,7 +266,7 @@ pub fn playlist(
         None,
         &about,
         page.description.as_deref(),
-        None,
+        save,
         &page.tracks,
         26.,
         view,
@@ -424,8 +448,8 @@ fn detail_header(
         .into_any_element()
 }
 
-/// A round button of MyGo's size that saves an album or follows an artist,
-/// as `pillButton` in `ui_kit.go` draws one.
+/// A round button of MyGo's size that saves a playlist or an album, or
+/// follows an artist, as `pillButton` in `ui_kit.go` draws one.
 fn pill(
     id: &'static str,
     icon: IconName,
@@ -433,7 +457,7 @@ fn pill(
     ink: Hsla,
     hover: Hsla,
     cx: &mut Context<AppView>,
-    act: fn(&mut AppView, &mut Context<AppView>),
+    act: impl Fn(&mut AppView, &mut Context<AppView>) + 'static,
 ) -> AnyElement {
     div()
         .id(id)

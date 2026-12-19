@@ -128,3 +128,9 @@ derivative work and is distributed under the same license.
   shows the new name at once and puts it back if the source refuses, and Delete Playlist…, which
   asks first and leaves its page and comes back if refused; Escape or Cancel puts either dialog
   away — done.
+- M32: saving and unsaving others' playlists — a playlist the listener didn't make shows Save
+  beside its play buttons where the source keeps saved playlists, and clicking it saves it at once
+  first among the sidebar's saved playlists, reads Saved on its page, and asks the source, which
+  puts it back with the failed toast if it refuses; right-clicking a saved playlist in the sidebar
+  offers Remove from Saved, which takes it out of the sidebar and off its page and asks the
+  source, putting it back if refused — done.

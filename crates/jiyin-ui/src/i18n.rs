@@ -59,6 +59,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "No albums" => "暂无专辑",
         "Save" => "保存",
         "Saved" => "已收藏",
+        "Remove from Saved" => "取消收藏",
+        "Removed from Saved" => "已取消收藏",
         "Follow" => "关注",
         "Following" => "已关注",
         "Appearance" => "外观",
@@ -104,6 +106,16 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't rename the playlist. Try again later." => "重命名失败，请稍后再试",
         "Couldn't delete the playlist. Try again later." => "删除失败，请稍后再试",
         _ => key,
+    }
+}
+
+/// The button that adds a playlist or an album to the listener's library, as
+/// `TC("Save", "library")` writes it: keeping a name is another word.
+pub fn save_to_library(language: Language) -> &'static str {
+    if language == Language::Chinese {
+        "收藏"
+    } else {
+        "Save"
     }
 }
 

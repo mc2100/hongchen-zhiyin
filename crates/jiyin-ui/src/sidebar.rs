@@ -651,6 +651,7 @@ fn playlist_list(
     }
     let can_rename = view.sources[view.active].can("renamePlaylist");
     let can_delete = view.sources[view.active].can("deletePlaylist");
+    let can_save = view.sources[view.active].can("savePlaylist");
     for playlist in lists {
         let route = Route::Playlist(playlist.id.clone());
         let selected = view.route == route && !view.now_playing;
@@ -658,10 +659,15 @@ fn playlist_list(
         let id = SharedString::from(format!("playlist-{id}-{}", playlist.id));
         let name = playlist.name.clone();
         let image = playlist.image_url.clone();
-        let menu = (playlist.mine
-            && !playlist.fixed
-            && (can_rename || can_delete))
-            .then(|| playlist_menu(playlist, view, cx));
+        let menu: Option<
+            Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
+        > = if playlist.mine && !playlist.fixed && (can_rename || can_delete) {
+            Some(Box::new(playlist_menu(playlist, view, cx)))
+        } else if !playlist.mine && can_save {
+            Some(Box::new(saved_menu(playlist, view, cx)))
+        } else {
+            None
+        };
         let cover = match image.as_deref().filter(|url| !url.is_empty()) {
             Some(url) => img(crate::artwork(url))
                 .size(px(22.))
@@ -696,7 +702,9 @@ fn playlist_list(
             .child(div().truncate().child(name))
             .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)));
         children.push(match menu {
-            Some(menu) => row.context_menu(menu).into_any_element(),
+            Some(menu) => row
+                .context_menu(move |built, window, cx| menu(built, window, cx))
+                .into_any_element(),
             None => row.into_any_element(),
         });
     }
@@ -750,6 +758,29 @@ fn playlist_menu(
             );
         }
         menu
+    }
+}
+
+/// What can be done with a playlist the listener saved from someone else,
+/// from the sidebar, as `myPlaylists` in `ui_account.go` offers.
+fn saved_menu(
+    playlist: &Playlist,
+    view: &AppView,
+    cx: &mut Context<AppView>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    let lang = view.lang;
+    let playlist = playlist.clone();
+    let weak = cx.entity().downgrade();
+    move |menu: PopupMenu, _, _| {
+        let playlist = playlist.clone();
+        let weak = weak.clone();
+        menu.item(
+            PopupMenuItem::new(i18n::tr(lang, "Remove from Saved")).on_click(
+                move |_, _, cx| {
+                    let _ = weak.update(cx, |view, cx| view.toggle_saved(playlist.clone(), cx));
+                },
+            ),
+        )
     }
 }
 

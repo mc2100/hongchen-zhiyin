@@ -129,6 +129,9 @@ pub struct AppView {
     pub(crate) mine_collapsed: bool,
     pub(crate) saved_collapsed: bool,
     lists_generation: u64,
+    /// The playlists others made whose saving or unsaving is on its way, so
+    /// one is not asked for twice at once.
+    saving_playlists: HashSet<String>,
     /// The songs each source's listener likes, by the song's ID at it. A song
     /// missing from the map is not liked: one not yet asked about shows the
     /// same until the source answers.
@@ -338,6 +341,7 @@ impl AppView {
             mine_collapsed: false,
             saved_collapsed: false,
             lists_generation: 0,
+            saving_playlists: HashSet::new(),
             liked: vec![HashMap::new(); source_count],
             like_asked: vec![HashSet::new(); source_count],
             _appearance: appearance,
@@ -624,6 +628,115 @@ impl AppView {
                         view.t("Unfollowed")
                     };
                     view.toast(message, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether the listener may save the playlist `playlist`: anyone's but
+    /// their own, with a source that keeps saved playlists, as `savable` in
+    /// `ui_playlistedit.go` answers.
+    pub(crate) fn savable(&self, playlist: &Playlist) -> bool {
+        self.sources
+            .get(self.active)
+            .is_some_and(|source| source.can("savePlaylist"))
+            && !playlist.mine
+            && !self
+                .playlists
+                .iter()
+                .any(|list| list.mine && list.id == playlist.id)
+    }
+
+    /// Whether the listener saved `playlist`, as its page or the sidebar says,
+    /// as `isSaved` in `ui_playlistedit.go` answers.
+    pub(crate) fn is_saved(&self, playlist: &Playlist) -> bool {
+        playlist.saved
+            || self
+                .playlists
+                .iter()
+                .any(|list| !list.mine && list.id == playlist.id)
+    }
+
+    /// Saves the playlist `playlist` for the listener, or unsaves it: at once
+    /// in the app, on its page and in the sidebar, and then with the source,
+    /// going back if it refuses, as `toggleSaved` in `ui_playlistedit.go` does.
+    pub(crate) fn toggle_saved(&mut self, playlist: Playlist, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if !self.savable(&playlist) {
+            return;
+        }
+        let id = playlist.id.clone();
+        if !self.saving_playlists.insert(id.clone()) {
+            return;
+        }
+        let save = !self.is_saved(&playlist);
+        if let Some(PageData::Playlist(page)) = &mut self.page {
+            if page.id == id {
+                page.saved = save;
+            }
+        }
+        // Where it was among the playlists others made, to put it back there.
+        let was = self
+            .playlists
+            .iter()
+            .position(|list| list.id == id && !list.mine);
+        self.playlists
+            .retain(|list| !(list.id == id && !list.mine));
+        if save {
+            let mut made = playlist.clone();
+            made.mine = false;
+            made.saved = true;
+            // As `setSaved` leaves it: on the app alone until asked for, with
+            // no songs of its own, first among the playlists saved.
+            made.tracks.clear();
+            let at = self
+                .playlists
+                .iter()
+                .position(|list| !list.mine)
+                .unwrap_or(self.playlists.len());
+            self.playlists.insert(at, made);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent = id.clone();
+            let result = cx
+                .background_spawn(async move { source.save_playlist(&sent, save) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.saving_playlists.remove(&id);
+                match result {
+                    Ok(()) => {
+                        let message = if save {
+                            view.t("Saved")
+                        } else {
+                            view.t("Removed from Saved")
+                        };
+                        view.toast(message, cx);
+                    }
+                    Err(_) => {
+                        if let Some(PageData::Playlist(page)) = &mut view.page {
+                            if page.id == id {
+                                page.saved = !save;
+                            }
+                        }
+                        if save {
+                            view.playlists
+                                .retain(|list| !(list.id == id && !list.mine));
+                        } else if let Some(at) = was {
+                            let mut back = playlist.clone();
+                            back.mine = false;
+                            back.saved = true;
+                            back.tracks.clear();
+                            let at = at.min(view.playlists.len());
+                            view.playlists.insert(at, back);
+                        }
+                        let message = view.t("That didn't work. Try again later.");
+                        view.toast(message, cx);
+                    }
                 }
             })
             .ok();
