@@ -387,6 +387,13 @@ pub struct AppView {
     /// in MyGo's app hold them.
     row_bars: crate::bars::BarState,
     daily_bars: crate::bars::BarState,
+    /// Whether the pointer is over the daily card, and how far its covers
+    /// have fanned out, from 0 to 1, with the speed they move at and which
+    /// spring is the latest, as `fanned` and `stackSpring` in `ui_daily.go`.
+    pub(crate) daily_hovered: bool,
+    pub(crate) daily_fan: f32,
+    daily_fan_v: f32,
+    daily_fan_gen: u64,
     pub(crate) plugin_scroll_anchor: ScrollAnchor,
     pub(crate) plugin_marked: Option<String>,
     pub(crate) plugin_reveal: bool,
@@ -892,6 +899,10 @@ impl AppView {
             scroll_edges: (false, false),
             row_bars: crate::bars::BarState::default(),
             daily_bars: crate::bars::BarState::default(),
+            daily_hovered: false,
+            daily_fan: 0.0,
+            daily_fan_v: 0.0,
+            daily_fan_gen: 0,
             plugin_scroll_anchor,
             plugin_marked: None,
             plugin_reveal: false,
@@ -4757,6 +4768,53 @@ impl AppView {
         cx.notify();
     }
 
+    /// The pointer entering or leaving the daily card fans its covers out
+    /// or back in on a spring, as hovering it does in `ui_daily.go`; with
+    /// Reduce Motion on, they stay put.
+    pub(crate) fn set_daily_hovered(
+        &mut self,
+        hovered: bool,
+        reduce_motion: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.daily_hovered == hovered {
+            return;
+        }
+        self.daily_hovered = hovered;
+        if reduce_motion {
+            self.daily_fan = 0.0;
+            self.daily_fan_v = 0.0;
+            self.daily_fan_gen += 1;
+            cx.notify();
+            return;
+        }
+        self.daily_fan_gen += 1;
+        let generation = self.daily_fan_gen;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.daily_fan_gen != generation {
+                        return false;
+                    }
+                    let target = if view.daily_hovered { 1.0 } else { 0.0 };
+                    let (value, velocity) =
+                        crate::home::fan_step(view.daily_fan, view.daily_fan_v, target, 0.016);
+                    view.daily_fan = value;
+                    view.daily_fan_v = velocity;
+                    cx.notify();
+                    value != target || velocity != 0.0
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
     /// Steps the equalizers toward the spectrum of what plays, and tells
     /// what a row or the daily card's button draws.
     pub(crate) fn row_bars(&self) -> [f32; crate::bars::BARS] {
@@ -6696,6 +6754,32 @@ pub(crate) fn window_controls(
 mod tests {
     use super::{np_covers, page_extra, scroll_edges};
     use crate::Route;
+
+    #[test]
+    fn the_daily_covers_fan_out_with_a_bounce_and_settle() {
+        let mut value = 0.0;
+        let mut velocity = 0.0;
+        let mut peak: f32 = 0.0;
+        for _ in 0..90 {
+            let (next, speed) = crate::home::fan_step(value, velocity, 1.0, 0.016);
+            value = next;
+            velocity = speed;
+            peak = peak.max(value);
+        }
+        // It opens past where it rests, as a bounce does, then settles.
+        assert!(peak > 1.0, "peak {peak}");
+        assert!(peak < 1.3, "peak {peak}");
+        assert_eq!((value, velocity), (1.0, 0.0));
+        // Leaving brings it back in to rest.
+        let mut value = 1.0;
+        let mut velocity = 0.0;
+        for _ in 0..120 {
+            let (next, speed) = crate::home::fan_step(value, velocity, 0.0, 0.016);
+            value = next;
+            velocity = speed;
+        }
+        assert_eq!((value, velocity), (0.0, 0.0));
+    }
 
     #[test]
     fn now_playing_covers_the_page_only_when_open_all_the_way_and_at_rest() {

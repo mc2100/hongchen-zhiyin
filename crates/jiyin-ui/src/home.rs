@@ -782,6 +782,22 @@ fn daily_cover(songs: &[Track]) -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
+/// Steps the daily card's fanned covers toward `target` by `dt` seconds on
+/// a spring of Go's shape (600 ms, a gentle bounce), returning the new
+/// openness and speed, settled exactly once close enough.
+pub(crate) fn fan_step(value: f32, velocity: f32, target: f32, dt: f32) -> (f32, f32) {
+    let dt = dt.clamp(0.0, 0.032);
+    let stiffness = 140.;
+    let damping = 14.;
+    let force = (target - value) * stiffness - velocity * damping;
+    let next_velocity = velocity + force * dt;
+    let next_value = (value + next_velocity * dt).clamp(-0.2, 1.3);
+    if (target - next_value).abs() < 0.001 && next_velocity.abs() < 0.01 {
+        return (target, 0.0);
+    }
+    (next_value, next_velocity)
+}
+
 /// The card that leads Home when its first section has songs, as `featureCard`
 /// in `ui_daily.go` draws it: the songs' first cover in its colors, the day's
 /// date set huge and faint behind them, the songs listed between on wide
@@ -1165,14 +1181,15 @@ fn feature_card(
     if show_stack {
         let mut stack: Vec<AnyElement> = Vec::new();
         let last = songs.len().saturating_sub(1).min(2);
+        let fan = view.daily_fan.max(0.0);
         for i in (1..=last).rev() {
             let size = SLEEVE_SIZE - 18. * i as f32;
             let cover = daily_cover(std::slice::from_ref(&songs[i]));
             stack.push(
                 div()
                     .absolute()
-                    .left(px(SLEEVE_LEFT - 30. * i as f32))
-                    .top(px((SLEEVE_SIZE - size) / 2.))
+                    .left(px(SLEEVE_LEFT - 30. * i as f32 - 10. * i as f32 * fan))
+                    .top(px((SLEEVE_SIZE - size) / 2. - 2. * fan))
                     .size(px(size))
                     .rounded(px(10.))
                     .opacity(1. - 0.12 * i as f32)
@@ -1272,7 +1289,7 @@ fn feature_card(
             div()
                 .absolute()
                 .left(px(SLEEVE_LEFT))
-                .top(px(0.))
+                .top(px(-3. * fan))
                 .size(px(SLEEVE_SIZE))
                 .rounded(px(12.))
                 .shadow(vec![BoxShadow::new(px(0.), px(16.), crate::sidebar::ink(0, 0, 0, 0.5))
@@ -1327,6 +1344,9 @@ fn feature_card(
         .border_1()
         .border_color(daily_white(0.08))
         .hover(|card| card.border_color(daily_white(0.18)))
+        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+            view.set_daily_hovered(*hovered, cx.reduce_motion(), cx);
+        }))
         .bg(linear_gradient(
             100.,
             linear_color_stop(deep, 0.),
