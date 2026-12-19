@@ -60,7 +60,8 @@ pub struct Snapshot {
     pub at: i32,
     /// What the listener wants: false while paused.
     pub playing: bool,
-    /// The current track is on its way: loading, or waiting for a radio.
+    /// The current track is on its way: loading, waiting for a radio, or
+    /// waiting for the next of its bytes after a seek past what has come in.
     pub loading: bool,
     /// The current track has loaded and can play.
     pub ready: bool,
@@ -281,6 +282,8 @@ impl Player {
         }
     }
 
+    /// Moves to `position`. Playing, it pauses for the jump and plays again
+    /// once there, so the output fades rather than clicking.
     pub fn seek(&self, position: Duration) {
         self.send(engine::Command::Seek(position));
     }

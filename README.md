@@ -525,3 +525,9 @@ derivative work and is distributed under the same license.
   pause ramps the level down over 180 ms before pausing the output, resume ramps it
   back up over 260 ms, and a session picked up from its middle fades in from silence;
   the listener's volume and the track's gain ride on the faded level — done.
+
+- M101: seeking lands without a click and says when it's buffering, as `player.go` and `starved.go` do:
+  playing, a jump pauses the output for 30 ms before landing and plays again once there, its
+  position showing where it's going meanwhile; the stream that plays is timed, and a read or
+  seek that waits 250 ms on bytes not yet downloaded makes the player report `loading` until
+  the wait is over — done.

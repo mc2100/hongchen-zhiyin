@@ -12,11 +12,23 @@ use jiyin_core::{
 };
 use jiyin_lyrics::{from_source, Line};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+
+/// How long a seek waits for what plays to pause before landing, which the
+/// output fades over a few milliseconds, rather than clicking.
+const SEEK_GAP: Duration = Duration::from_millis(30);
+
+/// How long the stream playing may wait for its download before the player
+/// says it's buffering: decoding takes milliseconds, and it's asked for more
+/// only as there's room for it, so a call this long waits on bytes that
+/// haven't come in, after a seek past them, or from a network slower than
+/// the song.
+const STARVED_AFTER: Duration = Duration::from_millis(250);
 
 /// What the views ask of the engine.
 pub(crate) enum Command {
@@ -44,6 +56,11 @@ pub(crate) enum Command {
     Jump(usize),
     Toggle,
     Seek(Duration),
+    SeekLanded {
+        gen: u64,
+    },
+    /// Something waited on the stream long enough to say it's buffering.
+    Wake,
     SetVolume(f32),
     SetQuality(String),
     SetNormalize(bool),
@@ -87,8 +104,73 @@ pub(crate) struct RemoteProblem {
 
 /// A track's audio, open and ready to append to the output.
 pub(crate) struct Loaded {
-    decoder: rodio::Decoder<Audio>,
+    decoder: rodio::Decoder<Watched>,
     stream: Stream,
+    watch: Arc<WatchState>,
+}
+
+/// The stream that plays, timing what it's asked, for what said it's
+/// buffering to say so no more once the wait is over.
+pub(crate) struct WatchState {
+    epoch: Instant,
+    /// When the call on its way began, in nanoseconds since `epoch`, or 0.
+    since: AtomicU64,
+    tx: Sender<Command>,
+}
+
+impl WatchState {
+    fn new(tx: Sender<Command>) -> Self {
+        Self {
+            epoch: Instant::now(),
+            since: AtomicU64::new(0),
+            tx,
+        }
+    }
+
+    fn begin(&self) -> u64 {
+        let at = self.epoch.elapsed().as_nanos() as u64;
+        let at = at.max(1);
+        self.since.store(at, Ordering::Relaxed);
+        at
+    }
+
+    fn end(&self, started: u64) {
+        self.since.store(0, Ordering::Relaxed);
+        if self.epoch.elapsed().as_nanos() as u64 - started >= STARVED_AFTER.as_nanos() as u64 {
+            let _ = self.tx.send(Command::Wake);
+        }
+    }
+
+    fn starved(&self) -> bool {
+        let since = self.since.load(Ordering::Relaxed);
+        since != 0
+            && self.epoch.elapsed().as_nanos() as u64 - since >= STARVED_AFTER.as_nanos() as u64
+    }
+}
+
+/// A stream as it plays, timed for how long its calls wait on bytes that
+/// haven't come in.
+pub(crate) struct Watched {
+    inner: Audio,
+    watch: Arc<WatchState>,
+}
+
+impl Read for Watched {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let started = self.watch.begin();
+        let result = self.inner.read(buf);
+        self.watch.end(started);
+        result
+    }
+}
+
+impl Seek for Watched {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let started = self.watch.begin();
+        let result = self.inner.seek(from);
+        self.watch.end(started);
+        result
+    }
 }
 
 /// The sound of a song: a file on disk, or bytes still coming in.
@@ -172,7 +254,8 @@ pub(crate) struct Engine {
     order_arc: Arc<Vec<usize>>,
     tx: Sender<Command>,
     sink: Option<rodio::MixerDeviceSink>,
-    out: Option<rodio::Player>,
+    out: Option<Arc<rodio::Player>>,
+    watch: Option<Arc<WatchState>>,
     mode: Mode,
     gen: u64,
     playing: bool,
@@ -183,8 +266,10 @@ pub(crate) struct Engine {
     fade: Fader,
     /// A pause faded out: stop the output once the fade ends.
     fade_stops: bool,
-    /// A seek playing paused and is on its way: position is where it goes.
+    /// A seek is on its way: position is where it goes.
     seeking: bool,
+    seek_to: Duration,
+    seek_gen: u64,
     stream: Option<Stream>,
     pending: Duration,
     lyrics: Option<Arc<Vec<Line>>>,
@@ -232,6 +317,7 @@ impl Engine {
             tx,
             sink: None,
             out: None,
+            watch: None,
             mode: Mode::Idle,
             gen: 0,
             playing: false,
@@ -242,6 +328,8 @@ impl Engine {
             fade: Fader::default(),
             fade_stops: false,
             seeking: false,
+            seek_to: Duration::ZERO,
+            seek_gen: 0,
             stream: None,
             pending: Duration::ZERO,
             lyrics: None,
@@ -362,6 +450,8 @@ impl Engine {
             }
             Command::Toggle => self.toggle(),
             Command::Seek(position) => self.seek(position),
+            Command::SeekLanded { gen } => self.seek_landed(gen),
+            Command::Wake => {}
             Command::SetVolume(volume) => self.set_volume(volume),
             Command::SetQuality(quality) => self.quality = quality,
             Command::SetNormalize(on) => {
@@ -475,6 +565,7 @@ impl Engine {
                 }
                 self.gain = norm_gain(&loaded.stream);
                 self.stream = Some(loaded.stream);
+                self.watch = Some(loaded.watch);
                 self.mode = Mode::Local;
                 // From its middle, as a session picked up again, it fades in.
                 let from_middle = self.pending > Duration::ZERO;
@@ -507,7 +598,7 @@ impl Engine {
     fn open_sink(&mut self) -> bool {
         match rodio::DeviceSinkBuilder::open_default_sink() {
             Ok(sink) => {
-                self.out = Some(rodio::Player::connect_new(sink.mixer()));
+                self.out = Some(Arc::new(rodio::Player::connect_new(sink.mixer())));
                 self.sink = Some(sink);
                 true
             }
@@ -525,9 +616,12 @@ impl Engine {
         if let Some(out) = self.out.take() {
             out.stop();
         }
+        self.watch = None;
         self.mode = Mode::Idle;
         self.fade.attach(1.0);
         self.fade_stops = false;
+        self.seeking = false;
+        self.seek_gen += 1;
     }
 
     fn source_of(&self, track: &Track) -> Option<Arc<dyn Source>> {
@@ -575,7 +669,7 @@ impl Engine {
         std::thread::Builder::new()
             .name("jiyin-load".into())
             .spawn(move || {
-                let result = open_audio(source.as_ref(), &track, &quality, &cache);
+                let result = open_audio(source.as_ref(), &track, &quality, &cache, tx.clone());
                 let _ = tx.send(Command::Loaded {
                     gen,
                     result,
@@ -850,10 +944,47 @@ impl Engine {
             self.sync();
             return;
         }
-        if let Some(out) = &self.out {
-            let _ = out.try_seek(position);
-        } else {
+        let Some(out) = self.out.clone() else {
             self.pending = position;
+            self.sync();
+            return;
+        };
+        let was_seeking = self.seeking;
+        self.seek_gen += 1;
+        let gen = self.seek_gen;
+        self.seeking = true;
+        self.seek_to = position;
+        // Paused, it jumps at once; playing, it pauses for the jump, so the
+        // output fades over a few milliseconds rather than clicking.
+        let gap = if out.is_paused() && !was_seeking {
+            Duration::ZERO
+        } else {
+            out.pause();
+            SEEK_GAP
+        };
+        let tx = self.tx.clone();
+        std::thread::Builder::new()
+            .name("jiyin-seek".into())
+            .spawn(move || {
+                if !gap.is_zero() {
+                    std::thread::sleep(gap);
+                }
+                let _ = out.try_seek(position);
+                let _ = tx.send(Command::SeekLanded { gen });
+            })
+            .ok();
+        self.sync();
+    }
+
+    fn seek_landed(&mut self, gen: u64) {
+        if gen != self.seek_gen {
+            return;
+        }
+        self.seeking = false;
+        if let Some(out) = &self.out {
+            if self.playing || !self.fade.silent() {
+                out.play();
+            }
         }
         self.sync();
     }
@@ -1250,6 +1381,7 @@ impl Engine {
                 Some(remote) if remote.started => remote.position_at(Instant::now()),
                 _ => self.pending,
             },
+            Mode::Local if self.seeking => self.seek_to,
             Mode::Local => self
                 .out
                 .as_ref()
@@ -1280,7 +1412,9 @@ impl Engine {
         snapshot.order = self.order_arc.clone();
         snapshot.at = self.queue.at();
         snapshot.playing = self.playing;
-        snapshot.loading = self.loading || self.awaiting;
+        snapshot.loading = self.loading
+            || self.awaiting
+            || self.watch.as_ref().is_some_and(|watch| watch.starved());
         snapshot.ready = self.mode == Mode::Local && self.out.is_some()
             || self.remote.as_ref().map(|r| r.started).unwrap_or(false);
         snapshot.position = position;
@@ -1301,6 +1435,7 @@ fn open_audio(
     track: &Track,
     quality: &str,
     cache: &Cache,
+    tx: Sender<Command>,
 ) -> Result<Loaded, SourceError> {
     let stream = source.stream(&track.id, quality)?;
     let audio = match file_path(&stream.url) {
@@ -1349,7 +1484,12 @@ fn open_audio(
         }
     };
     let byte_len = audio.byte_len();
-    let mut builder = rodio::Decoder::<Audio>::builder().with_data(audio);
+    let watch = Arc::new(WatchState::new(tx));
+    let watched = Watched {
+        inner: audio,
+        watch: watch.clone(),
+    };
+    let mut builder = rodio::Decoder::<Watched>::builder().with_data(watched);
     if let Some(byte_len) = byte_len {
         builder = builder.with_byte_len(byte_len);
     }
@@ -1357,7 +1497,11 @@ fn open_audio(
     let decoder = builder
         .build()
         .map_err(|error| SourceError::message(error.to_string()))?;
-    Ok(Loaded { decoder, stream })
+    Ok(Loaded {
+        decoder,
+        stream,
+        watch,
+    })
 }
 
 /// The path of a `file://` URL, if it is one.
@@ -1402,4 +1546,75 @@ fn norm_gain(stream: &Stream) -> f32 {
         gain = gain.min(1.0 / stream.peak);
     }
     gain as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A call that waits past the threshold for bytes says it's buffering,
+    // until the wait is over, as the stream of `starved.go` does.
+    #[test]
+    fn a_call_waiting_past_the_threshold_says_it_is_buffering() {
+        let (tx, rx) = mpsc::channel();
+        let watch = WatchState::new(tx);
+        assert!(!watch.starved());
+        let started = watch.begin();
+        std::thread::sleep(Duration::from_millis(20));
+        watch.end(started);
+        assert!(!watch.starved());
+        assert!(rx.try_recv().is_err());
+        let started = watch.begin();
+        std::thread::sleep(STARVED_AFTER + Duration::from_millis(60));
+        assert!(watch.starved());
+        watch.end(started);
+        assert!(!watch.starved());
+        assert!(matches!(rx.try_recv(), Ok(Command::Wake)));
+    }
+
+    fn stand_in_engine(dir: &std::path::Path) -> (Engine, Receiver<Command>, Arc<RwLock<Snapshot>>) {
+        let shared = Arc::new(RwLock::new(Snapshot::default()));
+        let (tx, rx) = mpsc::channel();
+        let engine = Engine::new(
+            shared.clone(),
+            Arc::new(|_| None),
+            Cache::new(dir),
+            tx,
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        (engine, rx, shared)
+    }
+
+    // A seek shows where it goes until the jump lands, off the engine's
+    // thread, and one overtaken by a later seek doesn't land it.
+    #[test]
+    fn a_seek_shows_where_it_goes_until_it_lands() {
+        let dir = std::env::temp_dir().join(format!("jiyin-engine-test-{}", std::process::id()));
+        let (mut engine, rx, _) = stand_in_engine(&dir);
+        // A player with nothing appended, standing in for the output.
+        engine.out = Some(Arc::new(rodio::Player::new().0));
+        engine.mode = Mode::Local;
+        engine.playing = true;
+        engine.seek(Duration::from_secs(90));
+        assert!(engine.seeking);
+        assert_eq!(engine.position(), Duration::from_secs(90));
+        let mut landed = None;
+        for _ in 0..200 {
+            if let Ok(Command::SeekLanded { gen }) = rx.recv_timeout(Duration::from_millis(10)) {
+                landed = Some(gen);
+                break;
+            }
+        }
+        let gen = landed.expect("the seek didn't land");
+        assert_eq!(gen, engine.seek_gen);
+        engine.seek_landed(gen);
+        assert!(!engine.seeking);
+        engine.seek(Duration::from_secs(10));
+        let old = engine.seek_gen;
+        engine.seek(Duration::from_secs(20));
+        engine.seek_landed(old);
+        assert!(engine.seeking);
+        assert_eq!(engine.position(), Duration::from_secs(20));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
