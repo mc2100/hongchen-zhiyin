@@ -154,25 +154,40 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 /// Answers none if they close it, or if the desktop has none to show.
 #[cfg(windows)]
 pub fn pick_folders() -> Vec<String> {
-    pick_paths("Add music folders", true, true)
+    pick_paths("Add music folders", true, true, None)
 }
 
 /// Asks the listener for one folder, as picking a plugin's folder does.
 #[cfg(windows)]
 pub fn pick_folder(title: &str) -> Option<String> {
-    pick_paths(title, true, false).into_iter().next()
+    pick_paths(title, true, false, None).into_iter().next()
+}
+
+/// Asks the listener for one file of the given extensions, such as a
+/// plugin's zip archive, with the desktop's own picker.
+#[cfg(windows)]
+pub fn pick_file(title: &str, filter_name: &str, extensions: &[&str]) -> Option<String> {
+    pick_paths(title, false, false, Some((filter_name, extensions)))
+        .into_iter()
+        .next()
 }
 
 #[cfg(windows)]
-fn pick_paths(title: &str, folders: bool, multiple: bool) -> Vec<String> {
-    use windows::core::HSTRING;
+fn pick_paths(
+    title: &str,
+    folders: bool,
+    multiple: bool,
+    filter: Option<(&str, &[&str])>,
+) -> Vec<String> {
+    use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
-        SIGDN_FILESYSPATH,
+        FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
 
     // SAFETY: the dialog lives on this thread's apartment, is released before
@@ -191,6 +206,21 @@ fn pick_paths(title: &str, folders: bool, multiple: bool) -> Vec<String> {
             }
             dialog.SetOptions(options)?;
             dialog.SetTitle(&HSTRING::from(title))?;
+            if let Some((name, extensions)) = filter {
+                let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                let pattern = extensions
+                    .iter()
+                    .map(|ext| format!("*.{ext}"))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                let pattern: Vec<u16> =
+                    pattern.encode_utf16().chain(std::iter::once(0)).collect();
+                let spec = COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(pattern.as_ptr()),
+                };
+                dialog.SetFileTypes(&[spec])?;
+            }
             if dialog.Show(None).is_err() {
                 // Closing the picker is not a failure, only nothing chosen.
                 return Ok(Vec::new());
@@ -221,6 +251,11 @@ pub fn pick_folders() -> Vec<String> {
 
 #[cfg(not(windows))]
 pub fn pick_folder(_title: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn pick_file(_title: &str, _filter_name: &str, _extensions: &[&str]) -> Option<String> {
     None
 }
 

@@ -263,6 +263,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Install a Plugin" => "安装插件",
         "From GitHub…" => "从 GitHub…",
         "From a Folder…" => "从文件夹…",
+        "From a Zip…" => "从 Zip 文件…",
+        "Zip Archive" => "Zip 压缩包",
         "Show Plugins Folder" => "显示插件文件夹",
         "Check for Updates" => "检查更新",
         "Show Folder" => "显示文件夹",

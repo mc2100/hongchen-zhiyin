@@ -122,6 +122,15 @@ fn install_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                 .update(cx, |view, cx| view.install_plugin_from_folder(cx));
                         }),
                 );
+                let zip = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(i18n::tr(lang, "From a Zip…"))
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                zip.update(cx, |view, cx| view.install_plugin_from_zip(cx));
+                        }),
+                );
                 let show = weak.clone();
                 menu.separator().item(
                     PopupMenuItem::new(i18n::tr(lang, "Show Plugins Folder")).on_click(

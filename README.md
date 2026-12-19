@@ -357,3 +357,8 @@ derivative work and is distributed under the same license.
   which installs it in place and swaps the plugin without reopening the app; each card's more menu
   checks for updates, shows the plugin's folder or asks to remove it in a dialog, whose Remove takes
   it out of the app and player and deletes its folder, its settings kept for a later install — done.
+
+- M72: installing a plugin from a zip, as the From a Zip… item in `installMenu` and
+  `installFromDisk` in `plugin_install.go` have it: the + menu asks for a zip with the desktop's
+  file picker showing only zip archives, unpacks it in the background, installs the plugin and takes
+  it in without reopening the app, with what went wrong shown on the Plugins page — done.

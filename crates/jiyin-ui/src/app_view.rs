@@ -3403,6 +3403,17 @@ impl AppView {
     /// from there, off the UI thread, as `installFromDisk` in
     /// `plugin_install.go` does.
     pub(crate) fn install_plugin_from_folder(&mut self, cx: &mut Context<Self>) {
+        self.install_plugin_from_disk(false, cx);
+    }
+
+    /// Asks for a zip of a plugin with the desktop's picker and installs it
+    /// from there, off the UI thread, as `installFromDisk` in
+    /// `plugin_install.go` does.
+    pub(crate) fn install_plugin_from_zip(&mut self, cx: &mut Context<Self>) {
+        self.install_plugin_from_disk(true, cx);
+    }
+
+    fn install_plugin_from_disk(&mut self, zip: bool, cx: &mut Context<Self>) {
         if self.plugin_installing.is_some() {
             return;
         }
@@ -3410,10 +3421,16 @@ impl AppView {
         self.plugin_install_error.clear();
         cx.notify();
         let plugins_dir = self.data_dir.join("plugins");
+        let title = self.t("Install a Plugin").to_string();
+        let filter = self.t("Zip Archive").to_string();
         cx.spawn(async move |this, cx| {
             let picked = cx
-                .background_spawn(async {
-                    jiyin_platform::pick_folder("Choose a plugin folder")
+                .background_spawn(async move {
+                    if zip {
+                        jiyin_platform::pick_file(&title, &filter, &["zip"])
+                    } else {
+                        jiyin_platform::pick_folder(&title)
+                    }
                 })
                 .await;
             let Some(path) = picked else {
@@ -3426,7 +3443,12 @@ impl AppView {
             };
             let result = cx
                 .background_spawn(async move {
-                    jiyin_plugin::install_dir(std::path::Path::new(&path), &plugins_dir)
+                    let path = std::path::Path::new(&path);
+                    if zip {
+                        jiyin_plugin::install_zip(path, &plugins_dir)
+                    } else {
+                        jiyin_plugin::install_dir(path, &plugins_dir)
+                    }
                 })
                 .await;
             this.update(cx, |view, cx| {
