@@ -5,7 +5,7 @@
 
 use crate::app_view::SettingEdit;
 use crate::i18n;
-use crate::settings::{Appearance, Language, SettingControl};
+use crate::settings::{Appearance, Language, Quality, SettingControl, CACHE_LIMITS};
 use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -48,12 +48,43 @@ struct RowData {
     input: Option<Entity<InputState>>,
 }
 
+/// Which of the app's own pages a page is, or the source it sets up, as
+/// `settingsSections` in `ui_settings.go` lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageKind {
+    General,
+    Playback,
+    Cache,
+    Source(usize),
+}
+
 /// A page of the settings window.
 struct Page {
-    /// The source this page sets up, and `None` for the app's own settings.
-    source: Option<usize>,
+    kind: PageKind,
     title: String,
+    /// A source's settings, for a page of a source; the app's own are built
+    /// as they are drawn.
     rows: Vec<RowData>,
+}
+
+/// One of the app's own settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppSettingKind {
+    Appearance,
+    Language,
+    Quality,
+    HotComments,
+    Normalize,
+    Cache,
+    ClearCache,
+}
+
+/// One of the app's own settings: what it is, what it means, and the words a
+/// search finds it by.
+struct AppRow {
+    kind: AppSettingKind,
+    label: &'static str,
+    detail: String,
 }
 
 pub struct SettingsWindow {
@@ -94,22 +125,38 @@ impl SettingsWindow {
         }
     }
 
+    /// The name of one of the app's own pages, in the language the app
+    /// speaks now.
+    fn page_title(kind: PageKind, lang: Language) -> String {
+        match kind {
+            PageKind::General => i18n::tr(lang, "General").to_string(),
+            PageKind::Playback => i18n::tr(lang, "Playback").to_string(),
+            PageKind::Cache => i18n::tr(lang, "Cache").to_string(),
+            PageKind::Source(_) => String::new(),
+        }
+    }
+
     /// The pages the window offers: the app's own settings, then each source
     /// that asks for any.
     fn pages(&self, cx: &Context<Self>) -> Vec<Page> {
         let app = self.app.read(cx);
         let lang = app.lang;
-        let mut pages = vec![Page {
-            source: None,
-            title: i18n::tr(lang, "General").to_string(),
+        let page = |kind| Page {
+            kind,
+            title: Self::page_title(kind, lang),
             rows: Vec::new(),
-        }];
+        };
+        let mut pages = vec![
+            page(PageKind::General),
+            page(PageKind::Playback),
+            page(PageKind::Cache),
+        ];
         for (index, info) in app.infos.iter().enumerate() {
             if info.settings.is_empty() {
                 continue;
             }
             pages.push(Page {
-                source: Some(index),
+                kind: PageKind::Source(index),
                 title: info.name.clone(),
                 rows: info
                     .settings
@@ -123,6 +170,74 @@ impl SettingsWindow {
             });
         }
         pages
+    }
+
+    /// The app's own settings on a page, as its rows and a search see them.
+    fn app_rows(&self, kind: PageKind, cx: &Context<Self>) -> Vec<AppRow> {
+        let app = self.app.read(cx);
+        let lang = app.lang;
+        match kind {
+            PageKind::General => vec![
+                AppRow {
+                    kind: AppSettingKind::Appearance,
+                    label: i18n::tr(lang, "Appearance"),
+                    detail: i18n::tr(lang, "Light, dark, or whatever the system is set to.")
+                        .to_string(),
+                },
+                AppRow {
+                    kind: AppSettingKind::Language,
+                    label: i18n::tr(lang, "Language"),
+                    detail: i18n::tr(lang, "The language the app speaks.").to_string(),
+                },
+            ],
+            PageKind::Playback => {
+                let mut rows = vec![AppRow {
+                    kind: AppSettingKind::Quality,
+                    label: i18n::tr(lang, "Quality"),
+                    detail: i18n::tr(
+                        lang,
+                        "What's asked of plugins that have a choice, from the next song on",
+                    )
+                    .to_string(),
+                }];
+                // Only a source that has comments has quiet parts to fill
+                // with them.
+                if app.sources.iter().any(|source| source.can("comments")) {
+                    rows.push(AppRow {
+                        kind: AppSettingKind::HotComments,
+                        label: i18n::tr(lang, "Top Comments in Quiet Parts"),
+                        detail: i18n::tr(
+                            lang,
+                            "In intros, breaks and outros, a song's top comments show in place of the lyrics.",
+                        )
+                        .to_string(),
+                    });
+                }
+                rows.push(AppRow {
+                    kind: AppSettingKind::Normalize,
+                    label: i18n::tr(lang, "Even Out Loudness"),
+                    detail: i18n::tr(
+                        lang,
+                        "Adjust each song's volume by what its plugin measured of it, for them to sound as loud as each other",
+                    )
+                    .to_string(),
+                });
+                rows
+            }
+            PageKind::Cache => vec![
+                AppRow {
+                    kind: AppSettingKind::Cache,
+                    label: i18n::tr(lang, "Song Cache"),
+                    detail: i18n::cache_help(lang, app.cache_used),
+                },
+                AppRow {
+                    kind: AppSettingKind::ClearCache,
+                    label: i18n::tr(lang, "Clear the Cache"),
+                    detail: i18n::tr(lang, "Delete all the songs kept here").to_string(),
+                },
+            ],
+            PageKind::Source(_) => Vec::new(),
+        }
     }
 }
 
@@ -145,10 +260,11 @@ impl Render for SettingsWindow {
             .enumerate()
             .map(|(index, item)| {
                 let selected = query.is_empty() && index == page;
-                let icon = if item.source.is_some() {
-                    IconName::Music
-                } else {
-                    IconName::Settings
+                let icon = match item.kind {
+                    PageKind::General => IconName::Settings,
+                    PageKind::Playback => IconName::Volume,
+                    PageKind::Cache => IconName::Database,
+                    PageKind::Source(_) => IconName::Music,
                 };
                 let theme = theme.clone();
                 div()
@@ -192,10 +308,11 @@ impl Render for SettingsWindow {
 
         let card = if !query.is_empty() {
             self.results(&pages, &query, &theme, lang, cx)
-        } else if page == 0 {
-            self.general(&theme, lang, cx)
         } else {
-            self.source_page(&pages[page], &theme, lang, cx)
+            match pages[page].kind {
+                PageKind::Source(_) => self.source_page(&pages[page], &theme, lang, cx),
+                kind => self.app_page(kind, &theme, lang, cx),
+            }
         };
         let settings_error = self.app.read(cx).settings_error.clone();
 
@@ -333,29 +450,125 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// The app's own settings: how it looks, and what it speaks.
-    fn general(&self, theme: &Theme, lang: Language, cx: &mut Context<Self>) -> AnyElement {
-        let (appearance, language) = {
+    /// One of the app's own pages, as `settingsGroup` in `ui_settings.go`
+    /// draws its rows in a card.
+    fn app_page(
+        &self,
+        kind: PageKind,
+        theme: &Theme,
+        lang: Language,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows: Vec<AnyElement> = self
+            .app_rows(kind, cx)
+            .into_iter()
+            .map(|entry| {
+                let control = self.app_control(entry.kind, theme, lang, cx);
+                row(&entry.label, &entry.detail, control, theme)
+            })
+            .collect();
+        card(rows, theme)
+    }
+
+    /// The control for one of the app's own settings.
+    fn app_control(
+        &self,
+        kind: AppSettingKind,
+        theme: &Theme,
+        lang: Language,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (appearance, language, quality, hot, normalize, cache, used) = {
             let app = self.app.read(cx);
-            (app.settings.appearance, app.settings.language)
+            (
+                app.settings.appearance,
+                app.settings.language,
+                app.settings.quality,
+                app.settings.hot_comments,
+                app.settings.normalize,
+                app.settings.cache_mb,
+                app.cache_used.unwrap_or(0) > 0,
+            )
         };
-        card(
-            vec![
-                row(
-                    i18n::tr(lang, "Appearance"),
-                    i18n::tr(lang, "Light, dark, or whatever the system is set to."),
-                    self.appearance_control(theme, lang, appearance, cx),
-                    theme,
-                ),
-                row(
-                    i18n::tr(lang, "Language"),
-                    i18n::tr(lang, "The language the app speaks."),
-                    self.language_control(theme, lang, language, cx),
-                    theme,
-                ),
-            ],
-            theme,
-        )
+        match kind {
+            AppSettingKind::Appearance => {
+                self.appearance_control(theme, lang, appearance, cx)
+            }
+            AppSettingKind::Language => self.language_control(theme, lang, language, cx),
+            AppSettingKind::Quality => {
+                let choices: Vec<AnyElement> = Quality::ALL
+                    .into_iter()
+                    .map(|choice| {
+                        let selected = quality == choice;
+                        let app = self.app.clone();
+                        Button::new(SharedString::from(format!(
+                            "settings-quality-{}",
+                            choice.level()
+                        )))
+                        .label(i18n::tr(lang, choice.name()))
+                        .when(selected, |button| button.primary())
+                        .when(!selected, |button| button.ghost())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            app.update(cx, |view, cx| view.set_quality(choice, cx));
+                        }))
+                        .into_any_element()
+                    })
+                    .collect();
+                h_flex().gap(px(8.)).children(choices).into_any_element()
+            }
+            AppSettingKind::HotComments => {
+                let app = self.app.clone();
+                Button::new("settings-hot-comments")
+                    .label(i18n::tr(lang, if hot { "On" } else { "Off" }))
+                    .when(hot, |button| button.primary())
+                    .when(!hot, |button| button.ghost())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| view.set_hot_comments(!hot, cx));
+                    }))
+                    .into_any_element()
+            }
+            AppSettingKind::Normalize => {
+                let app = self.app.clone();
+                Button::new("settings-normalize")
+                    .label(i18n::tr(lang, if normalize { "On" } else { "Off" }))
+                    .when(normalize, |button| button.primary())
+                    .when(!normalize, |button| button.ghost())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| view.set_normalize(!normalize, cx));
+                    }))
+                    .into_any_element()
+            }
+            AppSettingKind::Cache => {
+                let choices: Vec<AnyElement> = CACHE_LIMITS
+                    .iter()
+                    .map(|(mb, label)| {
+                        let mb = *mb;
+                        let selected = cache == mb;
+                        let app = self.app.clone();
+                        Button::new(SharedString::from(format!("settings-cache-{mb}")))
+                            .label(i18n::tr(lang, label))
+                            .when(selected, |button| button.primary())
+                            .when(!selected, |button| button.ghost())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                app.update(cx, |view, cx| view.set_cache_limit(mb, cx));
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+                h_flex().gap(px(8.)).children(choices).into_any_element()
+            }
+            AppSettingKind::ClearCache => {
+                let app = self.app.clone();
+                Button::new("settings-clear-cache")
+                    .label(i18n::tr(lang, "Clear"))
+                    .ghost()
+                    .disabled(!used)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| view.clear_cache(cx));
+                    }))
+                    .into_any_element()
+            }
+        }
     }
 
     /// The choices of how the app looks.
@@ -409,38 +622,28 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut groups: Vec<AnyElement> = Vec::new();
-        let (appearance, language) = {
-            let app = self.app.read(cx);
-            (app.settings.appearance, app.settings.language)
-        };
-        let general = i18n::tr(lang, "General");
-        let all_general = Self::matches(query, &[general]);
-        let mut general_rows: Vec<AnyElement> = Vec::new();
-        let appearance_label = i18n::tr(lang, "Appearance");
-        let appearance_detail = i18n::tr(lang, "Light, dark, or whatever the system is set to.");
-        if all_general || Self::matches(query, &[appearance_label, appearance_detail]) {
-            general_rows.push(row(
-                appearance_label,
-                appearance_detail,
-                self.appearance_control(theme, lang, appearance, cx),
-                theme,
-            ));
+        // The app's own pages, each searched as a whole when its name matches,
+        // as `settingsGroup` in `ui_settings.go` draws them.
+        for kind in [PageKind::General, PageKind::Playback, PageKind::Cache] {
+            let title = Self::page_title(kind, lang);
+            let all = Self::matches(query, &[title.as_str()]);
+            let rows: Vec<AnyElement> = self
+                .app_rows(kind, cx)
+                .into_iter()
+                .filter(|entry| {
+                    all || Self::matches(query, &[entry.label, entry.detail.as_str()])
+                })
+                .map(|entry| {
+                    let control = self.app_control(entry.kind, theme, lang, cx);
+                    row(&entry.label, &entry.detail, control, theme)
+                })
+                .collect();
+            if !rows.is_empty() {
+                groups.push(group(&title, card(rows, theme), theme));
+            }
         }
-        let language_label = i18n::tr(lang, "Language");
-        let language_detail = i18n::tr(lang, "The language the app speaks.");
-        if all_general || Self::matches(query, &[language_label, language_detail]) {
-            general_rows.push(row(
-                language_label,
-                language_detail,
-                self.language_control(theme, lang, language, cx),
-                theme,
-            ));
-        }
-        if !general_rows.is_empty() {
-            groups.push(group(general, card(general_rows, theme), theme));
-        }
-        for item in pages.iter().skip(1) {
-            let Some(index) = item.source else {
+        for item in pages.iter() {
+            let PageKind::Source(index) = item.kind else {
                 continue;
             };
             let all = Self::matches(query, &[item.title.as_str()]);
@@ -536,7 +739,7 @@ impl SettingsWindow {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(index) = item.source else {
+        let PageKind::Source(index) = item.kind else {
             return div().into_any_element();
         };
         let rows: Vec<AnyElement> = item

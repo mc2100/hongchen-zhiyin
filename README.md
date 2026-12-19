@@ -278,3 +278,8 @@ derivative work and is distributed under the same license.
 - M58: the settings window's keyboard — as the shortcuts in `ui_settings.go` do, Cmd/Ctrl+F puts the
   keyboard in the settings search field from anywhere in the window, and Cmd/Ctrl+W puts the settings
   window away; a test checks which key and modifiers ask for each — done.
+
+- M59: the settings window's pages — beside General, the sidebar now lists MyGo's Playback (Quality,
+  Top Comments in Quiet Parts when a source has comments, Even Out Loudness) and Cache (Song Cache with
+  the cache's usage, Clear the Cache, disabled while nothing is kept) pages, each with its own icon and
+  title, and the search finds the settings of all three pages as well as the sources' — done.
