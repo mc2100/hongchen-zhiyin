@@ -123,6 +123,39 @@ impl Queue {
         self.order.iter().position(|&i| i == index)
     }
 
+    /// Puts `tracks` right after the one playing, in their order, to play
+    /// once it ends. With nothing queued, they are the queue.
+    pub fn play_next(&mut self, tracks: Vec<Track>) {
+        self.insert(tracks, self.at + 1);
+    }
+
+    /// Puts `tracks` at the end of the play order. With nothing queued, they
+    /// are the queue.
+    pub fn enqueue(&mut self, tracks: Vec<Track>) {
+        self.insert(tracks, self.order.len() as i32);
+    }
+
+    /// Adds `tracks` at `place` in the play order, or plays them when there
+    /// is nothing queued, as `insert` in MyGo's `queue.go` does.
+    fn insert(&mut self, tracks: Vec<Track>, place: i32) {
+        if tracks.is_empty() {
+            return;
+        }
+        if self.at < 0 || self.order.is_empty() {
+            self.replace(tracks, Some(0));
+            return;
+        }
+        let place = place.clamp(0, self.order.len() as i32) as usize;
+        let first = self.tracks.len();
+        let count = tracks.len() as i32;
+        let added: Vec<usize> = (first..first + tracks.len()).collect();
+        self.tracks.extend(tracks);
+        self.order.splice(place..place, added);
+        if place <= self.at as usize {
+            self.at += count;
+        }
+    }
+
     /// Adds tracks to the end, but those already queued.
     pub fn append_unique(&mut self, tracks: Vec<Track>) {
         let mut seen: Vec<(String, String)> = self
@@ -267,6 +300,42 @@ mod tests {
         queue.set_shuffle(false);
         assert_eq!(queue.current().unwrap().id, current);
         assert_eq!(ids(&queue)[0], "0");
+    }
+
+    #[test]
+    fn play_next_and_enqueue_keep_their_places() {
+        let mut queue = Queue::default();
+        queue.replace(vec![track("a"), track("b"), track("c")], Some(1));
+        queue.play_next(vec![track("x"), track("y")]);
+        queue.enqueue(vec![track("z")]);
+        assert_eq!(
+            ids(&queue),
+            vec!["a", "b", "x", "y", "c", "z"]
+        );
+        assert_eq!(queue.current().unwrap().id, "b");
+    }
+
+    #[test]
+    fn play_next_shuffled_comes_next() {
+        let mut queue = Queue::default();
+        queue.replace(vec![track("a"), track("b"), track("c"), track("d")], Some(0));
+        queue.order = vec![2, 0, 3, 1];
+        queue.at = 1;
+        queue.play_next(vec![track("x")]);
+        assert_eq!(
+            ids(&queue),
+            vec!["c", "a", "x", "d", "b"]
+        );
+        assert_eq!(queue.current().unwrap().id, "a");
+    }
+
+    #[test]
+    fn play_next_with_nothing_queued_plays_it() {
+        let mut queue = Queue::default();
+        queue.play_next(vec![track("x"), track("y")]);
+        assert_eq!(queue.at(), 0);
+        assert_eq!(queue.current().unwrap().id, "x");
+        assert_eq!(ids(&queue), vec!["x", "y"]);
     }
 
     #[test]

@@ -16,6 +16,7 @@ mod settings;
 mod settings_page;
 mod settings_window;
 mod sidebar;
+mod song_menu;
 
 pub use app_view::AppView;
 pub use app_view::save_session;

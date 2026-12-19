@@ -9,6 +9,7 @@ use crate::player_bar;
 use crate::settings::Language;
 use crate::{AppView, TOP_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::*;
@@ -268,6 +269,17 @@ fn body(
                         white(0.7),
                         view,
                         theme,
+                        cx,
+                    )
+                }))
+                .children(track.map(|track| {
+                    crate::song_menu::more_button(
+                        "np-menu",
+                        track,
+                        22.,
+                        white(0.7),
+                        white(0.12),
+                        view,
                         cx,
                     )
                 })),
@@ -984,7 +996,29 @@ fn stage_bar(
                                         .child(title),
                                 )
                                 .child(credits),
-                        ),
+                        )
+                        .children(track.and_then(|track| {
+                            home::like_button(
+                                "stage-like",
+                                track,
+                                17.,
+                                white(0.6),
+                                view,
+                                theme,
+                                cx,
+                            )
+                        }))
+                        .children(track.map(|track| {
+                            crate::song_menu::more_button(
+                                "stage-menu",
+                                track,
+                                17.,
+                                white(0.6),
+                                white(0.12),
+                                view,
+                                cx,
+                            )
+                        })),
                 )
                 .child(div().flex_shrink_0().child(controls(snapshot, player, white(1.0), 22.)))
                 .child(
@@ -1069,7 +1103,7 @@ fn wall(
         .min_h_0()
         .w_full()
         .pt(px(NP_TABS_HEIGHT))
-        .child(wall_song(view, snapshot, lang, song_height, cx))
+        .child(wall_song(view, snapshot, theme, lang, song_height, cx))
         .child(grid)
         .child(wall_bar(snapshot, player, theme, cx))
         .into_any_element()
@@ -1143,6 +1177,7 @@ fn center_wall(
 fn wall_song(
     view: &AppView,
     snapshot: &Snapshot,
+    theme: &Theme,
     lang: Language,
     height: f32,
     cx: &mut Context<AppView>,
@@ -1206,12 +1241,34 @@ fn wall_song(
         .min_w_0()
         .gap(px(4.))
         .child(
-            div()
-                .truncate()
-                .text_size(px(26.))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(white(1.0))
-                .child(title),
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(26.))
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .text_color(white(1.0))
+                        .child(title),
+                )
+                .children(track.and_then(|track| {
+                    home::like_button("wall-like", track, 20., white(0.7), view, theme, cx)
+                }))
+                .children(track.map(|track| {
+                    crate::song_menu::more_button(
+                        "wall-menu",
+                        track,
+                        20.,
+                        white(0.7),
+                        white(0.12),
+                        view,
+                        cx,
+                    )
+                })),
         )
         .child(credits);
     if !sung.is_empty() {
@@ -1404,6 +1461,7 @@ fn queue_row(
             .bg(white(0.08))
             .into_any_element(),
     };
+    let menu = crate::song_menu::SongMenu::new(track, view, cx);
     h_flex()
         .id(("np-queue-row", row))
         .w_full()
@@ -1454,5 +1512,6 @@ fn queue_row(
                 player.jump(index);
             }
         })
+        .context_menu(menu.open())
         .into_any_element()
 }

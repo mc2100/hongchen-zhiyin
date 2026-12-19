@@ -70,7 +70,33 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "The language the app speaks." => "应用界面使用的语言。",
         "On" => "开",
         "Off" => "关",
+        "More" => "更多",
+        "Play Next" => "下一首播放",
+        "Add to Queue" => "添加到播放队列",
+        "Copy Title" => "复制歌名",
+        "Copy Title and Artists" => "复制歌名和歌手",
+        "Copy Link" => "复制链接",
         _ => key,
+    }
+}
+
+/// The menu item that opens an artist's page, as `Tf("Go to Artist: %s", name)`
+/// writes it.
+pub fn go_to_artist(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("查看歌手：{name}")
+    } else {
+        format!("Go to Artist: {name}")
+    }
+}
+
+/// The menu item that opens an album's page, as `Tf("Go to Album: %s", name)`
+/// writes it.
+pub fn go_to_album(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("查看专辑：{name}")
+    } else {
+        format!("Go to Album: {name}")
     }
 }
 

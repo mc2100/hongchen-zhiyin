@@ -106,3 +106,9 @@ derivative work and is distributed under the same license.
 - M27: the seek bars thicken under the pointer — the progress bar in the player bar and the
   scrubber under Now Playing's cover grow from 4 to 6 high while the pointer is on them and show
   MyGo's 12-wide knob in the fill's colour with its shadow at the playhead — done.
+- M28: a song's menu — right-clicking a song row anywhere, or its queue row, and the three dots
+  beside the like under Now Playing's cover, on its stage bar and on the wall's song open MyGo's
+  menu: Play Next and Add to Queue put the song right after the current one or at the end (or
+  play it when nothing is queued), Copy Title writes its name, Copy Title and Artists writes both,
+  Copy Link writes its page, and Go to Artist and Go to Album open those pages where the source
+  has them — done.

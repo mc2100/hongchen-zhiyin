@@ -36,6 +36,8 @@ pub(crate) enum Command {
     },
     EndRadio,
     Restore(crate::Session),
+    PlayNext(Vec<Track>),
+    Enqueue(Vec<Track>),
     Next,
     Prev,
     Jump(usize),
@@ -311,6 +313,8 @@ impl Engine {
                 let from = Duration::from_millis(session.position.max(0) as u64);
                 self.load(position, false, from, 0, 0);
             }
+            Command::PlayNext(tracks) => self.insert_queue(tracks, true),
+            Command::Enqueue(tracks) => self.insert_queue(tracks, false),
             Command::Next => self.next(),
             Command::Prev => self.prev(),
             Command::Jump(index) => {
@@ -632,6 +636,32 @@ impl Engine {
                 });
             }
         }));
+    }
+
+    /// Puts `tracks` next or last in the queue, or plays them when there is
+    /// nothing queued yet, as `PlayNext` and `Enqueue` do in MyGo's player.
+    fn insert_queue(&mut self, tracks: Vec<Track>, next: bool) {
+        if tracks.is_empty() {
+            return;
+        }
+        let idle = self.queue.at() < 0 || self.queue.is_empty();
+        if idle {
+            self.end_radio_now();
+            if !self.queue.replace(tracks, Some(0)) {
+                return;
+            }
+            self.refresh_order();
+            self.load(0, true, Duration::ZERO, 0, 1);
+            return;
+        }
+        if next {
+            self.queue.play_next(tracks);
+        } else {
+            self.queue.enqueue(tracks);
+        }
+        self.refresh_order();
+        self.refill();
+        self.sync();
     }
 
     fn next(&mut self) {

@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -841,6 +842,7 @@ fn track_row(
         theme.foreground
     };
     let faint = theme.muted_foreground.opacity(0.52);
+    let menu = crate::song_menu::SongMenu::new(track, view, cx);
     h_flex()
         .id(("track", index))
         .group(group.clone())
@@ -979,6 +981,7 @@ fn track_row(
                 .child(clock(track.duration)),
         )
         .on_click(move |_, _, _| player.play_track(queue.clone(), index))
+        .context_menu(menu.open())
         .into_any_element()
 }
 

@@ -175,6 +175,16 @@ impl Player {
         self.send(engine::Command::Prev);
     }
 
+    /// Puts `tracks` right after the one playing, to play once it ends.
+    pub fn play_next(&self, tracks: Vec<Track>) {
+        self.send(engine::Command::PlayNext(tracks));
+    }
+
+    /// Puts `tracks` at the end of the queue.
+    pub fn enqueue(&self, tracks: Vec<Track>) {
+        self.send(engine::Command::Enqueue(tracks));
+    }
+
     /// Plays the queue's track `index`, the listener's pick.
     pub fn jump(&self, index: usize) {
         self.send(engine::Command::Jump(index));
