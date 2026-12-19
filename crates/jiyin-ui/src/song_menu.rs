@@ -2,7 +2,7 @@
 //! click on its row, as `ui_songmenu.go` builds it.
 
 use crate::settings::Language;
-use crate::{i18n, AppView, Route};
+use crate::{i18n, AppView, PageData, Route};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
@@ -10,6 +10,14 @@ use gpui_kit::component::Icon;
 use gpui_kit::*;
 use jiyin_core::Track;
 use jiyin_player::Player;
+
+/// Where a song is in the editable playlist its page shows, and how many
+/// songs that playlist has.
+#[derive(Clone)]
+struct Editing {
+    at: Option<usize>,
+    len: usize,
+}
 
 /// What a song's menu offers, as it was when the menu was drawn.
 #[derive(Clone)]
@@ -20,24 +28,64 @@ pub(crate) struct SongMenu {
     queue: bool,
     can_artist: bool,
     can_album: bool,
+    can_add: bool,
+    /// The listener's playlists it can be added to, by ID and name, but the
+    /// one its page already lists it in.
+    add_targets: Vec<(String, String)>,
+    editing: Option<Editing>,
+    can_remove: bool,
+    can_move: bool,
     lang: Language,
     player: Player,
     view: WeakEntity<AppView>,
 }
 
 impl SongMenu {
-    pub(crate) fn new(track: &Track, view: &AppView, cx: &mut Context<AppView>) -> Self {
+    pub(crate) fn new(
+        track: &Track,
+        pid: &str,
+        view: &AppView,
+        cx: &mut Context<AppView>,
+    ) -> Self {
         let current = view.player.snapshot().track;
         let queue = !track.unavailable
             && current.as_ref().is_none_or(|cur| {
                 !(cur.id == track.id && cur.source == track.source)
             });
         let source = &view.sources[view.active];
+        let can_add = source.can("addToPlaylist");
+        let add_targets: Vec<(String, String)> = if can_add {
+            view.playlists
+                .iter()
+                .filter(|playlist| playlist.mine && !playlist.fixed && playlist.id != pid)
+                .map(|playlist| (playlist.id.clone(), playlist.name.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let editing = if !pid.is_empty() && view.editable(pid) {
+            match &view.page {
+                Some(PageData::Playlist(page)) if page.id == pid => Some(Editing {
+                    at: page.tracks.iter().position(|song| song.id == track.id),
+                    len: page.tracks.len(),
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let can_remove = editing.is_some() && source.can("removeFromPlaylist");
+        let can_move = editing.is_some() && source.can("movePlaylistTrack");
         Self {
             track: track.clone(),
             queue,
             can_artist: source.can("artist"),
             can_album: source.can("album"),
+            can_add,
+            add_targets,
+            editing,
+            can_remove,
+            can_move,
             lang: view.lang,
             player: view.player.clone(),
             view: cx.entity().downgrade(),
@@ -53,11 +101,16 @@ impl SongMenu {
             queue,
             can_artist,
             can_album,
+            can_add,
+            add_targets,
+            editing,
+            can_remove,
+            can_move,
             lang,
             player,
             view,
         } = self;
-        move |mut menu: PopupMenu, _, _| {
+        move |mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             if queue {
                 let next_player = player.clone();
                 let next_track = track.clone();
@@ -132,6 +185,79 @@ impl SongMenu {
                     });
                 }));
             }
+            // Into the listener's playlists, and within the one its page
+            // lists it in, as `playlistItems` in `ui_playlistedit.go` does.
+            if can_add && !add_targets.is_empty() {
+                menu = menu.separator();
+                let targets = add_targets.clone();
+                let track_id = track.id.clone();
+                let view = view.clone();
+                menu = menu.submenu(
+                    i18n::tr(lang, "Add to Playlist"),
+                    window,
+                    cx,
+                    move |mut sub, _, _| {
+                        for (pid, name) in &targets {
+                            let view = view.clone();
+                            let pid = pid.clone();
+                            let track_id = track_id.clone();
+                            sub = sub.item(PopupMenuItem::new(name.clone()).on_click(
+                                move |_, _, cx| {
+                                    let _ = view.update(cx, |view, cx| {
+                                        view.add_to_playlist(pid.clone(), track_id.clone(), cx);
+                                    });
+                                },
+                            ));
+                        }
+                        sub
+                    },
+                );
+            }
+            if let Some(edit) = &editing {
+                if can_remove {
+                    let track_id = track.id.clone();
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(i18n::tr(lang, "Remove from Playlist")).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    view.remove_from_playlist(track_id.clone(), cx);
+                                });
+                            },
+                        ),
+                    );
+                }
+                if can_move {
+                    if let Some(at) = edit.at {
+                        if at > 0 {
+                            let track_id = track.id.clone();
+                            let view = view.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(i18n::tr(lang, "Move Up")).on_click(
+                                    move |_, _, cx| {
+                                        let _ = view.update(cx, |view, cx| {
+                                            view.move_playlist_track(track_id.clone(), -1, cx);
+                                        });
+                                    },
+                                ),
+                            );
+                        }
+                        if at + 1 < edit.len {
+                            let track_id = track.id.clone();
+                            let view = view.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(i18n::tr(lang, "Move Down")).on_click(
+                                    move |_, _, cx| {
+                                        let _ = view.update(cx, |view, cx| {
+                                            view.move_playlist_track(track_id.clone(), 1, cx);
+                                        });
+                                    },
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
             menu
         }
     }
@@ -148,7 +274,7 @@ pub(crate) fn more_button(
     view: &AppView,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let menu = SongMenu::new(track, view, cx);
+    let menu = SongMenu::new(track, "", view, cx);
     let label = i18n::tr(view.lang, "More");
     Button::new(id)
         .custom(

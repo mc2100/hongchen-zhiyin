@@ -76,6 +76,10 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Copy Title" => "复制歌名",
         "Copy Title and Artists" => "复制歌名和歌手",
         "Copy Link" => "复制链接",
+        "Add to Playlist" => "添加到歌单",
+        "Remove from Playlist" => "从歌单中移除",
+        "Move Up" => "上移",
+        "Move Down" => "下移",
         _ => key,
     }
 }

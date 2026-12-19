@@ -551,6 +551,168 @@ impl AppView {
         .detach();
     }
 
+    /// Whether the listener can edit the playlist `pid`: one of their own
+    /// that the source doesn't keep itself, as `editable` in `ui_playlistedit.go`
+    /// answers.
+    pub(crate) fn editable(&self, pid: &str) -> bool {
+        self.playlists
+            .iter()
+            .any(|playlist| playlist.id == pid && playlist.mine && !playlist.fixed)
+    }
+
+    /// Puts the song in the listener's playlist `pid` with the source, then
+    /// asks its playlists again, as `addTo` in `ui_playlistedit.go` does.
+    pub(crate) fn add_to_playlist(
+        &mut self,
+        pid: String,
+        track_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if !source.can("addToPlaylist") {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let sent = pid.clone();
+            let result = cx
+                .background_spawn(async move { source.add_to_playlist(&sent, &[track_id]) })
+                .await;
+            this.update(cx, |view, cx| {
+                if result.is_ok() {
+                    view.load_playlists(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes the song out of the playlist its page shows, at once in the app
+    /// and then with its source, which may refuse: the song comes back then,
+    /// as `removeFrom` in `ui_playlistedit.go` does.
+    pub(crate) fn remove_from_playlist(&mut self, track_id: String, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if !source.can("removeFromPlaylist") {
+            return;
+        }
+        let Route::Playlist(pid) = self.route.clone() else {
+            return;
+        };
+        if !self.editable(&pid) {
+            return;
+        }
+        let generation = self.generation;
+        let before = {
+            let Some(PageData::Playlist(page)) = &mut self.page else {
+                return;
+            };
+            if page.id != pid {
+                return;
+            }
+            let before = page.tracks.clone();
+            page.tracks.retain(|track| track.id != track_id);
+            before
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent_pid = pid.clone();
+            let sent_track = track_id.clone();
+            let result = cx
+                .background_spawn(async move {
+                    source.remove_from_playlist(&sent_pid, &[sent_track])
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if result.is_err() {
+                    if view.generation == generation {
+                        if let Some(PageData::Playlist(page)) = &mut view.page {
+                            if page.id == pid {
+                                page.tracks = before;
+                            }
+                        }
+                    }
+                } else {
+                    // The songs listed are right: only the sidebar's covers
+                    // may have changed.
+                    view.load_playlists(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Moves the song up or down the playlist its page shows, at once in the
+    /// app and then with its source, which may refuse: it goes back then, as
+    /// `moveTrack` in `ui_playlistedit.go` does.
+    pub(crate) fn move_playlist_track(
+        &mut self,
+        track_id: String,
+        by: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if !source.can("movePlaylistTrack") {
+            return;
+        }
+        let Route::Playlist(pid) = self.route.clone() else {
+            return;
+        };
+        if !self.editable(&pid) {
+            return;
+        }
+        let generation = self.generation;
+        let (from, to, before) = {
+            let Some(PageData::Playlist(page)) = &mut self.page else {
+                return;
+            };
+            if page.id != pid {
+                return;
+            }
+            let Some(from) = page.tracks.iter().position(|track| track.id == track_id)
+            else {
+                return;
+            };
+            let to = from as i64 + by;
+            if to < 0 || to as usize >= page.tracks.len() {
+                return;
+            }
+            let to = to as usize;
+            let before = page.tracks.clone();
+            page.tracks.swap(from, to);
+            (from, to, before)
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent_pid = pid.clone();
+            let result = cx
+                .background_spawn(async move {
+                    source.move_playlist_track(&sent_pid, from as i64, to as i64)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if result.is_err() && view.generation == generation {
+                    if let Some(PageData::Playlist(page)) = &mut view.page {
+                        if page.id == pid {
+                            page.tracks = before;
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Asks about the song playing, if it was not asked about before.
     fn ask_track_like(&mut self, track: &Track, cx: &mut Context<Self>) {
         let index = self.source_index(track);

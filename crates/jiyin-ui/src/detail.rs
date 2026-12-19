@@ -64,6 +64,7 @@ pub fn album(
         // An album's page has no column of the album its songs are on.
         children.push(track_list(
             &page.tracks,
+            "",
             false,
             false,
             view,
@@ -207,6 +208,7 @@ pub fn artist(
     } else {
         children.push(track_list(
             &page.tracks,
+            "",
             true,
             width > 820.,
             view,
@@ -251,6 +253,7 @@ pub fn playlist(
     } else {
         children.push(track_list(
             &page.tracks,
+            &page.id,
             true,
             width > 820.,
             view,

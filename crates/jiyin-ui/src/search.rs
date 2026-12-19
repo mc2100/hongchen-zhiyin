@@ -80,6 +80,7 @@ pub fn render(
             } else {
                 track_list(
                     &result.tracks,
+                    "",
                     true,
                     width > 820.,
                     view,

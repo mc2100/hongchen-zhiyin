@@ -1461,7 +1461,7 @@ fn queue_row(
             .bg(white(0.08))
             .into_any_element(),
     };
-    let menu = crate::song_menu::SongMenu::new(track, view, cx);
+    let menu = crate::song_menu::SongMenu::new(track, "", view, cx);
     h_flex()
         .id(("np-queue-row", row))
         .w_full()

@@ -112,3 +112,8 @@ derivative work and is distributed under the same license.
   play it when nothing is queued), Copy Title writes its name, Copy Title and Artists writes both,
   Copy Link writes its page, and Go to Artist and Go to Album open those pages where the source
   has them — done.
+- M29: the song menu's playlists — Add to Playlist opens a submenu of the listener's own
+  playlists the source doesn't keep itself, leaving out the one its page lists it in, and adds the
+  song there; on a song's row in an editable playlist's page the menu also takes it out of the
+  playlist and moves it up or down where it isn't already at that end, each shown at once and
+  put back if the source refuses — done.

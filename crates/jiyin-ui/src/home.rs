@@ -451,6 +451,7 @@ fn section_view(
     if !section.tracks.is_empty() {
         children.push(track_list(
             &section.tracks,
+            "",
             true,
             width > 820.,
             view,
@@ -737,6 +738,7 @@ pub(crate) fn card(
 
 pub(crate) fn track_list(
     tracks: &[Track],
+    pid: &str,
     covers: bool,
     wide: bool,
     view: &AppView,
@@ -751,6 +753,7 @@ pub(crate) fn track_list(
         .map(|(index, track)| {
             track_row(
                 tracks,
+                pid,
                 index,
                 track,
                 covers,
@@ -769,6 +772,7 @@ pub(crate) fn track_list(
 #[allow(clippy::too_many_arguments)]
 fn track_row(
     tracks: &[Track],
+    pid: &str,
     index: usize,
     track: &Track,
     covers: bool,
@@ -842,7 +846,7 @@ fn track_row(
         theme.foreground
     };
     let faint = theme.muted_foreground.opacity(0.52);
-    let menu = crate::song_menu::SongMenu::new(track, view, cx);
+    let menu = crate::song_menu::SongMenu::new(track, pid, view, cx);
     h_flex()
         .id(("track", index))
         .group(group.clone())
