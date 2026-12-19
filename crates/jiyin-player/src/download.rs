@@ -350,6 +350,11 @@ impl Cache {
         self.prune(None);
     }
 
+    /// Whether a whole song at this quality is kept already.
+    pub fn has(&self, source: &str, id: &str, quality: &str) -> bool {
+        self.limit() > 0 && self.path(source, id, quality).is_file()
+    }
+
     /// How many bytes the songs kept take.
     pub fn size(&self) -> u64 {
         self.songs().iter().map(|song| song.size).sum()

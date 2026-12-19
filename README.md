@@ -531,3 +531,9 @@ derivative work and is distributed under the same license.
   position showing where it's going meanwhile; the stream that plays is timed, and a read or
   seek that waits 250 ms on bytes not yet downloaded makes the player report `loading` until
   the wait is over — done.
+
+- M102: the next track's audio is asked for ahead and comes in meanwhile, as `ahead.go` does:
+  once the current track plays, the next one's stream is asked of its source and, unless kept
+  already or played elsewhere, its download starts and is kept; when its turn comes it plays
+  from that without asking the source or fetching again, what was asked for before is let go
+  when it isn't next any more, and the last track has nothing after it unless the queue repeats — done.

@@ -3,6 +3,7 @@
 //! translation of MyGo Music's `internal/player/player.go`, without the
 //! crossfades, which come with the audio effects in M6.
 
+use crate::ahead::{file_path, Ahead, AheadAudio};
 use crate::download::{Cache, Download};
 use crate::fade::{Fader, FADE_IN, FADE_OUT};
 use crate::queue::{Queue, Repeat};
@@ -13,7 +14,6 @@ use jiyin_core::{
 use jiyin_lyrics::{from_source, Line};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -283,6 +283,7 @@ pub(crate) struct Engine {
     remote_tx: Sender<Box<dyn FnOnce() + Send>>,
     remote_polling: bool,
     remote_last_poll: Instant,
+    ahead: Option<Arc<Ahead>>,
     failures: Arc<Mutex<Vec<PlaybackFailure>>>,
 }
 
@@ -343,6 +344,7 @@ impl Engine {
             remote_tx,
             remote_polling: false,
             remote_last_poll: Instant::now(),
+            ahead: None,
             failures,
         }
     }
@@ -591,6 +593,7 @@ impl Engine {
                     out.pause();
                 }
                 self.sync();
+                self.get_ahead();
             }
         }
     }
@@ -629,6 +632,76 @@ impl Engine {
         (self.sources)(id)
     }
 
+    /// The track that plays when the current one ends, if one does by itself:
+    /// not a radio's next, which its feed may not have given yet.
+    fn up_next(&self) -> Option<Track> {
+        let at = self.queue.at();
+        let len = self.queue.order().len();
+        if at < 0 || at as usize >= len || self.queue.repeat() == Repeat::One {
+            return None;
+        }
+        let mut next = at as usize + 1;
+        if next >= len {
+            if self.queue.repeat() != Repeat::All || self.radio.is_some() {
+                return None;
+            }
+            next = 0;
+        }
+        if next == at as usize {
+            return None;
+        }
+        let index = *self.queue.order().get(next)?;
+        self.queue.tracks().get(index).cloned()
+    }
+
+    /// Asks for the next track's audio once the current one plays, unless it's
+    /// kept already or its source plays it elsewhere. What was asked for
+    /// before that isn't next any more is let go.
+    fn get_ahead(&mut self) {
+        let quality = self.quality.clone();
+        let Some(track) = self.up_next() else {
+            self.drop_ahead();
+            return;
+        };
+        if let Some(ahead) = &self.ahead {
+            if ahead.is(&track, &quality) {
+                return;
+            }
+            self.drop_ahead();
+        }
+        let Some(source) = self.source_of(&track) else {
+            return;
+        };
+        if source.info().playback == Playback::Remote {
+            return;
+        }
+        let source_id = track.source.clone().unwrap_or_default();
+        if self.cache.has(&source_id, &track.id, &quality) {
+            return;
+        }
+        self.ahead = Some(Ahead::start(
+            source,
+            self.cache.clone(),
+            &track,
+            &quality,
+        ));
+    }
+
+    /// What was asked for ahead of `track` at `quality`, if it was.
+    fn take_ahead(&mut self, track: &Track, quality: &str) -> Option<Arc<Ahead>> {
+        let ahead = self.ahead.as_ref()?;
+        if !ahead.is(track, quality) {
+            return None;
+        }
+        self.ahead.take()
+    }
+
+    /// Lets go of what was asked for ahead, stopping it if it's still coming
+    /// in. What has all come in stays in the cache.
+    fn drop_ahead(&mut self) {
+        self.ahead = None;
+    }
+
     /// Loads the track at `position` in the play order, to play or not, from
     /// `from`, skipping what can't play the way `dir` goes.
     fn load(&mut self, position: usize, play: bool, from: Duration, skipped: usize, dir: i32) {
@@ -664,12 +737,13 @@ impl Engine {
             return;
         }
         let quality = self.quality.clone();
+        let pre = self.take_ahead(&track, &quality);
         let cache = self.cache.clone();
         let tx = self.tx.clone();
         std::thread::Builder::new()
             .name("jiyin-load".into())
             .spawn(move || {
-                let result = open_audio(source.as_ref(), &track, &quality, &cache, tx.clone());
+                let result = open_audio(source.as_ref(), &track, &quality, &cache, pre, tx.clone());
                 let _ = tx.send(Command::Loaded {
                     gen,
                     result,
@@ -827,6 +901,9 @@ impl Engine {
         }
         self.refresh_order();
         self.refill();
+        if self.out.is_some() {
+            self.get_ahead();
+        }
         self.sync();
     }
 
@@ -1435,52 +1512,78 @@ fn open_audio(
     track: &Track,
     quality: &str,
     cache: &Cache,
+    pre: Option<Arc<Ahead>>,
     tx: Sender<Command>,
 ) -> Result<Loaded, SourceError> {
-    let stream = source.stream(&track.id, quality)?;
-    let audio = match file_path(&stream.url) {
-        Some(path) => Audio::File(
-            File::open(&path).map_err(|error| SourceError::message(error.to_string()))?,
-        ),
-        None => {
-            let limit = cache.limit();
-            let kept = cache.path(
-                track.source.as_deref().unwrap_or(""),
-                &track.id,
-                quality,
-            );
-            let cached = if limit > 0 {
-                // Played now: the last to go.
-                if let Ok(handle) = std::fs::OpenOptions::new().write(true).open(&kept) {
-                    let _ = handle.set_modified(std::time::SystemTime::now());
-                }
-                File::open(&kept).ok()
-            } else {
-                None
-            };
-            match cached {
-                Some(file) => Audio::File(file),
-                None => {
-                    // A song more than a quarter of the cache would push out
-                    // too many to keep; one the cache keeps none of streams
-                    // from a file of its own, gone once let go.
-                    let keep = limit > 0
-                        && (stream.size <= 0 || stream.size as u64 <= limit / 4);
-                    let download = if keep {
-                        let part = Cache::part(&kept);
-                        Download::start_cached(
-                            &stream.url,
-                            &stream.headers,
-                            part,
-                            kept,
-                            cache.clone(),
-                        )
-                    } else {
-                        Download::start_uncached(&stream.url, &stream.headers, cache.scratch())
-                    };
-                    Audio::Network(download.map_err(SourceError::message)?)
-                }
+    let prepared = match pre {
+        Some(ahead) => match ahead.take() {
+            Some(AheadAudio::File { stream, path }) => Some((
+                Audio::File(
+                    File::open(&path).map_err(|error| SourceError::message(error.to_string()))?,
+                ),
+                stream,
+            )),
+            Some(AheadAudio::Download { stream, download }) => {
+                Some((Audio::Network(download), stream))
             }
+            None => None,
+        },
+        None => None,
+    };
+    let (audio, stream) = match prepared {
+        Some(prepared) => prepared,
+        None => {
+            let stream = source.stream(&track.id, quality)?;
+            let audio = match file_path(&stream.url) {
+                Some(path) => Audio::File(
+                    File::open(&path).map_err(|error| SourceError::message(error.to_string()))?,
+                ),
+                None => {
+                    let limit = cache.limit();
+                    let kept = cache.path(
+                        track.source.as_deref().unwrap_or(""),
+                        &track.id,
+                        quality,
+                    );
+                    let cached = if limit > 0 {
+                        // Played now: the last to go.
+                        if let Ok(handle) = std::fs::OpenOptions::new().write(true).open(&kept) {
+                            let _ = handle.set_modified(std::time::SystemTime::now());
+                        }
+                        File::open(&kept).ok()
+                    } else {
+                        None
+                    };
+                    match cached {
+                        Some(file) => Audio::File(file),
+                        None => {
+                            // A song more than a quarter of the cache would push out
+                            // too many to keep; one the cache keeps none of streams
+                            // from a file of its own, gone once let go.
+                            let keep = limit > 0
+                                && (stream.size <= 0 || stream.size as u64 <= limit / 4);
+                            let download = if keep {
+                                let part = Cache::part(&kept);
+                                Download::start_cached(
+                                    &stream.url,
+                                    &stream.headers,
+                                    part,
+                                    kept,
+                                    cache.clone(),
+                                )
+                            } else {
+                                Download::start_uncached(
+                                    &stream.url,
+                                    &stream.headers,
+                                    cache.scratch(),
+                                )
+                            };
+                            Audio::Network(download.map_err(SourceError::message)?)
+                        }
+                    }
+                }
+            };
+            (audio, stream)
         }
     };
     let byte_len = audio.byte_len();
@@ -1502,15 +1605,6 @@ fn open_audio(
         stream,
         watch,
     })
-}
-
-/// The path of a `file://` URL, if it is one.
-fn file_path(url: &str) -> Option<PathBuf> {
-    let parsed = url::Url::parse(url).ok()?;
-    if parsed.scheme() != "file" {
-        return None;
-    }
-    parsed.to_file_path().ok()
 }
 
 fn error_text(error: &SourceError) -> String {
@@ -1615,6 +1709,165 @@ mod tests {
         engine.seek_landed(old);
         assert!(engine.seeking);
         assert_eq!(engine.position(), Duration::from_secs(20));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            source: Some("s".into()),
+            ..Track::default()
+        }
+    }
+
+    struct Asked {
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Source for Asked {
+        fn info(&self) -> jiyin_core::Info {
+            jiyin_core::Info {
+                id: "s".into(),
+                name: "s".into(),
+                ..jiyin_core::Info::default()
+            }
+        }
+
+        fn can(&self, _what: &str) -> bool {
+            false
+        }
+
+        fn stream(&self, id: &str, _quality: &str) -> SourceResult<Stream> {
+            self.asked.lock().unwrap().push(id.to_string());
+            Err(SourceError::unavailable("no"))
+        }
+    }
+
+    fn eventually(what: &str, mut cond: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !cond() {
+            if Instant::now() > deadline {
+                panic!("{what}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // The next track is asked for ahead; the last has nothing after it, and
+    // the first again only with the queue repeating.
+    #[test]
+    fn ahead_follows_what_is_next() {
+        let dir = std::env::temp_dir().join(format!("jiyin-ahead-engine-{}", std::process::id()));
+        let (mut engine, _rx, _) = stand_in_engine(&dir);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let source: Arc<dyn Source> = Arc::new(Asked {
+            asked: asked.clone(),
+        });
+        let lookup = source.clone();
+        engine.sources = Arc::new(move |id| (id == "s").then(|| lookup.clone()));
+        engine
+            .queue
+            .replace(vec![track("a"), track("b"), track("c")], Some(0));
+        engine.refresh_order();
+        engine.out = Some(Arc::new(rodio::Player::new().0));
+        engine.get_ahead();
+        eventually("the next track wasn't asked for", || {
+            asked.lock().unwrap().iter().any(|id| id == "b")
+        });
+        assert!(engine.ahead.as_ref().unwrap().is(&track("b"), "high"));
+        // The last track: nothing after it.
+        engine.queue.set_at(2);
+        engine.get_ahead();
+        assert!(engine.ahead.is_none());
+        // Repeating all: the first again.
+        engine.queue.cycle_repeat();
+        engine.get_ahead();
+        eventually("the first wasn't asked for again", || {
+            asked.lock().unwrap().iter().any(|id| id == "a")
+        });
+        assert!(engine.ahead.as_ref().unwrap().is(&track("a"), "high"));
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.iter().filter(|id| *id == "b").count(), 1);
+        assert_eq!(asked.iter().filter(|id| *id == "a").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wav_bytes() -> Vec<u8> {
+        let samples: Vec<i16> = vec![0; 800];
+        let data_len = (samples.len() * 2) as u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&8000u32.to_le_bytes());
+        bytes.extend_from_slice(&16000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        bytes
+    }
+
+    // What was asked for ahead is opened from there, its source not asked a
+    // second time.
+    #[test]
+    fn a_track_asked_for_ahead_is_opened_from_it() {
+        let dir = std::env::temp_dir().join(format!("jiyin-ahead-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("song.wav");
+        std::fs::write(&wav, wav_bytes()).unwrap();
+        let url = url::Url::from_file_path(&wav).unwrap().to_string();
+        struct Counting {
+            url: String,
+            asked: Arc<Mutex<usize>>,
+        }
+        impl Source for Counting {
+            fn info(&self) -> jiyin_core::Info {
+                jiyin_core::Info {
+                    id: "s".into(),
+                    name: "s".into(),
+                    ..jiyin_core::Info::default()
+                }
+            }
+            fn can(&self, _what: &str) -> bool {
+                false
+            }
+            fn stream(&self, _id: &str, _quality: &str) -> SourceResult<Stream> {
+                *self.asked.lock().unwrap() += 1;
+                Ok(Stream {
+                    url: self.url.clone(),
+                    kind: "wav".into(),
+                    ..Stream::default()
+                })
+            }
+        }
+        let asked = Arc::new(Mutex::new(0usize));
+        let source: Arc<dyn Source> = Arc::new(Counting {
+            url: url.clone(),
+            asked: asked.clone(),
+        });
+        let cache = Cache::new(&dir);
+        let track = track("b");
+        let ahead = Ahead::start(source.clone(), cache.clone(), &track, "high");
+        let (tx, _rx) = mpsc::channel();
+        let loaded = open_audio(
+            source.as_ref(),
+            &track,
+            "high",
+            &cache,
+            Some(ahead),
+            tx,
+        )
+        .expect("the song asked for ahead didn't open");
+        assert_eq!(*asked.lock().unwrap(), 1);
+        assert_eq!(loaded.stream.url, url);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

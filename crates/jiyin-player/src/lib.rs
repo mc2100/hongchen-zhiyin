@@ -7,9 +7,9 @@
 //! What MyGo's player does not yet have here, and where it will go:
 //!
 //! * crossfades and gapless playback — the `AudioEffect` extension point (M6);
-//! * the spectrum of what plays — `Visualizer` (M6);
-//! * the sound of the queue ahead — an optimization on top of this engine.
+//! * the spectrum of what plays — `Visualizer` (M6).
 
+mod ahead;
 mod download;
 mod engine;
 mod fade;
