@@ -184,6 +184,11 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Good morning" => "早上好",
         "Good afternoon" => "下午好",
         "Good evening" => "晚上好",
+        "Play/Pause" => "播放/暂停",
+        "Next" => "下一首",
+        "Previous" => "上一首",
+        "Like/Unlike" => "喜欢/取消喜欢",
+        "Settings…" => "设置…",
         _ => key,
     }
 }

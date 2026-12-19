@@ -857,7 +857,35 @@ pub enum TrayEvent {
     PlayPause,
     Next,
     Previous,
+    Like,
+    Settings,
     Quit,
+}
+
+/// What the tray's menu says, in the listener's language.
+#[derive(Debug, Clone)]
+pub struct TrayLabels {
+    pub open: String,
+    pub play_pause: String,
+    pub next: String,
+    pub previous: String,
+    pub like: String,
+    pub settings: String,
+    pub quit: String,
+}
+
+impl Default for TrayLabels {
+    fn default() -> Self {
+        Self {
+            open: "Open".into(),
+            play_pause: "Play/Pause".into(),
+            next: "Next".into(),
+            previous: "Previous".into(),
+            like: "Like/Unlike".into(),
+            settings: "Settings…".into(),
+            quit: "Quit".into(),
+        }
+    }
 }
 
 /// The app's icon by the clock, alive for as long as this lives: letting it
@@ -886,13 +914,22 @@ impl Drop for Tray {
 /// `handler` from the tray's own thread. None where the desktop has no tray,
 /// or would not take the icon: the app runs on, just without one.
 pub fn tray(handler: impl Fn(TrayEvent) + Send + 'static) -> Option<Tray> {
+    tray_with_labels(handler, TrayLabels::default())
+}
+
+/// Puts the app's icon by the clock, its menu saying `labels`.
+pub fn tray_with_labels(
+    handler: impl Fn(TrayEvent) + Send + 'static,
+    labels: TrayLabels,
+) -> Option<Tray> {
     #[cfg(windows)]
     {
-        return tray::create(Box::new(handler));
+        return tray::create(Box::new(handler), labels);
     }
     #[cfg(not(windows))]
     {
         let _ = handler;
+        let _ = labels;
         None
     }
 }
@@ -917,7 +954,7 @@ pub fn show_window(window: isize) {
 
 #[cfg(windows)]
 mod tray {
-    use super::{Tray, TrayEvent};
+    use super::{Tray, TrayEvent, TrayLabels};
     use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
 
@@ -951,7 +988,9 @@ mod tray {
     const PLAY_PAUSE: usize = 2;
     const NEXT: usize = 3;
     const PREVIOUS: usize = 4;
-    const QUIT: usize = 5;
+    const LIKE: usize = 5;
+    const SETTINGS: usize = 6;
+    const QUIT: usize = 7;
 
     #[repr(C)]
     #[derive(Default)]
@@ -1110,6 +1149,16 @@ mod tray {
         static HANDLER: RefCell<Option<Box<dyn Fn(TrayEvent)>>> = const { RefCell::new(None) };
         /// The icon taken from the app, to be given back when the tray goes.
         static ICON: Cell<isize> = const { Cell::new(0) };
+        /// What the menu says, set on the tray's thread.
+        static LABELS: RefCell<TrayLabels> = RefCell::new(TrayLabels {
+            open: String::new(),
+            play_pause: String::new(),
+            next: String::new(),
+            previous: String::new(),
+            like: String::new(),
+            settings: String::new(),
+            quit: String::new(),
+        });
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -1124,7 +1173,7 @@ mod tray {
         });
     }
 
-    pub(super) fn create(handler: Box<dyn Fn(TrayEvent) + Send>) -> Option<Tray> {
+    pub(super) fn create(handler: Box<dyn Fn(TrayEvent) + Send>, labels: TrayLabels) -> Option<Tray> {
         let (ready, built) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("jiyin-tray".into())
@@ -1132,6 +1181,7 @@ mod tray {
                 // Kept as what the tray says, without the thread's bounds.
                 let handler: Box<dyn Fn(TrayEvent)> = handler;
                 HANDLER.with(|slot| *slot.borrow_mut() = Some(handler));
+                LABELS.with(|slot| *slot.borrow_mut() = labels);
                 let class_name = wide("jiyin-tray-window");
                 let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
                 let class = WndClassW {
@@ -1257,17 +1307,23 @@ mod tray {
         if menu == 0 {
             return;
         }
-        let open = wide("Open");
-        let play_pause = wide("Play/Pause");
-        let next = wide("Next");
-        let previous = wide("Previous");
-        let quit = wide("Quit");
+        let labels = LABELS.with(|slot| slot.borrow().clone());
+        let open = wide(&labels.open);
+        let play_pause = wide(&labels.play_pause);
+        let next = wide(&labels.next);
+        let previous = wide(&labels.previous);
+        let like = wide(&labels.like);
+        let settings = wide(&labels.settings);
+        let quit = wide(&labels.quit);
         unsafe {
             AppendMenuW(menu, MF_STRING, OPEN, open.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, PLAY_PAUSE, play_pause.as_ptr());
             AppendMenuW(menu, MF_STRING, NEXT, next.as_ptr());
             AppendMenuW(menu, MF_STRING, PREVIOUS, previous.as_ptr());
+            AppendMenuW(menu, MF_STRING, LIKE, like.as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            AppendMenuW(menu, MF_STRING, SETTINGS, settings.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, QUIT, quit.as_ptr());
             // Without the app in front, the menu stays up after a click
@@ -1296,6 +1352,8 @@ mod tray {
             PLAY_PAUSE => send(TrayEvent::PlayPause),
             NEXT => send(TrayEvent::Next),
             PREVIOUS => send(TrayEvent::Previous),
+            LIKE => send(TrayEvent::Like),
+            SETTINGS => send(TrayEvent::Settings),
             QUIT => send(TrayEvent::Quit),
             _ => {}
         }

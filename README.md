@@ -206,3 +206,7 @@ derivative work and is distributed under the same license.
   hour (Good night before 5, Good morning to noon, Good afternoon to six, Good evening after), by the signed-in
   account's name when there is one, replacing the plain Home title, as `homeHello` and `i18n.Today`/`greeting` do in
   MyGo — done.
+- M48: the tray's menu — "Open jiyin", separator, Play/Pause, Next, Previous and the new Like/Unlike for what plays,
+  separator, the new Settings… that brings up the settings window, separator, Quit jiyin, as `trayMenu` in
+  `tray.go` lists them (without Check for Updates), all said in the language the settings ask for when the app starts,
+  with the app view made before the tray so its picks reach it — done.

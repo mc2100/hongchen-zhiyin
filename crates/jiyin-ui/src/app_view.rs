@@ -1717,7 +1717,7 @@ impl AppView {
 
     /// Likes or unlikes the song playing from the keyboard, saying in a toast
     /// which it did, as `likeCurrent` in `ui_like.go` does.
-    pub(crate) fn like_current(&mut self, cx: &mut Context<Self>) {
+    pub fn like_current(&mut self, cx: &mut Context<Self>) {
         let Some(track) = self.player.snapshot().track else {
             return;
         };
@@ -2655,7 +2655,7 @@ impl AppView {
 
     /// Shows the settings in a window of their own, as MyGo does, or brings
     /// that window back if it is already open.
-    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())

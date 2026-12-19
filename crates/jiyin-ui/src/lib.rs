@@ -46,6 +46,36 @@ pub(crate) fn radio_parts(name: &str) -> Option<(&str, &str, &str)> {
     }
 }
 
+/// What the tray menu says, in the language the settings ask for, as
+/// `trayMenu` in `tray.go` names its items.
+pub fn tray_labels(
+    data_dir: &std::path::Path,
+    system_language: &str,
+) -> jiyin_platform::TrayLabels {
+    let language = settings::Settings::load(data_dir)
+        .language
+        .resolved(system_language);
+    let chinese = language == settings::Language::Chinese;
+    let name = "jiyin";
+    jiyin_platform::TrayLabels {
+        open: if chinese {
+            format!("打开{name}")
+        } else {
+            format!("Open {name}")
+        },
+        play_pause: i18n::tr(language, "Play/Pause").to_string(),
+        next: i18n::tr(language, "Next").to_string(),
+        previous: i18n::tr(language, "Previous").to_string(),
+        like: i18n::tr(language, "Like/Unlike").to_string(),
+        settings: i18n::tr(language, "Settings…").to_string(),
+        quit: if chinese {
+            format!("退出{name}")
+        } else {
+            format!("Quit {name}")
+        },
+    }
+}
+
 /// Names the file of `track` of type `ext` as its credits read, "Artists -
 /// Title.ext", with what no file name may hold taken out, as `songFileName`
 /// in `download.go` names it.

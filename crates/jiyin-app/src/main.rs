@@ -56,6 +56,16 @@ fn main() {
                     if let Some(handle) = handle {
                         jiyin_platform::set_window_icon(handle);
                     }
+                    let view = cx.new(|cx| {
+                        jiyin_ui::AppView::new(
+                            sources.clone(),
+                            player.clone(),
+                            data_dir.clone(),
+                            jiyin_platform::system_language(),
+                            window,
+                            cx,
+                        )
+                    });
                     // The system's Now Playing shows what plays, and its
                     // buttons drive the player. Where the desktop gives the
                     // app no card, the keyboard's own keys drive it instead.
@@ -110,11 +120,19 @@ fn main() {
                     // puts it away, and the icon brings it back.
                     if let Some(handle) = handle {
                         let (tray_tx, tray_rx) = std::sync::mpsc::channel();
-                        if let Some(tray) = jiyin_platform::tray(move |event| {
-                            let _ = tray_tx.send(event);
-                        }) {
+                        let labels =
+                            jiyin_ui::tray_labels(&data_dir, jiyin_platform::system_language());
+                        if let Some(tray) =
+                            jiyin_platform::tray_with_labels(
+                                move |event| {
+                                    let _ = tray_tx.send(event);
+                                },
+                                labels,
+                            )
+                        {
                             jiyin_platform::hide_on_close(handle);
                             let player = player.clone();
+                            let view = view.downgrade();
                             cx.spawn(async move |cx| {
                                 // Held for the app's life, which is this task's.
                                 let _tray = tray;
@@ -132,6 +150,16 @@ fn main() {
                                             }
                                             jiyin_platform::TrayEvent::Next => player.next(),
                                             jiyin_platform::TrayEvent::Previous => player.prev(),
+                                            jiyin_platform::TrayEvent::Like => {
+                                                let _ = view.update(cx, |view, cx| {
+                                                    view.like_current(cx)
+                                                });
+                                            }
+                                            jiyin_platform::TrayEvent::Settings => {
+                                                let _ = view.update(cx, |view, cx| {
+                                                    view.open_settings(cx)
+                                                });
+                                            }
                                             jiyin_platform::TrayEvent::Quit => {
                                                 cx.update(|app| app.quit());
                                                 return;
@@ -143,16 +171,7 @@ fn main() {
                             .detach();
                         }
                     }
-                    cx.new(|cx| {
-                        jiyin_ui::AppView::new(
-                            sources.clone(),
-                            player.clone(),
-                            data_dir.clone(),
-                            jiyin_platform::system_language(),
-                            window,
-                            cx,
-                        )
-                    })
+                    view
                 }
             });
             cx.spawn(async move |_| {
