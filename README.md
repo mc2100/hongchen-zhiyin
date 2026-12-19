@@ -367,3 +367,9 @@ derivative work and is distributed under the same license.
   `backdrop.go` do it: when the song's cover changes, the last backdrop stays on top and eases away
   over three quarters of a second while the new one shows underneath, repainting as it goes, and the
   last one is forgotten once it is gone — done.
+
+- M74: checking plugins for new versions once a day, as `keepCheckingPlugins` and `checkPluginUpdates` in
+  `plugin_install.go` do: when last checked and the newer versions found are kept in the settings as
+  `pluginsChecked` and `pluginUpdates`, the app checks at startup and once a day after that when it has
+  been a day, and a plugin's Update button is there again after reopening the app, going away once it is
+  updated or removed — done.

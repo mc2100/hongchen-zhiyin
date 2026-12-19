@@ -319,6 +319,9 @@ pub struct AppView {
     pub(crate) plugin_update_errors: HashMap<String, String>,
     /// The plugin being asked about removing: its ID and name.
     deleting_plugin: Option<(String, String)>,
+    /// Checks plugins for new versions once a day while the app runs, as
+    /// `keepCheckingPlugins` in `plugin_install.go` does.
+    _plugin_checker: Option<Task<()>>,
     /// The playlist name dialog, when it is open, and the deletion one.
     naming: Option<NamingDialog>,
     deleting: Option<DeletingDialog>,
@@ -736,7 +739,29 @@ impl AppView {
             plugin_updating: HashSet::new(),
             plugin_update_errors: HashMap::new(),
             deleting_plugin: None,
+            _plugin_checker: None,
         };
+        view.restore_plugin_updates();
+        let checker = cx.spawn(async move |this, cx| {
+            if this
+                .update(cx, |view, cx| view.check_plugin_updates(cx))
+                .is_err()
+            {
+                return;
+            }
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(24 * 60 * 60))
+                    .await;
+                if this
+                    .update(cx, |view, cx| view.check_plugin_updates(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        view._plugin_checker = Some(checker);
         view.apply_appearance(window, cx);
         view.measure_cache(cx);
         view.load_account(cx);
@@ -3509,11 +3534,62 @@ impl AppView {
         let _ = jiyin_platform::reveal(&folder);
     }
 
-    /// Checks every plugin installed from GitHub for a newer version, once,
-    /// when the Plugins page is shown.
+    /// Takes in the newer versions the last check found from the settings,
+    /// dropping those a plugin has since moved past or that is no longer
+    /// installed, as `pluginUpdateButton` in `plugin_install.go` reads them.
+    fn restore_plugin_updates(&mut self) {
+        let mut kept: HashMap<String, String> = HashMap::new();
+        for index in 0..self.infos.len() {
+            let info = &self.infos[index];
+            if info.id == "local" {
+                continue;
+            }
+            let Some(found) = self.settings.plugin_updates.get(&info.id).cloned() else {
+                continue;
+            };
+            let installed = info.version.clone().unwrap_or_default();
+            if self.sources[index].origin_repo().is_some()
+                && jiyin_plugin::is_newer(&found, &installed)
+            {
+                kept.insert(info.id.clone(), found);
+            }
+        }
+        let changed = kept != self.settings.plugin_updates;
+        self.plugin_updates = kept;
+        if changed {
+            self.settings.plugin_updates = self.plugin_updates.clone();
+            self.settings.save();
+        }
+    }
+
+    /// Checks every plugin installed from GitHub for a newer version, once a
+    /// day, as `keepCheckingPlugins` and `checkPluginUpdates` in
+    /// `plugin_install.go` do.
     pub(crate) fn check_plugin_updates(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Some(at) = self
+            .settings
+            .plugins_checked
+            .as_deref()
+            .and_then(crate::settings::parse_rfc3339)
+        {
+            if now - at < 24 * 60 * 60 {
+                return;
+            }
+        }
+        let has_origins = (0..self.infos.len()).any(|index| {
+            self.infos[index].id != "local" && self.sources[index].origin_repo().is_some()
+        });
+        if !has_origins {
+            return;
+        }
+        self.settings.plugins_checked = Some(crate::settings::now_rfc3339());
+        self.settings.save();
         for index in 0..self.sources.len() {
-            self.check_plugin_update(index, false, cx);
+            self.check_plugin_update(index, true, cx);
         }
     }
 
@@ -3554,11 +3630,15 @@ impl AppView {
             this.update(cx, |view, cx| {
                 match result {
                     Ok(latest) if jiyin_plugin::is_newer(&latest, &installed) => {
-                        view.plugin_updates.insert(id.clone(), latest);
+                        view.plugin_updates.insert(id.clone(), latest.clone());
+                        view.settings.plugin_updates.insert(id.clone(), latest);
+                        view.settings.save();
                         view.plugin_checks.remove(&id);
                     }
                     Ok(_) => {
                         view.plugin_updates.remove(&id);
+                        view.settings.plugin_updates.remove(&id);
+                        view.settings.save();
                         view.plugin_checks.insert(id, PluginCheck::UpToDate);
                     }
                     Err(_) => {
@@ -3692,6 +3772,8 @@ impl AppView {
         }
         self.plugin_checks.remove(&id);
         self.plugin_updates.remove(&id);
+        self.settings.plugin_updates.remove(&id);
+        self.settings.save();
         self.plugin_update_errors.remove(&id);
         self.plugin_updating.remove(&id);
         self.player.unregister(&id);
@@ -3757,6 +3839,9 @@ impl AppView {
         self.player.register(source);
         self.plugin_checks.remove(&info_id);
         self.plugin_updates.remove(&info_id);
+        if self.settings.plugin_updates.remove(&info_id).is_some() {
+            self.settings.save();
+        }
         self.plugin_update_errors.remove(&info_id);
         self.add_setting_inputs(index, window, cx);
         cx.notify();

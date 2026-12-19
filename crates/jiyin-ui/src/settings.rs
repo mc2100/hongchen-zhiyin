@@ -4,7 +4,9 @@
 use gpui_kit::component::ThemeMode;
 use jiyin_core::{Setting, SettingOption};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What the windows look like: light, dark, or whatever the system says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,6 +314,15 @@ pub struct Settings {
     /// as `settings.Fog` in `settings.go` keeps it.
     #[serde(rename = "fog", default)]
     pub fog_backdrop: bool,
+    /// When plugins were last checked for new versions, once a day, as
+    /// `PluginsChecked` in `settings.go` keeps it (RFC 3339, absent when
+    /// never).
+    #[serde(rename = "pluginsChecked", default, skip_serializing_if = "Option::is_none")]
+    pub plugins_checked: Option<String>,
+    /// The newer versions the last check found, by plugin ID, as
+    /// `PluginUpdates` in `settings.go` keeps them.
+    #[serde(rename = "pluginUpdates", default, skip_serializing_if = "HashMap::is_empty")]
+    pub plugin_updates: HashMap<String, String>,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -333,6 +344,8 @@ impl Default for Settings {
             player_style: PlayerStyle::Cover,
             smoke: false,
             fog_backdrop: false,
+            plugins_checked: None,
+            plugin_updates: HashMap::new(),
             path: None,
         }
     }
@@ -387,6 +400,85 @@ impl Settings {
             let _ = std::fs::rename(&part, path);
         }
     }
+}
+
+/// The current time as RFC 3339 in UTC, as Go writes a `time.Time`.
+pub fn now_rfc3339() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    format_rfc3339(secs)
+}
+
+fn format_rfc3339(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        (rem % 3_600) / 60,
+        rem % 60
+    )
+}
+
+/// Reads an RFC 3339 time, as Go's `time.Time` writes one, into seconds since
+/// the Unix epoch.
+pub fn parse_rfc3339(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (date, rest) = text.split_once(|c| c == 'T' || c == 't' || c == ' ')?;
+    let mut parts = date.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (clock, offset) = if let Some(clock) = rest.strip_suffix(['Z', 'z']) {
+        (clock, 0i64)
+    } else if let Some(pos) = rest.rfind(|c| c == '+' || c == '-') {
+        let (clock, zone) = rest.split_at(pos);
+        let sign = if zone.starts_with('-') { -1 } else { 1 };
+        let zone = &zone[1..];
+        let (hours, minutes) = zone.split_once(':')?;
+        let hours: i64 = hours.parse().ok()?;
+        let minutes: i64 = minutes.parse().ok()?;
+        (clock, sign * (hours * 3_600 + minutes * 60))
+    } else {
+        (rest, 0)
+    };
+    let clock = clock.split('.').next().unwrap_or(clock);
+    let mut parts = clock.split(':');
+    let hour: i64 = parts.next()?.parse().ok()?;
+    let minute: i64 = parts.next()?.parse().ok()?;
+    let second: i64 = parts.next().unwrap_or("0").parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second - offset)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 #[cfg(test)]
@@ -591,5 +683,35 @@ mod tests {
         assert!(smoke.smoke);
         let json = serde_json::to_string(&smoke).expect("settings");
         assert!(json.contains(r#""smoke":true"#));
+    }
+
+    #[test]
+    fn plugin_update_checks_are_kept_as_mygo_writes_them() {
+        // The file MyGo leaves behind is still read: when it last checked,
+        // and the versions it found.
+        let settings: Settings = serde_json::from_str(
+            r#"{"pluginsChecked":"2026-12-19T10:00:00.123456789+08:00","pluginUpdates":{"gh":"0.2.0"}}"#,
+        )
+        .expect("settings");
+        assert_eq!(settings.plugin_updates.get("gh").map(String::as_str), Some("0.2.0"));
+        assert_eq!(
+            parse_rfc3339(settings.plugins_checked.as_deref().unwrap()),
+            Some(1_797_645_600)
+        );
+        // A time to the second, in UTC, reads back as itself.
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339("2026-12-19T02:00:00Z"), Some(1_797_645_600));
+        assert_eq!(parse_rfc3339("not a time"), None);
+        let now = now_rfc3339();
+        let parsed = parse_rfc3339(&now).expect("now");
+        let actual = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        assert!((parsed - actual).abs() <= 2);
+        // Nothing found leaves the field out of the file, as MyGo's omitempty does.
+        let json = serde_json::to_string(&Settings::default()).expect("settings");
+        assert!(!json.contains("pluginUpdates"));
+        assert!(!json.contains("pluginsChecked"));
     }
 }
