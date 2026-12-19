@@ -5862,11 +5862,12 @@ impl Render for AppView {
         }
         self.step_bars();
         let theme = cx.theme().clone();
-        // Once Now Playing covers the window all the way, the page and the
-        // sidebar under it are not built, and show again where they were
-        // scrolled when it closes, as `TestCoveredPageKeepsItsPlace` in
-        // `covered_test.go` checks.
-        let covered = self.now_playing && self.now_t >= 1.0;
+        // Once Now Playing covers the window all the way and rests in place,
+        // the page and the sidebar under it are not built, and show again
+        // where they were scrolled when it closes, as `TestCoveredPageKeepsItsPlace`
+        // in `covered_test.go` checks; pulled or held it does not cover them,
+        // so they show under it as it moves.
+        let covered = np_covers(self.now_playing, self.now_t, self.now_pull, self.now_held);
         let (under_top, under_bottom) = self.scroll_edges();
         self.scroll_edges = (under_top, under_bottom);
         let mut root = v_flex()
@@ -6569,6 +6570,13 @@ fn dialog_button(
         .into_any_element()
 }
 
+/// Whether Now Playing covers the page: open all the way, rested in place
+/// and not held, as `npT >= 1 && npShift == 0 && !npHeld` is checked in
+/// `ui_nowplaying.go` and `ui_main.go`.
+fn np_covers(now_playing: bool, now_t: f32, now_pull: f32, now_held: bool) -> bool {
+    now_playing && now_t >= 1.0 && now_pull == 0.0 && !now_held
+}
+
 /// Whether content lies above or below the page's visible part, as the
 /// `pageScroll` watch in `ui_main.go` reads `Y` and `MaxY`: under the top
 /// only once scrolled down past it, under the player bar while there is more
@@ -6686,8 +6694,19 @@ pub(crate) fn window_controls(
 
 #[cfg(test)]
 mod tests {
-    use super::{page_extra, scroll_edges};
+    use super::{np_covers, page_extra, scroll_edges};
     use crate::Route;
+
+    #[test]
+    fn now_playing_covers_the_page_only_when_open_all_the_way_and_at_rest() {
+        assert!(np_covers(true, 1.0, 0.0, false));
+        // Opening or closing it does not cover the page yet.
+        assert!(!np_covers(true, 0.7, 0.0, false));
+        assert!(!np_covers(false, 0.0, 0.0, false));
+        // Held, or pulled down, the page shows under it again.
+        assert!(!np_covers(true, 1.0, 0.0, true));
+        assert!(!np_covers(true, 1.0, 12.0, false));
+    }
 
     #[test]
     fn the_edges_show_only_while_content_lies_under_the_bars() {
