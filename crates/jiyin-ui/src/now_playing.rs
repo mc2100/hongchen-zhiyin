@@ -816,7 +816,7 @@ fn circle_points(cx: f32, cy: f32, r: f32, segments: usize) -> Vec<Point<Pixels>
 }
 
 /// A stroked circle on a canvas.
-fn stroke_circle(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, color: Hsla) {
+pub(crate) fn stroke_circle(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, color: Hsla) {
     let mut path = PathBuilder::stroke(px(width));
     path.add_polygon(&circle_points(cx, cy, r, 48), true);
     if let Ok(path) = path.build() {
@@ -825,7 +825,7 @@ fn stroke_circle(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, colo
 }
 
 /// A filled circle on a canvas.
-fn fill_circle(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla) {
+pub(crate) fn fill_circle(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla) {
     let mut path = PathBuilder::fill();
     path.add_polygon(&circle_points(cx, cy, r, 48), true);
     if let Ok(path) = path.build() {

@@ -52,6 +52,9 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Tuning in…" => "正在调频…",
         "This station can't play right now. Try again later." => "电台暂时无法播放，请稍后再试",
         "Play" => "播放",
+        "Pause" => "暂停播放",
+        "Playing" => "正在播放",
+        "Resume" => "继续播放",
         "Shuffle" => "随机播放",
         "See All" => "查看全部",
         "Load more" => "加载更多",
@@ -493,6 +496,21 @@ pub fn song_count(language: Language, count: usize) -> String {
         "1 song".to_string()
     } else {
         format!("{count} songs")
+    }
+}
+
+/// The singers the feature card names, and how many songs there are, as
+/// `dailyArtists` in `ui_daily.go` writes it: up to three names, then the
+/// count.
+pub fn daily_artists(language: Language, names: &[String], count: usize) -> String {
+    if names.is_empty() {
+        return song_count(language, count);
+    }
+    let joined = names.join(", ");
+    if language == Language::Chinese {
+        format!("{joined} 等 · {}", song_count(language, count))
+    } else {
+        format!("{joined} and more · {}", song_count(language, count))
     }
 }
 

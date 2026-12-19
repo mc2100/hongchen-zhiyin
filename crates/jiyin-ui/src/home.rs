@@ -270,7 +270,25 @@ fn browse_children(
         ));
     }
     for (index, section) in page.sections.iter().enumerate() {
-        children.push(section_view(section, index == 0, view, width, theme, cx));
+        // The first section of Home, when it has songs, is the card that
+        // leads it, as `browseLayout` in `ui_browse.go` lays it out: its
+        // title is on the card and its songs are the card's picks, and
+        // whatever else the section has follows it untitled.
+        if view.route == Route::Home && index == 0 && !section.tracks.is_empty() {
+            let has_rest = !section.albums.is_empty()
+                || !section.artists.is_empty()
+                || !section.playlists.is_empty()
+                || !section.shows.is_empty()
+                || !section.stations.is_empty()
+                || !section.links.is_empty()
+                || section.empty.is_some();
+            children.push(feature_card(section, has_rest, view, width, theme, cx));
+            if has_rest {
+                children.push(section_view(section, false, true, view, width, theme, cx));
+            }
+            continue;
+        }
+        children.push(section_view(section, index == 0, false, view, width, theme, cx));
     }
     if page.sections.is_empty() {
         // Home with nothing to show is the way in to the source, as
@@ -561,16 +579,636 @@ fn description_lines(lines: Vec<String>, theme: &Theme) -> Vec<AnyElement> {
         .collect()
 }
 
+/// A white that shows over the feature card, whatever its cover's colors.
+fn daily_white(alpha: f32) -> Hsla {
+    Hsla::from(Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: alpha,
+    })
+}
+
+/// A color from its hue in degrees and saturation and lightness, 0 to 1.
+fn daily_hsl(hue: f32, saturation: f32, lightness: f32) -> Hsla {
+    let chroma = (1. - (2. * lightness - 1.).abs()) * saturation;
+    let sector = hue.rem_euclid(360.) / 60.;
+    let x = chroma * (1. - (sector % 2. - 1.).abs());
+    let (r, g, b) = match sector as u32 {
+        0 => (chroma, x, 0.),
+        1 => (x, chroma, 0.),
+        2 => (0., chroma, x),
+        3 => (0., x, chroma),
+        4 => (x, 0., chroma),
+        _ => (chroma, 0., x),
+    };
+    let m = lightness - chroma / 2.;
+    Hsla::from(Rgba {
+        r: r + m,
+        g: g + m,
+        b: b + m,
+        a: 1.0,
+    })
+}
+
+/// The feature card's colors for a cover, as `dailyColors` in `ui_daily.go`
+/// makes them: a deep and a rich shade of its hue, and a bright one to glow,
+/// with the app's red when there is no cover. The cover's tint is not read;
+/// its address chooses the hue, so the same cover always wears the same card.
+fn daily_palette(image: Option<&str>) -> (Hsla, Hsla, Hsla) {
+    let hue = match image.filter(|url| !url.is_empty()) {
+        Some(url) => {
+            let mut hash: u32 = 2166136261;
+            for byte in url.bytes() {
+                hash ^= byte as u32;
+                hash = hash.wrapping_mul(16777619);
+            }
+            (hash % 360) as f32
+        }
+        None => 356.,
+    };
+    let s = 0.62;
+    (
+        daily_hsl(hue, s, 0.24),
+        daily_hsl(hue + 16., s * 0.9, 0.42),
+        daily_hsl(hue + 32., s * 0.75, 0.7),
+    )
+}
+
+/// Whether the feature card's songs are what plays, and whether they play
+/// now, as `dailyPlaying` in `ui_daily.go` asks.
+fn daily_playing(songs: &[Track], view: &AppView) -> (bool, bool) {
+    let snapshot = view.player.snapshot();
+    let ours = !songs.is_empty()
+        && snapshot.queue.len() == songs.len()
+        && snapshot.queue.first().map(|track| &track.id) == songs.first().map(|track| &track.id)
+        && snapshot.queue.last().map(|track| &track.id) == songs.last().map(|track| &track.id);
+    (ours, ours && snapshot.playing)
+}
+
+/// Where the first song of a list that can play is.
+fn first_playable(tracks: &[Track]) -> usize {
+    tracks
+        .iter()
+        .position(|track| !track.unavailable)
+        .unwrap_or(0)
+}
+
+/// The first cover of a song list, if it has one.
+fn daily_cover(songs: &[Track]) -> Option<String> {
+    songs
+        .first()
+        .and_then(|track| track.album.image_url.clone())
+        .filter(|url| !url.is_empty())
+}
+
+/// The card that leads Home when its first section has songs, as `featureCard`
+/// in `ui_daily.go` draws it: the songs' first cover in its colors, the day's
+/// date set huge and faint behind them, the songs listed between on wide
+/// pages, and the first three covers as a sleeve with its record peeking out
+/// at the right.
+fn feature_card(
+    section: &Section,
+    has_rest: bool,
+    view: &AppView,
+    width: f32,
+    _theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    const HEIGHT: f32 = 212.;
+    const RADIUS: f32 = 24.;
+    const PAD_X: f32 = 32.;
+    const STACK_WIDTH: f32 = 300.;
+    const SLEEVE_LEFT: f32 = 64.;
+    const SLEEVE_SIZE: f32 = 156.;
+    const RECORD_SIZE: f32 = 146.;
+    let songs = &section.tracks;
+    let cover = daily_cover(songs);
+    let (deep, rich, glow) = daily_palette(cover.as_deref());
+    let inner = width - 2. * PAGE_PAD;
+    let show_stack = inner >= 620.;
+    let show_picks = inner >= 1040.;
+    let show_day = inner >= 900.;
+    let now = jiyin_platform::local_time();
+    let date = crate::i18n::today(view.lang, now.month, now.day, now.weekday);
+    let title = section
+        .title
+        .as_deref()
+        .map(|title| crate::i18n::source_text(view.lang, title))
+        .unwrap_or_else(|| crate::i18n::tr(view.lang, "Home").to_string());
+    let mut names: Vec<String> = Vec::new();
+    for track in songs {
+        if let Some(artist) = track.artists.first() {
+            if !artist.name.is_empty() && !names.contains(&artist.name) {
+                names.push(artist.name.clone());
+                if names.len() == 3 {
+                    break;
+                }
+            }
+        }
+    }
+    let artists = crate::i18n::daily_artists(view.lang, &names, songs.len());
+    let (ours, playing) = daily_playing(songs, view);
+    let snapshot = view.player.snapshot();
+    let spin = if ours {
+        (snapshot.position.as_secs_f32() * 200.0) % 360.0
+    } else {
+        0.0
+    };
+    let ripple = if ours && playing {
+        (snapshot.position.as_secs_f32() * 18.0 / 6.0) % 18.0
+    } else {
+        0.0
+    };
+    // The record is tucked behind its sleeve; out while the card's songs
+    // play, as `out` in `ui_daily.go` holds it.
+    let out = if ours { 1.0 } else { 0.0 };
+    let record_out = 30. + 46. * out;
+    let sleeve_mid = SLEEVE_LEFT + SLEEVE_SIZE / 2.;
+    let record_center = sleeve_mid + record_out;
+    let backdrop = canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let w = f32::from(area.size.width);
+            let h = f32::from(area.size.height);
+            let ox = f32::from(area.origin.x);
+            let oy = f32::from(area.origin.y);
+            let cx = if show_stack {
+                ox + w - PAD_X - STACK_WIDTH + record_center
+            } else {
+                ox + w - PAD_X - 120.
+            };
+            let cy = oy + h / 2.;
+            // The glow behind the record.
+            for (r, alpha) in [(150., 0.04), (110., 0.06), (76., 0.09)] {
+                crate::now_playing::fill_circle(
+                    window,
+                    cx,
+                    cy,
+                    r,
+                    Hsla { a: alpha, ..glow },
+                );
+            }
+            // Grooves rippling out from the record, fainter as they go.
+            let mut rr = RECORD_SIZE / 2. + 6. + ripple;
+            while rr < w {
+                let mut alpha = 0.05 * (1. - (rr - RECORD_SIZE / 2.) / (h * 1.6));
+                if alpha <= 0.004 {
+                    break;
+                }
+                alpha *= ((rr - RECORD_SIZE / 2. - 6.) / 18.).min(1.);
+                crate::now_playing::stroke_circle(window, cx, cy, rr, 1.0, daily_white(alpha));
+                rr += 18.;
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+
+    let play_label = if playing {
+        view.t("Pause")
+    } else if ours {
+        view.t("Resume")
+    } else {
+        view.t("Play")
+    };
+    let play_icon = if playing {
+        IconName::Pause
+    } else {
+        IconName::Play
+    };
+    let queue = songs.clone();
+    let play_index = first_playable(songs);
+    let play_button = div()
+        .id("daily-play")
+        .h(px(38.))
+        .min_w(px(112.))
+        .px(px(20.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .bg(daily_white(1.0))
+        .hover(|button| button.bg(daily_white(0.92)))
+        .shadow(vec![BoxShadow::new(px(0.), px(6.), crate::sidebar::ink(0, 0, 0, 0.35))
+            .blur_radius(px(16.))
+            .spread_radius(px(-6.))])
+        .on_click(cx.listener(move |view, _, _, cx| {
+            cx.stop_propagation();
+            if ours {
+                view.player.toggle_play();
+            } else {
+                view.player.play_track(queue.clone(), play_index);
+            }
+            cx.notify();
+        }))
+        .child(
+            Icon::new(play_icon)
+                .size(px(14.))
+                .text_color(crate::sidebar::ink(0x1d, 0x1d, 0x1f, 1.0)),
+        )
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_semibold()
+                .text_color(crate::sidebar::ink(0x1d, 0x1d, 0x1f, 1.0))
+                .child(play_label),
+        );
+
+    let left = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(6.))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(12.))
+                .font_semibold()
+                .text_color(daily_white(0.66))
+                .child(date),
+        )
+        .child(
+            div()
+                .truncate()
+                .line_height(px(38.))
+                .text_size(px(32.))
+                .font_bold()
+                .text_color(daily_white(1.0))
+                .child(title),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(daily_white(0.8))
+                .child(artists),
+        )
+        .child(
+            h_flex()
+                .mt(px(12.))
+                .gap(px(10.))
+                .items_center()
+                .child(play_button)
+                .when(view.signed_out(), |row| {
+                    row.child(
+                        div()
+                            .id("daily-signin")
+                            .h(px(38.))
+                            .px(px(18.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .bg(daily_white(0.16))
+                            .hover(|button| button.bg(daily_white(0.24)))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                cx.stop_propagation();
+                                let index = view.active;
+                                view.prompt_sign_in(index, cx);
+                            }))
+                            .child(Icon::new(IconName::User).size(px(15.)).text_color(daily_white(1.0)))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_semibold()
+                                    .text_color(daily_white(1.0))
+                                    .child(view.t("Sign In")),
+                            ),
+                    )
+                }),
+        );
+
+    let mut row = h_flex()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .px(px(PAD_X))
+        .gap(px(28.))
+        .items_center()
+        .child(left);
+
+    if show_picks {
+        let picks: Vec<AnyElement> = songs
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(index, track)| {
+                let current = ours
+                    && snapshot
+                        .track
+                        .as_ref()
+                        .is_some_and(|playing| playing.id == track.id && playing.source == track.source);
+                let menu = crate::song_menu::SongMenu::new(track, "", view, cx);
+                let queue = songs.clone();
+                let artists = track
+                    .artists
+                    .iter()
+                    .map(|artist| artist.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                h_flex()
+                    .id(("daily-pick", index))
+                    .w_full()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .py(px(7.))
+                    .rounded(px(12.))
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|pick| pick.bg(daily_white(0.1)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.player.play_track(queue.clone(), index);
+                        cx.notify();
+                    }))
+                    .context_menu(menu.open())
+                    .child(
+                        div()
+                            .w(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(current, |cell| {
+                                cell.child(
+                                    Icon::new(IconName::Play)
+                                        .size(px(11.))
+                                        .text_color(daily_white(1.0)),
+                                )
+                            })
+                            .when(!current, |cell| {
+                                cell.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_bold()
+                                        .text_color(daily_white(0.45))
+                                        .child(format!("{:02}", index + 1)),
+                                )
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_semibold()
+                                    .text_color(daily_white(1.0))
+                                    .child(track.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(daily_white(0.6))
+                                    .child(artists),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        row = row.child(
+            v_flex()
+                .w(px(236.))
+                .flex_shrink_0()
+                .gap(px(2.))
+                .children(picks),
+        );
+    }
+
+    if show_stack {
+        let mut stack: Vec<AnyElement> = Vec::new();
+        let last = songs.len().saturating_sub(1).min(2);
+        for i in (1..=last).rev() {
+            let size = SLEEVE_SIZE - 18. * i as f32;
+            let cover = daily_cover(std::slice::from_ref(&songs[i]));
+            stack.push(
+                div()
+                    .absolute()
+                    .left(px(SLEEVE_LEFT - 30. * i as f32))
+                    .top(px((SLEEVE_SIZE - size) / 2.))
+                    .size(px(size))
+                    .rounded(px(10.))
+                    .opacity(1. - 0.12 * i as f32)
+                    .shadow(vec![BoxShadow::new(px(0.), px(10.), crate::sidebar::ink(0, 0, 0, 0.45))
+                        .blur_radius(px(22.))
+                        .spread_radius(px(-6.))])
+                    .child(match cover {
+                        Some(url) => img(crate::artwork(&url))
+                            .size_full()
+                            .rounded(px(10.))
+                            .into_any_element(),
+                        None => div()
+                            .size_full()
+                            .rounded(px(10.))
+                            .bg(daily_white(0.16))
+                            .into_any_element(),
+                    })
+                    .into_any_element(),
+            );
+        }
+        // The record, behind its sleeve, its grooves turning with the song.
+        let grooves = canvas(
+            |_, _, _| {},
+            move |area, _, window, _| {
+                let w = f32::from(area.size.width);
+                let h = f32::from(area.size.height);
+                let ox = f32::from(area.origin.x);
+                let oy = f32::from(area.origin.y);
+                let cx = ox + w / 2.;
+                let cy = oy + h / 2.;
+                let r = w.min(h) / 2.;
+                for f in [0.56, 0.64, 0.72, 0.80, 0.88, 0.95] {
+                    crate::now_playing::stroke_circle(window, cx, cy, r * f, 1.0, daily_white(0.06));
+                }
+                let start = spin.to_radians();
+                for offset in [start, start + std::f32::consts::PI] {
+                    let mut points = vec![point(px(cx), px(cy))];
+                    for step in 0..=8 {
+                        let angle = offset + 0.5 * step as f32 / 8.0;
+                        points.push(point(
+                            px(cx + r * angle.cos()),
+                            px(cy + r * angle.sin()),
+                        ));
+                    }
+                    let mut path = PathBuilder::fill();
+                    path.add_polygon(&points, true);
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, daily_white(0.05));
+                    }
+                }
+            },
+        );
+        let label_cover = daily_cover(std::slice::from_ref(&songs[0]));
+        let label: AnyElement = match label_cover {
+            Some(url) => div()
+                .size(px(RECORD_SIZE * 0.42))
+                .rounded_full()
+                .overflow_hidden()
+                .child(img(crate::artwork(&url)).size_full().rounded_full())
+                .into_any_element(),
+            None => div()
+                .size(px(RECORD_SIZE * 0.42))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(daily_white(0.16))
+                .child(
+                    Icon::new(IconName::Music)
+                        .size(px(RECORD_SIZE * 0.16))
+                        .text_color(daily_white(0.5)),
+                )
+                .into_any_element(),
+        };
+        stack.push(
+            div()
+                .absolute()
+                .left(px(record_center - RECORD_SIZE / 2.))
+                .top(px((SLEEVE_SIZE - RECORD_SIZE) / 2.))
+                .size(px(RECORD_SIZE))
+                .rounded_full()
+                .bg(crate::sidebar::ink(0x0e, 0x0e, 0x10, 1.0))
+                .border_1()
+                .border_color(daily_white(0.06))
+                .shadow(vec![BoxShadow::new(px(0.), px(8.), crate::sidebar::ink(0, 0, 0, 0.5))
+                    .blur_radius(px(20.))
+                    .spread_radius(px(-4.))])
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(grooves.absolute().top_0().left_0().size_full())
+                .child(label)
+                .into_any_element(),
+        );
+        // The sleeve, the first cover, with light falling across its gloss.
+        stack.push(
+            div()
+                .absolute()
+                .left(px(SLEEVE_LEFT))
+                .top(px(0.))
+                .size(px(SLEEVE_SIZE))
+                .rounded(px(12.))
+                .shadow(vec![BoxShadow::new(px(0.), px(16.), crate::sidebar::ink(0, 0, 0, 0.5))
+                    .blur_radius(px(30.))
+                    .spread_radius(px(-8.))])
+                .child(match &cover {
+                    Some(url) => img(crate::artwork(url))
+                        .size_full()
+                        .rounded(px(12.))
+                        .into_any_element(),
+                    None => div()
+                        .size_full()
+                        .rounded(px(12.))
+                        .bg(daily_white(0.16))
+                        .into_any_element(),
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(daily_white(0.14))
+                        .bg(linear_gradient(
+                            145.,
+                            linear_color_stop(daily_white(0.22), 0.),
+                            linear_color_stop(daily_white(0.0), 1.),
+                        )),
+                )
+                .into_any_element(),
+        );
+        row = row.child(
+            div()
+                .relative()
+                .w(px(STACK_WIDTH))
+                .h(px(SLEEVE_SIZE))
+                .flex_shrink_0()
+                .children(stack),
+        );
+    }
+
+    let mut card = div()
+        .id("daily")
+        .relative()
+        .w_full()
+        .h(px(HEIGHT))
+        .flex_shrink_0()
+        .rounded(px(RADIUS))
+        .overflow_hidden()
+        .border_1()
+        .border_color(daily_white(0.08))
+        .hover(|card| card.border_color(daily_white(0.18)))
+        .bg(linear_gradient(
+            100.,
+            linear_color_stop(deep, 0.),
+            linear_color_stop(rich, 1.),
+        ))
+        .shadow(vec![BoxShadow::new(px(0.), px(14.), crate::sidebar::ink(0, 0, 0, 0.4))
+            .blur_radius(px(34.))
+            .spread_radius(px(-14.))])
+        // Deeper behind the words, at the left.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(Hsla { a: 0.85, ..deep }, 0.),
+                    linear_color_stop(Hsla { a: 0., ..deep }, 1.),
+                )),
+        )
+        .child(backdrop);
+    if show_day {
+        card = card.child(
+            div()
+                .absolute()
+                .top(px(26.))
+                .left(px(PAD_X + 300.))
+                .line_height(px(220.))
+                .text_size(px(220.))
+                .font_bold()
+                .text_color(daily_white(0.055))
+                .child(now.day.to_string()),
+        );
+    }
+    card = card.child(row);
+    if let Some(page) = section.more_page.clone() {
+        let route = Route::Browse(page);
+        card = card
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)));
+    }
+    div()
+        .px(px(12.))
+        .when(has_rest, |block| block.mb(px(28.)))
+        .child(card)
+        .into_any_element()
+}
+
 fn section_view(
     section: &Section,
     first: bool,
+    feature_section: bool,
     view: &AppView,
     width: f32,
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let mut children: Vec<AnyElement> = Vec::new();
-    if let Some(title) = &section.title {
+    if let Some(title) = section.title.as_ref().filter(|_| !feature_section) {
         let more = section.more_page.clone();
         children.push(
             h_flex()
@@ -597,7 +1235,7 @@ fn section_view(
                 .into_any_element(),
         );
     }
-    if !section.tracks.is_empty() {
+    if !section.tracks.is_empty() && !feature_section {
         children.push(track_list(
             &section.tracks,
             "",

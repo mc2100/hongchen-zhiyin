@@ -296,3 +296,12 @@ derivative work and is distributed under the same license.
   the pointer: it follows the drag, fading as it goes; flung to the left past two fifths of its width it
   plays the next song, to the right the one before, as MyGo's flingable cover does, and released short
   of that it stays on the song it was — done.
+
+- M62: the feature card that leads Home when its first section has songs, as `ui_daily.go` draws it:
+  the songs' first cover colors the card and the day's date sits huge and faint behind the words; up to
+  three singers and the count sit under the section's title; the play button plays the songs, pauses
+  them or resumes them, with Sign In beside it for a source signed out; on wide pages the first three
+  songs are listed numbered between with their own play and menu; on narrower ones the first three
+  covers show as a sleeve with the first cover's label on a record that slides out while the songs play
+  and whose grooves turn with the song, with ripples and a glow around it; a click opens the rest of
+  the section where it has a page — done.

@@ -429,11 +429,25 @@ impl AppView {
                     let snapshot = view.player.snapshot();
                     // Sparks fly for a moment after each word: draw the stage
                     // often while they do, as `stageSparks` repaints for them.
-                    interval = if view.now_playing
-                        && snapshot.playing
-                        && ((view.now_pane == now_playing::NowPane::Stage
-                            && view.settings.stage_sparks)
-                            || view.settings.player_style != PlayerStyle::Cover)
+                    let daily_spinning = matches!(
+                        &view.page,
+                        Some(PageData::Browse(page))
+                            if view.route == Route::Home
+                                && page.sections.first().is_some_and(|section| {
+                                    !section.tracks.is_empty()
+                                        && snapshot.queue.len() == section.tracks.len()
+                                        && snapshot.queue.first().map(|track| &track.id)
+                                            == section.tracks.first().map(|track| &track.id)
+                                        && snapshot.queue.last().map(|track| &track.id)
+                                            == section.tracks.last().map(|track| &track.id)
+                                })
+                    );
+                    interval = if snapshot.playing
+                        && ((view.now_playing
+                            && ((view.now_pane == now_playing::NowPane::Stage
+                                && view.settings.stage_sparks)
+                                || view.settings.player_style != PlayerStyle::Cover))
+                            || daily_spinning)
                     {
                         Duration::from_millis(50)
                     } else {
