@@ -11,6 +11,7 @@ mod detail;
 mod home;
 mod i18n;
 mod now_playing;
+mod page_cache;
 mod player_bar;
 mod plugins;
 mod search;
@@ -129,7 +130,7 @@ pub(crate) fn clock(milliseconds: i64) -> String {
 }
 
 /// Which page the content shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {
     /// The source's own front page.
     Home,

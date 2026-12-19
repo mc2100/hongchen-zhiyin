@@ -537,3 +537,5 @@ derivative work and is distributed under the same license.
   already or played elsewhere, its download starts and is kept; when its turn comes it plays
   from that without asking the source or fetching again, what was asked for before is let go
   when it isn't next any more, and the last track has nothing after it unless the queue repeats — done.
+
+- M103: pages a source answered are kept and shown again at once, as the caches in `sources.go`, `ui_main.go`, `ui_pages.go`, `ui_browse.go`, `ui_search.go` and `ui_album.go` keep them: a playlist or liked-songs page reopened within 30 seconds shows without asking again, one kept longer shows as it was while it is asked for anew in the background (a failed refresh leaves it as it was), Home stays good for an hour, albums, artists, podcasts, saved albums, stations and searches stay as loaded, each kind keeps up to 24 pages per source (12 searches), and a change the app made meanwhile is not undone by a refresh asked before it — done.

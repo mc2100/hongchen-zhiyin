@@ -1,6 +1,7 @@
 //! The window's state and its content pane: which source is showing, which
 //! page, and what the source answered for it.
 
+use crate::page_cache::{PageCache, PageKey};
 use crate::settings::{Appearance, Language, PlayerStyle, Quality, Settings};
 use crate::updates::{self, UpdateState};
 use crate::{
@@ -21,7 +22,7 @@ use jiyin_player::Player;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A source's text setting, and the field the listener types it in.
 pub(crate) struct SettingInput {
@@ -99,6 +100,7 @@ struct SignInDialog {
 }
 
 /// What a source answered for the page showing.
+#[derive(Clone)]
 pub(crate) enum PageData {
     Browse(Browse),
     Album(AlbumPage),
@@ -176,6 +178,12 @@ pub struct AppView {
     pub(crate) search_error: String,
     /// Which ask is the latest, for an older answer not to land.
     pub(crate) generation: u64,
+    /// What each source answered, kept for when its pages show again.
+    page_cache: PageCache,
+    /// Which page each load on its way is, so two for the same page do not
+    /// overwrite one another.
+    pending_loads: HashMap<PageKey, u64>,
+    load_seq: u64,
     _ticker: Task<()>,
     /// Where the app keeps what it was told, such as the tray's menu in the
     /// language chosen.
@@ -730,6 +738,9 @@ impl AppView {
             search_loading: false,
             search_error: String::new(),
             generation: 0,
+            page_cache: PageCache::default(),
+            pending_loads: HashMap::new(),
+            load_seq: 0,
             _ticker: ticker,
             data_dir,
             session_path,
@@ -1206,9 +1217,10 @@ impl AppView {
             reason.clear();
         }
         if index == self.active {
+            self.forget_source_pages(index);
             self.load_playlists(cx);
             if !matches!(self.route, Route::Settings | Route::Plugins) {
-                self.load(cx);
+                self.reload_page(cx);
             }
         }
         self.load_account_at(index, true, cx);
@@ -1287,9 +1299,10 @@ impl AppView {
             self.like_asked[index].clear();
         }
         if index == self.active {
+            self.forget_source_pages(index);
             self.load_playlists(cx);
             if !matches!(self.route, Route::Settings | Route::Plugins) {
-                self.load(cx);
+                self.reload_page(cx);
             }
         }
         cx.notify();
@@ -1781,6 +1794,7 @@ impl AppView {
         }
         let subscribed = !page.show.subscribed;
         page.show.subscribed = subscribed;
+        self.remember_page();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sent = id.clone();
@@ -1804,6 +1818,7 @@ impl AppView {
                                 page.show.subscribed = !subscribed;
                             }
                         }
+                        view.remember_page();
                         view.action_failed(index, error, "That didn't work. Try again later.", cx);
                     }
                 }
@@ -2911,6 +2926,7 @@ impl AppView {
                     if like {
                         page.tracks.insert(0, liked_track);
                     }
+                    view.remember_page();
                     cx.notify();
                 }
             })
@@ -2939,6 +2955,7 @@ impl AppView {
         let id = page.album.id.clone();
         let saved = !page.album.saved;
         page.album.saved = saved;
+        self.remember_page();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sent = id.clone();
@@ -2952,6 +2969,7 @@ impl AppView {
                             page.album.saved = !saved;
                         }
                     }
+                    view.remember_page();
                     view.action_failed(index, error, "That didn't work. Try again later.", cx);
                 }
             })
@@ -2980,6 +2998,7 @@ impl AppView {
         let id = page.artist.id.clone();
         let following = !page.artist.following;
         page.artist.following = following;
+        self.remember_page();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sent = id.clone();
@@ -3002,6 +3021,7 @@ impl AppView {
                                 page.artist.following = !following;
                             }
                         }
+                        view.remember_page();
                         view.action_failed(index, error, "That didn't work. Try again later.", cx);
                     }
                 }
@@ -3054,6 +3074,7 @@ impl AppView {
         if let Some(PageData::Playlist(page)) = &mut self.page {
             if page.id == id {
                 page.saved = save;
+                self.remember_page();
             }
         }
         // Where it was among the playlists others made, to put it back there.
@@ -3098,6 +3119,7 @@ impl AppView {
                         if let Some(PageData::Playlist(page)) = &mut view.page {
                             if page.id == id {
                                 page.saved = !save;
+                                view.remember_page();
                             }
                         }
                         if save {
@@ -3157,7 +3179,8 @@ impl AppView {
                         view.load_playlists(cx);
                         // The playlist showing lists the songs it has now.
                         if matches!(&view.route, Route::Playlist(active) if *active == pid) {
-                            view.load(cx);
+                            view.forget_current_page();
+                            view.reload_page(cx);
                         }
                     }
                     Err(error) => {
@@ -3205,6 +3228,7 @@ impl AppView {
             page.tracks.retain(|track| track.id != track_id);
             before
         };
+        self.remember_page();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sent_pid = pid.clone();
@@ -3226,6 +3250,7 @@ impl AppView {
                             if let Some(PageData::Playlist(page)) = &mut view.page {
                                 if page.id == pid {
                                     page.tracks = before;
+                                    view.remember_page();
                                 }
                             }
                         }
@@ -3287,6 +3312,7 @@ impl AppView {
             page.tracks.swap(from, to);
             (from, to, before)
         };
+        self.remember_page();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sent_pid = pid.clone();
@@ -3301,6 +3327,7 @@ impl AppView {
                         if let Some(PageData::Playlist(page)) = &mut view.page {
                             if page.id == pid {
                                 page.tracks = before;
+                                view.remember_page();
                             }
                         }
                     }
@@ -3384,6 +3411,7 @@ impl AppView {
             if let Some(PageData::Playlist(page)) = &mut self.page {
                 if page.id == id {
                     page.name = name.clone();
+                    self.remember_page();
                 }
             }
             cx.notify();
@@ -3405,6 +3433,7 @@ impl AppView {
                         if let Some(PageData::Playlist(page)) = &mut view.page {
                             if page.id == id {
                                 page.name = old.clone();
+                                view.remember_page();
                             }
                         }
                         view.action_failed(
@@ -3830,7 +3859,8 @@ impl AppView {
     /// on again when it is not an app page, and the plugins page anew.
     fn music_changed(&mut self, index: usize, cx: &mut Context<Self>) {
         if index == self.active && !matches!(self.route, Route::Settings | Route::Plugins) {
-            self.load(cx);
+            self.forget_source_pages(index);
+            self.reload_page(cx);
         }
         cx.notify();
     }
@@ -4373,6 +4403,8 @@ impl AppView {
         remove_at(&mut self.needs_setup, index);
         remove_at(&mut self.setup_reason, index);
         remove_at(&mut self.asked_setup, index);
+        self.page_cache.remove_source(&id);
+        self.pending_loads.retain(|key, _| key.source != id);
         let mut fields = Vec::new();
         let mut subs = Vec::new();
         for (mut field, sub) in self
@@ -4667,7 +4699,8 @@ impl AppView {
         // Kept for the sidebar's way back to what was found.
         self.last_search = Some(route.clone());
         if route == self.route {
-            self.load(cx);
+            self.forget_current_page();
+            self.reload_page(cx);
             cx.notify();
             return;
         }
@@ -4817,7 +4850,63 @@ impl AppView {
         .detach();
     }
 
-    /// Asks the source for the page, off the UI thread.
+    /// The key of the page showing, or none for the app's own pages.
+    fn current_page_key(&self) -> Option<PageKey> {
+        if matches!(self.route, Route::Settings | Route::Plugins) {
+            return None;
+        }
+        let info = self.infos.get(self.active)?;
+        Some(PageKey::new(info.id.clone(), self.route.clone()))
+    }
+
+    /// Keeps the page showing as the app changed it, so it shows so again and
+    /// a refresh asked before the change does not undo it.
+    fn remember_page(&mut self) {
+        let Some(key) = self.current_page_key() else {
+            return;
+        };
+        let Some(page) = &self.page else {
+            return;
+        };
+        self.page_cache.update(&key, page.clone());
+    }
+
+    /// Forgets the page showing, for it to be asked for anew instead of shown
+    /// as it was.
+    fn forget_current_page(&mut self) {
+        let Some(key) = self.current_page_key() else {
+            return;
+        };
+        self.page_cache.remove(&key);
+        self.pending_loads.remove(&key);
+    }
+
+    /// Forgets every page a source answered, as `forget` in `sources.go` does
+    /// when its settings, account or library changed.
+    fn forget_source_pages(&mut self, index: usize) {
+        let Some(info) = self.infos.get(index) else {
+            return;
+        };
+        let id = info.id.clone();
+        self.page_cache.remove_source(&id);
+        self.pending_loads.retain(|key, _| key.source != id);
+    }
+
+    /// Drops what is on its way to the next page of a list, as another page
+    /// showing takes its place.
+    fn reset_paging(&mut self) {
+        self.search_loading = false;
+        self.search_error.clear();
+        self.saved_albums_loading = false;
+        self.saved_albums_error.clear();
+        self.liked_loading = false;
+        self.liked_error.clear();
+        self.episodes_loading = false;
+        self.episodes_error.clear();
+    }
+
+    /// Shows the page the route names: as it was kept when it is fresh, or
+    /// while it is asked for anew, or for the first time when it was not.
     fn load(&mut self, cx: &mut Context<Self>) {
         // The settings and the plugins are the app's own, not pages a source
         // answers.
@@ -4831,23 +4920,67 @@ impl AppView {
             }
             return;
         }
-        self.generation += 1;
-        let generation = self.generation;
+        let Some(key) = self.current_page_key() else {
+            return;
+        };
         // Whatever was on its way to the page before is another page's now.
-        self.search_loading = false;
-        self.search_error.clear();
-        self.saved_albums_loading = false;
-        self.saved_albums_error.clear();
-        self.liked_loading = false;
-        self.liked_error.clear();
-        self.episodes_loading = false;
-        self.episodes_error.clear();
+        self.reset_paging();
+        if let Some(data) = self.page_cache.get(&key).cloned() {
+            self.generation += 1;
+            self.loading = false;
+            self.error.clear();
+            self.page = Some(data);
+            self.ask_page_likes(cx);
+            if self.page_cache.is_due(&key, Instant::now()) {
+                self.start_refresh(key, cx);
+            }
+            return;
+        }
+        if self.pending_loads.contains_key(&key) {
+            // Already on its way: it lands when it comes.
+            self.generation += 1;
+            self.loading = true;
+            self.page = None;
+            self.error.clear();
+            return;
+        }
+        self.start_load(key, cx);
+    }
+
+    /// Asks the source for the page showing anew, in place of what was kept.
+    fn reload_page(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.route, Route::Settings | Route::Plugins) {
+            self.loading = false;
+            self.page = None;
+            self.error.clear();
+            if self.route == Route::Plugins {
+                self.load_accounts(cx);
+                self.check_plugin_updates(cx);
+            }
+            return;
+        }
+        let Some(key) = self.current_page_key() else {
+            return;
+        };
+        self.forget_current_page();
+        self.reset_paging();
+        self.start_load(key, cx);
+    }
+
+    /// Asks the source for `key`'s page, off the UI thread, and keeps the
+    /// answer for when it shows again.
+    fn start_load(&mut self, key: PageKey, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.load_seq += 1;
+        let request = self.load_seq;
+        self.pending_loads.insert(key.clone(), request);
         self.loading = true;
         self.page = None;
         self.error.clear();
-        let source = self.sources[self.active].clone();
-        let route = self.route.clone();
-        let error_route = self.route.clone();
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        let route = key.route.clone();
         cx.spawn(async move |this, cx| {
             // Sources answer from the network or the disk: on a background
             // executor thread, never the UI's.
@@ -4855,30 +4988,91 @@ impl AppView {
                 .background_spawn(async move { load_page(source.as_ref(), &route) })
                 .await;
             this.update(cx, |view, cx| {
-                if view.generation != generation {
+                if view.pending_loads.get(&key).copied() != Some(request) {
                     return;
                 }
-                view.loading = false;
+                view.pending_loads.remove(&key);
                 match result {
                     Ok(page) => {
-                        view.page = Some(page);
-                        if let Some(needs) = view.needs_setup.get_mut(view.active) {
-                            *needs = false;
+                        let showing = view.current_page_key().as_ref() == Some(&key);
+                        let kept = if showing { Some(page.clone()) } else { None };
+                        view.page_cache.insert(key.clone(), page, Instant::now());
+                        if let Some(page) = kept {
+                            view.generation += 1;
+                            view.reset_paging();
+                            view.loading = false;
+                            view.error.clear();
+                            view.page = Some(page);
+                            if let Some(needs) = view.needs_setup.get_mut(view.active) {
+                                *needs = false;
+                            }
+                            if let Some(reason) = view.setup_reason.get_mut(view.active) {
+                                reason.clear();
+                            }
+                            // The hearts on it wait on the source, which is
+                            // asked once the page is there to point them out.
+                            view.ask_page_likes(cx);
                         }
-                        if let Some(reason) = view.setup_reason.get_mut(view.active) {
-                            reason.clear();
-                        }
-                        // The hearts on it wait on the source, which is asked
-                        // once the page is there to point them out.
-                        view.ask_page_likes(cx);
                     }
                     Err(error) => {
-                        let index = view.active;
-                        let fallback = load_failed_fallback(&error_route, view.lang);
-                        let message = view.problem(index, error, fallback, cx);
-                        view.error = message;
+                        if view.current_page_key().as_ref() == Some(&key) {
+                            let index = view.active;
+                            let fallback = load_failed_fallback(&key.route, view.lang);
+                            let message = view.problem(index, error, fallback, cx);
+                            view.loading = false;
+                            if view.current_page_key().as_ref() == Some(&key) {
+                                view.page = None;
+                                view.error = message;
+                            }
+                        }
                     }
                 }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks the source for `key`'s page anew while it stays showing, as a
+    /// playlist or a page the source makes up does once it was kept a while.
+    fn start_refresh(&mut self, key: PageKey, cx: &mut Context<Self>) {
+        let Some(rev) = self.page_cache.begin_refresh(&key) else {
+            return;
+        };
+        let Some(index) = self.infos.iter().position(|info| info.id == key.source) else {
+            return;
+        };
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        let route = key.route.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { load_page(source.as_ref(), &route) })
+                .await;
+            this.update(cx, |view, cx| {
+                let applied = view
+                    .page_cache
+                    .finish_refresh(&key, rev, result.ok(), Instant::now());
+                if !applied || view.current_page_key().as_ref() != Some(&key) {
+                    return;
+                }
+                let Some(data) = view.page_cache.get(&key).cloned() else {
+                    return;
+                };
+                view.generation += 1;
+                view.reset_paging();
+                view.loading = false;
+                view.error.clear();
+                view.page = Some(data);
+                if let Some(needs) = view.needs_setup.get_mut(view.active) {
+                    *needs = false;
+                }
+                if let Some(reason) = view.setup_reason.get_mut(view.active) {
+                    reason.clear();
+                }
+                view.ask_page_likes(cx);
                 cx.notify();
             })
             .ok();
@@ -4889,7 +5083,7 @@ impl AppView {
     /// Asks the source again for the page showing, as a page that would not
     /// load offers.
     pub(crate) fn retry_page(&mut self, cx: &mut Context<Self>) {
-        self.load(cx);
+        self.reload_page(cx);
     }
 
     /// Asks the source for the next page of the songs the listener likes,
@@ -4928,6 +5122,7 @@ impl AppView {
                             page.tracks.extend(more.tracks);
                             page.more = next;
                         }
+                        view.remember_page();
                         view.ask_page_likes(cx);
                     }
                     Err(error) => {
@@ -4980,6 +5175,7 @@ impl AppView {
                             page.episodes.extend(more.episodes);
                             page.more = next;
                         }
+                        view.remember_page();
                         view.ask_page_likes(cx);
                     }
                     Err(error) => {
@@ -5032,6 +5228,7 @@ impl AppView {
                             page.albums.extend(more.albums);
                             page.more = next;
                         }
+                        view.remember_page();
                     }
                     Err(error) => {
                         let index = view.active;
@@ -5086,6 +5283,7 @@ impl AppView {
                             result.shows.extend(more.shows);
                             result.more = next;
                         }
+                        view.remember_page();
                         // The songs that just came are asked about too.
                         view.ask_page_likes(cx);
                     }
