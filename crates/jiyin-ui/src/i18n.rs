@@ -180,6 +180,10 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Delete all the songs kept here" => "删除保存在本机的全部歌曲",
         "Clear" => "清除",
         "Measuring the space used…" => "正在计算已用空间…",
+        "Good night" => "夜深了",
+        "Good morning" => "早上好",
+        "Good afternoon" => "下午好",
+        "Good evening" => "晚上好",
         _ => key,
     }
 }
@@ -251,6 +255,68 @@ pub fn not_available(language: Language, name: &str) -> String {
     } else {
         format!("{name} isn't available right now")
     }
+}
+
+/// A day's month and day, as `Date` in `i18n.go` says them.
+pub fn date(language: Language, month: u32, day: u32) -> String {
+    if language == Language::Chinese {
+        format!("{month}月{day}日")
+    } else {
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let name = MONTHS
+            .get(month.saturating_sub(1) as usize)
+            .copied()
+            .unwrap_or("");
+        format!("{name} {day}")
+    }
+}
+
+/// The day as a page heading says it, as `Today` in `i18n.go` does:
+/// "12月19日 星期六" or "Saturday, December 19".
+pub fn today(language: Language, month: u32, day: u32, weekday: u32) -> String {
+    if language == Language::Chinese {
+        const WEEKDAYS: [&str; 7] = [
+            "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六",
+        ];
+        let name = WEEKDAYS.get(weekday as usize).copied().unwrap_or("");
+        format!("{} {name}", date(language, month, day))
+    } else {
+        const WEEKDAYS: [&str; 7] = [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+        ];
+        let name = WEEKDAYS.get(weekday as usize).copied().unwrap_or("");
+        format!("{name}, {}", date(language, month, day))
+    }
+}
+
+/// Hello for the hour, as `greeting` in `ui_kit.go` says it.
+pub fn greeting(language: Language, hour: u32) -> &'static str {
+    let key = match hour {
+        0..=4 => "Good night",
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        _ => "Good evening",
+    };
+    tr(language, key)
 }
 
 /// Says a song was saved, as `Tf("Downloaded %s", name)` writes it.

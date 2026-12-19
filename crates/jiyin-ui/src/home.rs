@@ -253,14 +253,20 @@ fn browse_children(
         .subtitle
         .as_deref()
         .map(|subtitle| crate::i18n::source_text(view.lang, subtitle));
-    children.push(browse_header(
-        title,
-        subtitle,
-        page.image_url.as_deref(),
-        page.description.as_deref(),
-        view.lang,
-        theme,
-    ));
+    // Home says the day and hello to the listener, as `homeHello` in
+    // `ui_pages.go` does, in place of a title.
+    if view.route == Route::Home {
+        children.push(home_hello(view, theme));
+    } else {
+        children.push(browse_header(
+            title,
+            subtitle,
+            page.image_url.as_deref(),
+            page.description.as_deref(),
+            view.lang,
+            theme,
+        ));
+    }
     for (index, section) in page.sections.iter().enumerate() {
         children.push(section_view(section, index == 0, view, width, theme, cx));
     }
@@ -292,6 +298,36 @@ fn browse_children(
             );
         }
     }
+}
+
+/// The day of the week and a hello to the listener, by their name when one is
+/// signed in, as `homeHello` in `ui_pages.go` draws it.
+fn home_hello(view: &AppView, theme: &Theme) -> AnyElement {
+    let now = jiyin_platform::local_time();
+    let date = crate::i18n::today(view.lang, now.month, now.day, now.weekday);
+    let hello = crate::i18n::greeting(view.lang, now.hour);
+    let hello = match view.accounts.get(view.active).and_then(|account| account.as_ref()) {
+        Some(account) if !account.name.is_empty() => format!("{hello}, {}", account.name),
+        _ => hello.to_string(),
+    };
+    v_flex()
+        .gap(px(4.))
+        .mb(px(18.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_semibold()
+                .text_color(theme.muted_foreground)
+                .child(date),
+        )
+        .child(
+            div()
+                .text_size(px(30.))
+                .font_bold()
+                .text_color(theme.foreground)
+                .child(hello),
+        )
+        .into_any_element()
 }
 
 pub(crate) fn heading(

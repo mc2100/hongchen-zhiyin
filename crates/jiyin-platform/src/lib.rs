@@ -204,6 +204,82 @@ pub fn pick_folders() -> Vec<String> {
     Vec::new()
 }
 
+/// The local time, as the desktop's clock shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    /// Sunday is 0, as `time.Weekday` counts in Go.
+    pub weekday: u32,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+/// The listener's local time now.
+#[cfg(windows)]
+pub fn local_time() -> LocalTime {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(time: *mut SystemTime);
+    }
+    // SAFETY: GetLocalTime fills the SYSTEMTIME given.
+    let now = unsafe {
+        let mut now: SystemTime = std::mem::zeroed();
+        GetLocalTime(&mut now);
+        now
+    };
+    LocalTime {
+        year: now.year as i32,
+        month: now.month as u32,
+        day: now.day as u32,
+        weekday: now.day_of_week as u32,
+        hour: now.hour as u32,
+        minute: now.minute as u32,
+    }
+}
+
+/// The listener's local time now, as UTC where the system does not say.
+#[cfg(not(windows))]
+pub fn local_time() -> LocalTime {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = seconds.div_euclid(86_400);
+    let hour = (seconds.rem_euclid(86_400) / 3_600) as u32;
+    let minute = (seconds.rem_euclid(3_600) / 60) as u32;
+    // The civil date of a count of days since 1970-01-01.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = (y + if month <= 2 { 1 } else { 0 }) as i32;
+    LocalTime {
+        year,
+        month,
+        day,
+        weekday: (days + 4).rem_euclid(7) as u32,
+        hour,
+        minute,
+    }
+}
+
 /// Asks the listener where to save a file, suggesting `suggested` in their
 /// Downloads folder, as `saveSongAs` in `download.go` does. Answers none if
 /// they close the dialog.

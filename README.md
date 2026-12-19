@@ -202,3 +202,7 @@ derivative work and is distributed under the same license.
 - M46: the lossless badge — Now Playing's time row stands a small gold "Lossless" badge between how far the song has gone and how
   far it has left while the stream playing is lossless, by its source's word or a FLAC or WAV stream, as MyGo's
   `isLossless` and `qualityBadge` in `ui_nowplaying.go` do, and takes it away while the next song loads — done.
+- M47: Home says the day and hello — its heading is the day of the week with the month and day, then a hello for the
+  hour (Good night before 5, Good morning to noon, Good afternoon to six, Good evening after), by the signed-in
+  account's name when there is one, replacing the plain Home title, as `homeHello` and `i18n.Today`/`greeting` do in
+  MyGo — done.
