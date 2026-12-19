@@ -63,6 +63,9 @@ pub(crate) enum NowPane {
     Stage,
     Queue,
     Wall,
+    /// What an episode is about, in place of its lyrics: `paneShow` in
+    /// `ui_nowplaying.go`.
+    Show,
 }
 
 pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
@@ -105,12 +108,28 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         view.wall_at = None;
     }
 
+    // An episode shows what it is about in place of its lyrics or the stage,
+    // as `normalizePane` in `ui_nowplaying.go` keeps it.
+    let episode = snapshot
+        .track
+        .as_ref()
+        .is_some_and(|track| track.show_id.as_deref().is_some_and(|id| !id.is_empty()));
+    if episode {
+        if matches!(view.now_pane, NowPane::Lyrics | NowPane::Stage) {
+            view.now_pane = NowPane::Show;
+        } else if view.now_pane == NowPane::Wall {
+            view.now_pane = NowPane::Queue;
+        }
+    } else if view.now_pane == NowPane::Show {
+        view.now_pane = NowPane::Lyrics;
+    }
+
     let body = match view.now_pane {
         NowPane::Stage => stage(view, &snapshot, &player, &dark, lang, width, cx),
         NowPane::Wall => wall(
             view, &snapshot, &player, &dark, lang, width, height, window, cx,
         ),
-        NowPane::Lyrics | NowPane::Queue => body(
+        NowPane::Lyrics | NowPane::Queue | NowPane::Show => body(
             view, &snapshot, &player, &dark, lang, image, cover, side, pad_x, height, window, cx,
         ),
     };
@@ -122,7 +141,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .h(px(NP_TABS_HEIGHT))
         .gap(px(6.))
         .items_center()
-        .child(pane_tabs(view, cx));
+        .child(pane_tabs(episode, view, cx));
 
     div()
         .absolute()
@@ -322,6 +341,7 @@ fn body(
         .child(div().h(px(NP_COVER_TOP)).flex_shrink_0())
         .child(match view.now_pane {
             NowPane::Lyrics => lyrics_pane(view, snapshot, lang, height, window, cx),
+            NowPane::Show => show_pane(snapshot, lang),
             _ => queue(snapshot, player, lang, view, cx),
         });
 
@@ -613,14 +633,21 @@ fn ratio_at(position: Point<Pixels>, area: Bounds<Pixels>) -> f32 {
 }
 
 /// The tabs over the panes, in MyGo's order: the words, the stage, what plays
-/// next, and the wall.
-fn pane_tabs(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
-    let tabs = [
-        (NowPane::Lyrics, view.t("Lyrics")),
-        (NowPane::Stage, view.t("Stage")),
-        (NowPane::Queue, view.t("Up Next")),
-        (NowPane::Wall, view.t("Wall")),
-    ];
+/// next, and the wall; an episode has About and what plays next.
+fn pane_tabs(episode: bool, view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let tabs: Vec<(NowPane, &str)> = if episode {
+        vec![
+            (NowPane::Show, view.t("About")),
+            (NowPane::Queue, view.t("Up Next")),
+        ]
+    } else {
+        vec![
+            (NowPane::Lyrics, view.t("Lyrics")),
+            (NowPane::Stage, view.t("Stage")),
+            (NowPane::Queue, view.t("Up Next")),
+            (NowPane::Wall, view.t("Wall")),
+        ]
+    };
     let hover = white(0.06);
     h_flex()
         .gap(px(6.))
@@ -647,6 +674,36 @@ fn pane_tabs(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 }))
                 .into_any_element()
         }))
+        .into_any_element()
+}
+
+/// What an episode is about, in place of a song's lyrics, as `showPane` in
+/// `ui_podcast.go` draws it.
+fn show_pane(snapshot: &Snapshot, lang: Language) -> AnyElement {
+    let description = snapshot
+        .track
+        .as_ref()
+        .and_then(|track| track.description.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| i18n::tr(lang, "This episode has no description").to_string());
+    v_flex()
+        .id("np-show")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .pt(px(4.))
+        .pr(px(12.))
+        .pb(px(48.))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .text_size(px(15.))
+                .line_height(px(25.5))
+                .text_color(white(0.75))
+                .child(description),
+        )
         .into_any_element()
 }
 

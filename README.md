@@ -146,3 +146,12 @@ derivative work and is distributed under the same license.
   gradient cover, the Playlist label, the count and the play buttons, then the songs with their
   hearts and Load more at the foot for the page after, the empty notice when there are none, and
   a retry when a page does not come — done.
+- M36: podcasts — the sidebar's shows entry lists the podcasts the listener subscribes to as
+  cards (or says none are subscribed yet), a show card from the list, search or a browse section
+  opens the podcast's page with its cover, publisher link, episode count and description, Play
+  and Subscribe/Subscribed pills, and its episodes with published dates, hearts, lengths, the
+  song menu on right click and Load more at the foot; subscribing says Subscribed or Unsubscribed
+  and goes back with the failed toast if the source refuses — done.
+- M37: an episode in Now Playing — an episode's tabs are About and Up Next, and About shows its
+  description in place of lyrics, or says it has none, while a song keeps Lyrics, Stage, Up Next
+  and Wall — done.

@@ -39,6 +39,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Unsubscribed" => "已取消订阅",
         "Episodes" => "节目",
         "No episodes yet" => "暂无节目",
+        "About" => "简介",
+        "This episode has no description" => "这期节目没有简介",
         "Play" => "播放",
         "Shuffle" => "随机播放",
         "See All" => "查看全部",
