@@ -379,6 +379,9 @@ pub struct AppView {
     /// Where the sidebar is scrolled, kept while Now Playing covers it, as
     /// `navScroll` in `app.go` is.
     pub(crate) nav_scroll: ScrollHandle,
+    /// Whether the page has content under its top strip and its player bar,
+    /// as `underTop` and `underBottom` in `ui_main.go` know them.
+    scroll_edges: (bool, bool),
     pub(crate) plugin_scroll_anchor: ScrollAnchor,
     pub(crate) plugin_marked: Option<String>,
     pub(crate) plugin_reveal: bool,
@@ -664,6 +667,14 @@ impl AppView {
                     if backdrop_fading {
                         cx.notify();
                     }
+                    // The page's edges follow whether content lies under its
+                    // bars, as the `pageScroll` watch in `ui_main.go` sets
+                    // `underTop` and `underBottom`.
+                    let edges = view.scroll_edges();
+                    if edges != view.scroll_edges {
+                        view.scroll_edges = edges;
+                        cx.notify();
+                    }
                     interval = if burst_active
                         || backdrop_fading
                         || (snapshot.playing
@@ -868,6 +879,7 @@ impl AppView {
             page_scroll,
             scrolled: Some(Route::Home),
             nav_scroll: ScrollHandle::new(),
+            scroll_edges: (false, false),
             plugin_scroll_anchor,
             plugin_marked: None,
             plugin_reveal: false,
@@ -4733,6 +4745,15 @@ impl AppView {
         cx.notify();
     }
 
+    /// Whether the page shows content under its top strip and player bar, as
+    /// the `pageScroll` watch in `ui_main.go` tells `underTop` and
+    /// `underBottom`.
+    fn scroll_edges(&self) -> (bool, bool) {
+        let offset = -f32::from(self.page_scroll.offset().y);
+        let max = f32::from(self.page_scroll.max_offset().y);
+        scroll_edges(offset, max, page_extra(&self.route))
+    }
+
     /// A new page starts at its top, as `scrolled` in `ui_main.go` resets
     /// `pageScroll`; while Now Playing covers the page showing, its place
     /// stays.
@@ -5816,6 +5837,8 @@ impl Render for AppView {
         // scrolled when it closes, as `TestCoveredPageKeepsItsPlace` in
         // `covered_test.go` checks.
         let covered = self.now_playing && self.now_t >= 1.0;
+        let (under_top, under_bottom) = self.scroll_edges();
+        self.scroll_edges = (under_top, under_bottom);
         let mut root = v_flex()
             .relative()
             .size_full()
@@ -5848,6 +5871,39 @@ impl Render for AppView {
                                 .min_w_0()
                                 .h_full()
                                 .child(home::render(self, window, cx))
+                                // While content scrolls under the strip and
+                                // the player bar, a fade softens it where it
+                                // goes under, as MyGo's glass edges do.
+                                .when(under_top && !self.now_playing, |panel| {
+                                    panel.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(TOP_BAR_HEIGHT))
+                                            .left_0()
+                                            .right_0()
+                                            .h(px(18.))
+                                            .bg(linear_gradient(
+                                                180.,
+                                                linear_color_stop(theme.background, 0.),
+                                                linear_color_stop(theme.background.opacity(0.), 1.),
+                                            )),
+                                    )
+                                })
+                                .when(under_bottom && !self.now_playing, |panel| {
+                                    panel.child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(crate::PLAYER_BAR_HEIGHT))
+                                            .left_0()
+                                            .right_0()
+                                            .h(px(18.))
+                                            .bg(linear_gradient(
+                                                180.,
+                                                linear_color_stop(theme.background.opacity(0.), 0.),
+                                                linear_color_stop(theme.background, 1.),
+                                            )),
+                                    )
+                                })
                                 // The strip over the page, and the player under
                                 // it, float over what scrolls: the content goes
                                 // under both, as MyGo draws them. Now Playing
@@ -6483,6 +6539,24 @@ fn dialog_button(
         .into_any_element()
 }
 
+/// Whether content lies above or below the page's visible part, as the
+/// `pageScroll` watch in `ui_main.go` reads `Y` and `MaxY`: under the top
+/// only once scrolled down past it, under the player bar while there is more
+/// than `extra` past the bottom.
+fn scroll_edges(offset: f32, max: f32, extra: f32) -> (bool, bool) {
+    (offset > 0.5, max - offset > extra + 0.5)
+}
+
+/// The room a page leaves past its bottom before its edge shows: 48 for the
+/// card pages, 32 for the lists, as the `pageScroll` watch in `ui_main.go`
+/// sets them.
+fn page_extra(route: &Route) -> f32 {
+    match route {
+        Route::Home | Route::Shows | Route::Stations | Route::Plugins => 48.,
+        _ => 32.,
+    }
+}
+
 /// The strip over a page: back and forward once there is anywhere to go, the
 /// window's buttons at the end, and the room between them to move the window
 /// by. It is the title bar, drawn as part of the page.
@@ -6578,4 +6652,37 @@ pub(crate) fn window_controls(
             .into_any_element()
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{page_extra, scroll_edges};
+    use crate::Route;
+
+    #[test]
+    fn the_edges_show_only_while_content_lies_under_the_bars() {
+        // A page that fits shows neither.
+        assert_eq!(scroll_edges(0., 0., 48.), (false, false));
+        // A long page at its top shows only the foot's edge.
+        assert_eq!(scroll_edges(0., 1000., 48.), (false, true));
+        // Scrolled some way down shows both.
+        assert_eq!(scroll_edges(120., 1000., 32.), (true, true));
+        // At its end only the top's.
+        assert_eq!(scroll_edges(1000., 1000., 32.), (true, false));
+        // Content within the room left past the bottom is not under it.
+        assert_eq!(scroll_edges(960., 990., 32.), (true, false));
+        assert_eq!(scroll_edges(948., 996., 48.), (true, false));
+        assert_eq!(scroll_edges(947., 996., 48.), (true, true));
+    }
+
+    #[test]
+    fn card_pages_keep_more_room_past_the_foot_than_lists() {
+        assert_eq!(page_extra(&Route::Home), 48.);
+        assert_eq!(page_extra(&Route::Shows), 48.);
+        assert_eq!(page_extra(&Route::Stations), 48.);
+        assert_eq!(page_extra(&Route::Plugins), 48.);
+        assert_eq!(page_extra(&Route::Liked), 32.);
+        assert_eq!(page_extra(&Route::Album("1".into())), 32.);
+        assert_eq!(page_extra(&Route::Playlist("2".into())), 32.);
+    }
 }
