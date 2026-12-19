@@ -17,12 +17,12 @@ mod queue;
 pub use download::{download_song, Cache};
 pub use queue::Repeat;
 
-use jiyin_core::{Source, Track};
+use jiyin_core::{Source, SourceErrorKind, Track};
 use jiyin_lyrics::Line;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 /// What a source is looked up by, as the app has them.
@@ -35,6 +35,15 @@ pub type Registry = Arc<RwLock<HashMap<String, Arc<dyn Source>>>>;
 /// What a radio asks for more tracks: given a way to hand them back, on a
 /// thread of its own.
 pub type Feed = Arc<dyn Fn(Box<dyn Fn(Vec<Track>) + Send + Sync>) + Send + Sync>;
+
+/// A sign-in or a setting a source asked of the listener while playing, as
+/// `Failed` in MyGo's player hears it.
+#[derive(Clone, Debug)]
+pub struct PlaybackFailure {
+    pub source: String,
+    pub kind: SourceErrorKind,
+    pub reason: String,
+}
 
 /// What the views read to draw the player: changed by the engine, cloned when
 /// asked, never waited on.
@@ -92,6 +101,7 @@ pub struct Player {
     shared: Arc<RwLock<Snapshot>>,
     cache: Cache,
     registry: Option<Registry>,
+    failures: Arc<Mutex<Vec<PlaybackFailure>>>,
 }
 
 impl Player {
@@ -104,7 +114,14 @@ impl Player {
         }));
         let (tx, rx) = std::sync::mpsc::channel();
         let cache = Cache::new(cache_dir);
-        let engine = engine::Engine::new(shared.clone(), sources, cache.clone(), tx.clone());
+        let failures = Arc::new(Mutex::new(Vec::new()));
+        let engine = engine::Engine::new(
+            shared.clone(),
+            sources,
+            cache.clone(),
+            tx.clone(),
+            failures.clone(),
+        );
         std::thread::Builder::new()
             .name("jiyin-player".into())
             .spawn(move || engine.run(rx))
@@ -114,6 +131,7 @@ impl Player {
             shared,
             cache,
             registry: None,
+            failures,
         }
     }
 
@@ -150,6 +168,15 @@ impl Player {
     /// What to draw now.
     pub fn snapshot(&self) -> Snapshot {
         self.shared.read().unwrap().clone()
+    }
+
+    /// Takes what sources asked of the listener while playing since last
+    /// taken, as `Failed` in MyGo's player hears it.
+    pub fn take_failures(&self) -> Vec<PlaybackFailure> {
+        self.failures
+            .lock()
+            .map(|mut failures| std::mem::take(&mut *failures))
+            .unwrap_or_default()
     }
 
     fn send(&self, command: engine::Command) {
@@ -338,5 +365,6 @@ mod tests {
         assert!(!snapshot.playing);
         assert_eq!(snapshot.volume, 0.8);
         assert!(player.session().is_none());
+        assert!(player.take_failures().is_empty());
     }
 }

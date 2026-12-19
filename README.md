@@ -439,3 +439,9 @@ derivative work and is distributed under the same license.
   once or opening the Plugins page with what was wanted, and say what failed with the source's
   own words when nothing else helps; the sidebar's failed playlists now say so in the listener's
   language — done.
+
+- M87: hearing from the player that a source wants something before a song plays, as `Failed`
+  in MyGo's player and `sourceFailed` in `sources.go` do: a sign-in or a missing setting the
+  source answers with while playing or while a remote player is driven asks the listener to sign
+  in once, or marks the plugin, keeps what it asked for and opens the Plugins page, instead of
+  only showing the error in the player bar — done.

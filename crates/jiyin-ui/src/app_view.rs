@@ -560,6 +560,9 @@ impl AppView {
             loop {
                 cx.background_executor().timer(interval).await;
                 let alive = this.update(cx, |view, cx| {
+                    for failure in view.player.take_failures() {
+                        view.playback_failed(failure, cx);
+                    }
                     let snapshot = view.player.snapshot();
                     // A heart's burst lasts three quarters of a second, as
                     // `burstTime` in `ui_like.go` holds it.
@@ -1422,6 +1425,25 @@ impl AppView {
                 }
             }
         }
+    }
+
+    /// Hears from the player that a source wants something of the listener
+    /// before a song plays, as `sourceFailed` in `sources.go` does.
+    fn playback_failed(
+        &mut self,
+        failure: jiyin_player::PlaybackFailure,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .infos
+            .iter()
+            .position(|info| info.id == failure.source)
+        else {
+            return;
+        };
+        let error = SourceError::new(failure.kind, failure.reason);
+        let message = self.t("Couldn't play this song");
+        let _ = self.problem(index, error, message, cx);
     }
 
     /// Says an action a source refused failed, taking the listener where it

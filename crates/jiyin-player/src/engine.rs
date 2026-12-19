@@ -5,7 +5,7 @@
 
 use crate::download::{Cache, Download};
 use crate::queue::{Queue, Repeat};
-use crate::{Feed, Snapshot, Sources};
+use crate::{Feed, PlaybackFailure, Snapshot, Sources};
 use jiyin_core::{
     Playback, RemoteState, Source, SourceError, SourceErrorKind, SourceResult, Stream, Track,
 };
@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// What the views ask of the engine.
@@ -68,13 +68,20 @@ pub(crate) enum Command {
     },
     RemoteFailed {
         gen: u64,
-        message: String,
-        sign_in: bool,
+        problem: RemoteProblem,
     },
     RemoteState {
         gen: u64,
-        result: Result<Option<RemoteState>, (String, bool)>,
+        result: Result<Option<RemoteState>, RemoteProblem>,
     },
+}
+
+/// Why a remote source didn't do what it was told, and what it asks of the
+/// listener, if anything.
+pub(crate) struct RemoteProblem {
+    message: String,
+    source: String,
+    failure: Option<(SourceErrorKind, String)>,
 }
 
 /// A track's audio, open and ready to append to the output.
@@ -185,6 +192,7 @@ pub(crate) struct Engine {
     remote_tx: Sender<Box<dyn FnOnce() + Send>>,
     remote_polling: bool,
     remote_last_poll: Instant,
+    failures: Arc<Mutex<Vec<PlaybackFailure>>>,
 }
 
 impl Engine {
@@ -193,6 +201,7 @@ impl Engine {
         sources: Sources,
         cache: Cache,
         tx: Sender<Command>,
+        failures: Arc<Mutex<Vec<PlaybackFailure>>>,
     ) -> Self {
         // Remote commands run one after another, off the engine's thread, for
         // a pause and a play not to pass each other on the way to a plugin.
@@ -237,6 +246,19 @@ impl Engine {
             remote_tx,
             remote_polling: false,
             remote_last_poll: Instant::now(),
+            failures,
+        }
+    }
+
+    /// Keeps a sign-in or setting the listener was asked of while playing, for
+    /// the app to hear of on its next look, as `Failed` in MyGo's player does.
+    fn report_failure(&self, source: &str, kind: SourceErrorKind, reason: impl Into<String>) {
+        if let Ok(mut failures) = self.failures.lock() {
+            failures.push(PlaybackFailure {
+                source: source.to_string(),
+                kind,
+                reason: reason.into(),
+            });
         }
     }
 
@@ -378,21 +400,23 @@ impl Engine {
                 }
                 self.sync();
             }
-            Command::RemoteFailed {
-                gen,
-                message,
-                sign_in,
-            } => {
+            Command::RemoteFailed { gen, problem } => {
                 if gen != self.gen {
                     return;
                 }
                 self.remote_polling = false;
+                let RemoteProblem {
+                    message,
+                    source,
+                    failure,
+                } = problem;
                 self.error = message;
-                if sign_in {
+                if let Some((kind, reason)) = failure {
                     self.playing = false;
                     if let Some(remote) = &mut self.remote {
                         remote.running = false;
                     }
+                    self.report_failure(&source, kind, reason);
                 }
                 self.sync();
             }
@@ -420,6 +444,12 @@ impl Engine {
                 if fatal {
                     self.playing = false;
                     self.error = error_text(&error);
+                    let source = self
+                        .queue
+                        .current()
+                        .and_then(|track| track.source.clone())
+                        .unwrap_or_default();
+                    self.report_failure(&source, error.kind(), error.reason_text());
                     self.sync();
                 } else {
                     self.failed(error_text(&error), skipped, dir);
@@ -581,7 +611,8 @@ impl Engine {
         if !play {
             return;
         }
-        let (ids, start) = self.remote_queue(&source.info().id);
+        let source_id = source.info().id;
+        let (ids, start) = self.remote_queue(&source_id);
         let position = from;
         let milliseconds = from.as_millis() as i64;
         let tx = self.tx.clone();
@@ -591,13 +622,18 @@ impl Engine {
                     let _ = tx.send(Command::RemotePlayed { gen, position });
                 }
                 Err(error) => {
+                    let failure = matches!(
+                        error.kind(),
+                        SourceErrorKind::SignIn | SourceErrorKind::Setup
+                    )
+                    .then(|| (error.kind(), error.reason_text().to_string()));
                     let _ = tx.send(Command::RemoteFailed {
                         gen,
-                        message: error_text(&error),
-                        sign_in: matches!(
-                            error.kind(),
-                            SourceErrorKind::SignIn | SourceErrorKind::Setup
-                        ),
+                        problem: RemoteProblem {
+                            message: error_text(&error),
+                            source: source_id,
+                            failure,
+                        },
                     });
                 }
             }
@@ -627,16 +663,22 @@ impl Engine {
         command: impl FnOnce(&dyn Source) -> SourceResult<()> + Send + 'static,
     ) {
         let gen = self.gen;
+        let source_id = source.info().id;
         let tx = self.tx.clone();
         let _ = self.remote_tx.send(Box::new(move || {
             if let Err(error) = command(source.as_ref()) {
+                let failure = matches!(
+                    error.kind(),
+                    SourceErrorKind::SignIn | SourceErrorKind::Setup
+                )
+                .then(|| (error.kind(), error.reason_text().to_string()));
                 let _ = tx.send(Command::RemoteFailed {
                     gen,
-                    message: error_text(&error),
-                    sign_in: matches!(
-                        error.kind(),
-                        SourceErrorKind::SignIn | SourceErrorKind::Setup
-                    ),
+                    problem: RemoteProblem {
+                        message: error_text(&error),
+                        source: source_id,
+                        failure,
+                    },
                 });
             }
         }));
@@ -893,19 +935,23 @@ impl Engine {
         self.remote_polling = true;
         self.remote_last_poll = Instant::now();
         let source = remote.source.clone();
+        let source_id = source.info().id;
         let gen = self.gen;
         let tx = self.tx.clone();
         std::thread::Builder::new()
             .name("jiyin-remote-poll".into())
             .spawn(move || {
                 let result = source.remote_state().map(Some).map_err(|error| {
-                    (
-                        error_text(&error),
-                        matches!(
-                            error.kind(),
-                            SourceErrorKind::SignIn | SourceErrorKind::Setup
-                        ),
+                    let failure = matches!(
+                        error.kind(),
+                        SourceErrorKind::SignIn | SourceErrorKind::Setup
                     )
+                    .then(|| (error.kind(), error.reason_text().to_string()));
+                    RemoteProblem {
+                        message: error_text(&error),
+                        source: source_id,
+                        failure,
+                    }
                 });
                 let _ = tx.send(Command::RemoteState { gen, result });
             })
@@ -915,7 +961,7 @@ impl Engine {
     fn remote_state(
         &mut self,
         gen: u64,
-        result: Result<Option<RemoteState>, (String, bool)>,
+        result: Result<Option<RemoteState>, RemoteProblem>,
     ) {
         self.remote_polling = false;
         if gen != self.gen || !self.playing {
@@ -926,11 +972,16 @@ impl Engine {
             return;
         }
         match result {
-            Err((message, fatal)) => {
+            Err(RemoteProblem {
+                message,
+                source,
+                failure,
+            }) => {
                 if let Some(remote) = &mut self.remote {
                     remote.fails += 1;
                 }
                 let fails = self.remote.as_ref().map(|r| r.fails).unwrap_or(0);
+                let fatal = failure.is_some();
                 if fatal || fails >= 3 {
                     self.playing = false;
                     if let Some(remote) = &mut self.remote {
@@ -940,6 +991,9 @@ impl Engine {
                         remote.running = false;
                     }
                     self.error = message;
+                    if let Some((kind, reason)) = failure {
+                        self.report_failure(&source, kind, reason);
+                    }
                 }
                 self.sync();
             }
