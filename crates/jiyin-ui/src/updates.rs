@@ -2,7 +2,9 @@
 //! which is the repository `mygo.config.ts` configures for updates. The
 //! updater plugin MyGo Music uses checks it once a day; this does the same.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The repository releases are looked for in, from `mygo.config.ts`.
@@ -86,6 +88,87 @@ pub(crate) fn windows_installer(assets: &[(String, String)]) -> Option<String> {
         .map(|(_, url)| url.clone())
 }
 
+/// Downloads `release`'s Windows installer into `dir`, answering where it
+/// landed, as automatic downloads do in the background.
+pub(crate) fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
+    let url = release
+        .installer
+        .as_deref()
+        .ok_or_else(|| "the release has no Windows installer".to_string())?;
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let name = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("setup.exe")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("setup.exe");
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let part = dir.join(format!("{name}.part"));
+    let target = dir.join(&name);
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(600))
+        .user_agent("jiyin")
+        .build();
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|error| format!("the download failed: {error}"))?;
+    let mut file = std::fs::File::create(&part).map_err(|error| error.to_string())?;
+    std::io::copy(&mut response.into_reader(), &mut file).map_err(|error| error.to_string())?;
+    file.flush().map_err(|error| error.to_string())?;
+    drop(file);
+    std::fs::rename(&part, &target).map_err(|error| error.to_string())?;
+    Ok(target)
+}
+
+/// What a downloaded update waiting to take effect is: its version and where
+/// its installer landed.
+#[derive(Serialize, Deserialize)]
+struct PendingUpdate {
+    version: String,
+    path: String,
+}
+
+/// Remembers a downloaded installer for the next time the app opens, as
+/// automatic downloads take effect then.
+pub(crate) fn stage_update(release: &Release, path: &Path, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let pending = PendingUpdate {
+        version: release.version.clone(),
+        path: path.to_string_lossy().into_owned(),
+    };
+    let json = serde_json::to_vec(&pending).map_err(|error| error.to_string())?;
+    std::fs::write(dir.join("pending.json"), json).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// The installer kept from a run before, when it is newer than this build,
+/// to take effect as the app opens; none when there is nothing waiting.
+pub fn take_pending_update(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read(dir.join("pending.json")).ok()?;
+    let pending: PendingUpdate = serde_json::from_slice(&text).ok()?;
+    if !jiyin_plugin::is_newer(&pending.version, current_version()) {
+        return None;
+    }
+    let path = PathBuf::from(&pending.path);
+    if !path.is_file() {
+        return None;
+    }
+    // Taken once, so a run that fails to start it doesn't try forever.
+    let _ = std::fs::remove_file(dir.join("pending.json"));
+    Some(path)
+}
+
 /// Where looking for an update stands, as the settings and the tray show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UpdateState {
@@ -94,6 +177,9 @@ pub(crate) enum UpdateState {
     Checking,
     UpToDate,
     Available(Release),
+    Downloading(Release),
+    Ready(Release, PathBuf),
+    DownloadFailed(Release, String),
     Failed(String),
 }
 
@@ -128,5 +214,31 @@ mod tests {
     #[test]
     fn reads_the_version_this_build_carries() {
         assert!(!current_version().is_empty());
+    }
+
+    #[test]
+    fn keeps_a_staged_update_until_it_is_newer() {
+        let dir = std::env::temp_dir().join(format!("jiyin-updates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let installer = dir.join("setup.exe");
+        std::fs::write(&installer, b"setup").unwrap();
+        let release = Release {
+            version: "999.0.0".into(),
+            url: "https://example.com".into(),
+            installer: Some("https://example.com/setup.exe".into()),
+        };
+        stage_update(&release, &installer, &dir).unwrap();
+        assert_eq!(take_pending_update(&dir).as_deref(), Some(installer.as_path()));
+        // Taken once.
+        assert!(take_pending_update(&dir).is_none());
+        // A version this build already carries is not taken.
+        let old = Release {
+            version: "0.0.1".into(),
+            ..release
+        };
+        stage_update(&old, &installer, &dir).unwrap();
+        assert!(take_pending_update(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -18,6 +18,12 @@ fn main() {
         }
         return;
     };
+    // An update downloaded in the background takes effect as the app opens,
+    // as automatic downloads do: its installer runs in its place.
+    if let Some(installer) = jiyin_ui::take_pending_update(&data_dir.join("updates")) {
+        let _ = jiyin_platform::open_path(&installer);
+        return;
+    }
     // The app's links are declared with the desktop, and taken from the
     // arguments and any copy started after this one, as `mygo.App` does with
     // its scheme.

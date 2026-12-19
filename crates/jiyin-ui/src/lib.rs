@@ -20,6 +20,7 @@ mod sidebar;
 mod skeleton;
 mod song_menu;
 mod updates;
+pub use updates::take_pending_update;
 
 pub use app_view::AppView;
 pub use app_view::save_session;

@@ -316,6 +316,13 @@ impl SettingsWindow {
                     crate::updates::UpdateState::Available(release) => {
                         i18n::update_available(lang, &release.version)
                     }
+                    crate::updates::UpdateState::Downloading(_) => {
+                        i18n::tr(lang, "Downloading…").to_string()
+                    }
+                    crate::updates::UpdateState::Ready(_, _) => i18n::update_ready(lang),
+                    crate::updates::UpdateState::DownloadFailed(_, _) => {
+                        i18n::tr(lang, "Couldn't download the update").to_string()
+                    }
                     crate::updates::UpdateState::Failed(_) => {
                         i18n::tr(lang, "Couldn't check for updates").to_string()
                     }
@@ -778,14 +785,86 @@ impl SettingsWindow {
                     .into_any_element()
             }
             AppSettingKind::UpdateVersion => {
-                let app = self.app.clone();
-                Button::new("settings-check-updates")
-                    .label(i18n::tr(lang, "Check for Updates"))
-                    .ghost()
-                    .disabled(checking_updates)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        app.update(cx, |view, cx| view.check_updates(true, cx));
-                    }))
+                let (available, downloading, ready, release_url, retry) = {
+                    let app = self.app.read(cx);
+                    match &app.update_state {
+                        crate::updates::UpdateState::Available(release) => (
+                            release.installer.is_some(),
+                            false,
+                            false,
+                            release.url.clone(),
+                            false,
+                        ),
+                        crate::updates::UpdateState::Downloading(_) => {
+                            (false, true, false, String::new(), false)
+                        }
+                        crate::updates::UpdateState::Ready(_, _) => {
+                            (false, false, true, String::new(), false)
+                        }
+                        crate::updates::UpdateState::DownloadFailed(release, _) => {
+                            (release.installer.is_some(), false, false, release.url.clone(), true)
+                        }
+                        _ => (false, false, false, String::new(), false),
+                    }
+                };
+                let check_app = self.app.clone();
+                let download_app = self.app.clone();
+                let install_app = self.app.clone();
+                h_flex()
+                    .gap(px(8.))
+                    .when(downloading, |row| {
+                        row.child(
+                            Button::new("settings-update-busy")
+                                .label(i18n::tr(lang, "Downloading…"))
+                                .ghost()
+                                .disabled(true),
+                        )
+                    })
+                    .when(!downloading, |row| {
+                        row.child(
+                            Button::new("settings-check-updates")
+                                .label(i18n::tr(lang, "Check for Updates"))
+                                .ghost()
+                                .disabled(checking_updates)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    check_app.update(cx, |view, cx| {
+                                        view.check_updates(true, cx)
+                                    });
+                                })),
+                        )
+                    })
+                    .when(available || retry, |row| {
+                        row.child(
+                            Button::new("settings-download-update")
+                                .label(i18n::tr(lang, "Download Update"))
+                                .primary()
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    download_app.update(cx, |view, cx| {
+                                        view.download_update_now(cx)
+                                    });
+                                })),
+                        )
+                    })
+                    .when(ready, |row| {
+                        row.child(
+                            Button::new("settings-install-update")
+                                .label(i18n::tr(lang, "Install Update"))
+                                .primary()
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    install_app.update(cx, |view, cx| view.install_update(cx));
+                                })),
+                        )
+                    })
+                    .when(!available && !downloading && !ready && !release_url.is_empty(), |row| {
+                        row.child(
+                            Button::new("settings-release-page")
+                                .label(i18n::tr(lang, "Open Release Page"))
+                                .ghost()
+                                .on_click(cx.listener(move |_, _, _, _| {
+                                    let _ = jiyin_platform::open_url(&release_url);
+                                })),
+                        )
+                    })
                     .into_any_element()
             }
         }

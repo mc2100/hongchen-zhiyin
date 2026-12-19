@@ -291,6 +291,11 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
             "在后台下载新版本，下次打开时生效"
         }
         "Updates" => "更新",
+        "Download Update" => "下载更新",
+        "Install Update" => "安装更新",
+        "Open Release Page" => "打开发布页面",
+        "Update ready to install" => "更新已准备好安装",
+        "Couldn't download the update" => "无法下载更新",
         "just now" => "刚刚",
         "a minute ago" => "1 分钟前",
         "an hour ago" => "1 小时前",
@@ -331,6 +336,11 @@ pub fn current_version(language: Language, version: &str) -> String {
     } else {
         format!("Current Version {version}")
     }
+}
+
+/// What the version row says once an update is downloaded for the next open.
+pub fn update_ready(language: Language) -> String {
+    tr(language, "Update ready to install").to_string()
 }
 
 /// What the version row says when a check found a newer version, as the

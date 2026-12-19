@@ -2152,6 +2152,9 @@ impl AppView {
                             let message = i18n::update_available(lang, &release.version);
                             view.toast(message, cx);
                         }
+                        if view.settings.update_downloads && release.installer.is_some() {
+                            view.download_update(release, true, cx);
+                        }
                     }
                     Ok(None) => {
                         view.update_state = UpdateState::UpToDate;
@@ -2171,6 +2174,69 @@ impl AppView {
             .ok();
         })
         .detach();
+    }
+
+    /// Downloads the update's Windows installer off the UI thread. When
+    /// `stage` is set it is kept for the next time the app opens, as
+    /// automatic downloads do; otherwise it is ready to install now.
+    fn download_update(&mut self, release: updates::Release, stage: bool, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateState::Downloading(_)) {
+            return;
+        }
+        self.update_state = UpdateState::Downloading(release.clone());
+        cx.notify();
+        let dir = self.data_dir.join("updates");
+        cx.spawn(async move |this, cx| {
+            let download_dir = dir.clone();
+            let to_download = release.clone();
+            let result = cx
+                .background_spawn(async move { updates::download(&to_download, &download_dir) })
+                .await;
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(path) => {
+                        if stage {
+                            let _ = updates::stage_update(&release, &path, &dir);
+                        }
+                        view.update_state = UpdateState::Ready(release, path);
+                        let message = i18n::update_ready(view.lang);
+                        view.toast(message, cx);
+                    }
+                    Err(error) => {
+                        view.update_state = UpdateState::DownloadFailed(release, error);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Downloads the newer version the check found, to install now.
+    pub(crate) fn download_update_now(&mut self, cx: &mut Context<Self>) {
+        let release = match &self.update_state {
+            UpdateState::Available(release) | UpdateState::DownloadFailed(release, _) => {
+                release.clone()
+            }
+            _ => return,
+        };
+        self.download_update(release, false, cx);
+    }
+
+    /// Runs the downloaded installer and quits, as the updater applies an
+    /// update: the installer puts the new version in place.
+    pub(crate) fn install_update(&mut self, cx: &mut Context<Self>) {
+        let (release, path) = match &self.update_state {
+            UpdateState::Ready(release, path) => (release.clone(), path.clone()),
+            _ => return,
+        };
+        if let Err(error) = jiyin_platform::open_path(&path) {
+            self.update_state = UpdateState::DownloadFailed(release, error);
+            cx.notify();
+            return;
+        }
+        cx.quit();
     }
 
     /// Takes whether Now Playing's backdrop becomes fog in the cover's colors,

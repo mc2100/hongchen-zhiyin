@@ -498,3 +498,11 @@ derivative work and is distributed under the same license.
   "Check for Updates…"; the app looks soon after launch and once a day, keeps when it last
   looked as `updatesChecked`, compares `egoist/mygo-music`'s latest release with its version, and
   says Up to date, the newer version found, or that the check failed — done.
+
+- M97: downloading and installing a new version as `Download and Install Automatically`
+  and the updater's window have them: when automatic downloads are on, a check that finds a
+  newer version fetches its Windows setup `.exe` in the background into `updates` and stages
+  it, and the next time the app opens the installer runs in its place; the Updates page offers
+  Download Update for a newer version found by hand, Install Update once it is downloaded
+  (which runs the installer and quits), or Open Release Page where a release has no Windows
+  installer — done.
