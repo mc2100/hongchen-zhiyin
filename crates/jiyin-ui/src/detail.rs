@@ -2,14 +2,14 @@
 //! says of it, and what it lists, as `ui_album.go`, `ui_artist.go` and
 //! `ui_pages.go` draw them.
 
-use crate::home::{album_card, clickable, notice, track_list};
+use crate::home::{album_card, card_rows, clickable, notice, track_list};
 use crate::{i18n, AppView};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use jiyin_core::{Album, AlbumPage, ArtistPage, Playlist, Track};
+use jiyin_core::{Album, AlbumList, AlbumPage, ArtistPage, Playlist, Track};
 
 /// The width of a page's cover and of an artist's round photo.
 const COVER: f32 = 212.0;
@@ -287,6 +287,104 @@ pub fn playlist(
         ));
     }
     v_flex().children(children).into_any_element()
+}
+
+/// Lists the albums the listener saved, a card each, as `savedAlbumsPage` in
+/// `ui_album.go` draws them, with the page after at its foot.
+pub fn saved_albums(
+    page: &AlbumList,
+    view: &AppView,
+    width: f32,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(
+        div()
+            .px(px(12.))
+            .child(crate::home::heading(
+                Some(view.t("Saved Albums").to_string()),
+                None,
+                theme,
+                view.lang,
+            ))
+            .into_any_element(),
+    );
+    if page.albums.is_empty() {
+        children.push(
+            div()
+                .px(px(12.))
+                .child(notice(view.t("Albums you save will show here"), theme))
+                .into_any_element(),
+        );
+    } else {
+        let columns = crate::columns(width, 156.);
+        let size = crate::card_width(width, columns);
+        let cards: Vec<AnyElement> = page
+            .albums
+            .iter()
+            .map(|album| {
+                clickable(
+                    format!("album-{}", album.id),
+                    crate::Route::Album(album.id.clone()),
+                    album_card(album, size, true, theme),
+                    cx,
+                )
+            })
+            .collect();
+        children.push(card_rows(cards, columns, size));
+    }
+    children.push(saved_albums_foot(page, view, theme, cx));
+    v_flex().children(children).into_any_element()
+}
+
+/// Ends the saved albums as `pageFoot` in `ui_kit.go` does.
+fn saved_albums_foot(
+    page: &AlbumList,
+    view: &AppView,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let message: AnyElement = if view.saved_albums_loading {
+        div()
+            .text_size(px(12.5))
+            .text_color(theme.muted_foreground)
+            .child(view.t("Loading…"))
+            .into_any_element()
+    } else if !view.saved_albums_error.is_empty() {
+        h_flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.muted_foreground)
+                    .child(view.saved_albums_error.clone()),
+            )
+            .child(
+                Button::new("saved-albums-retry")
+                    .ghost()
+                    .label(view.t("Retry"))
+                    .on_click(cx.listener(|view, _, _, cx| view.load_more_saved_albums(cx))),
+            )
+            .into_any_element()
+    } else if page.more {
+        Button::new("saved-albums-more")
+            .text()
+            .label(view.t("Load more"))
+            .on_click(cx.listener(|view, _, _, cx| view.load_more_saved_albums(cx)))
+            .into_any_element()
+    } else {
+        return div().into_any_element();
+    };
+    div()
+        .h(px(56.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(12.))
+        .child(message)
+        .into_any_element()
 }
 
 /// An album's artists, each a link to their page as `albumHeader` in

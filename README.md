@@ -134,3 +134,8 @@ derivative work and is distributed under the same license.
   puts it back with the failed toast if it refuses; right-clicking a saved playlist in the sidebar
   offers Remove from Saved, which takes it out of the sidebar and off its page and asks the
   source, putting it back if refused — done.
+- M33: the sidebar's built-in pages and the albums saved — a source's savedAlbums entry opens
+  MyGo's Saved Albums page of cards, showing the albums it saved as its source lists them, with
+  Load more at the foot for the page after and the empty notice when there are none; a source
+  that lists no navigation of its own gets the app's pages it can do, in MyGo's order, and an
+  entry the source cannot do is left out — done.

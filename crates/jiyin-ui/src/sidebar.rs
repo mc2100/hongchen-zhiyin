@@ -14,10 +14,12 @@ use jiyin_core::{NavItem, Playlist};
 pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
     let theme = cx.theme().clone();
     let info = &view.infos[view.active];
-    let mut items: Vec<AnyElement> = info
-        .navigation
-        .iter()
-        .map(|nav| nav_row(view, nav, &theme, cx))
+    let mut items: Vec<AnyElement> = navigation(view)
+        .into_iter()
+        .filter_map(|nav| {
+            let route = route_of(view, &nav)?;
+            Some(nav_row(view, &nav, route, &theme, cx))
+        })
         .collect();
     // What was last searched for keeps its way back, as MyGo keeps it.
     if let Some(route) = &view.last_search {
@@ -528,12 +530,10 @@ fn settings_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> Any
 fn nav_row(
     view: &AppView,
     nav: &NavItem,
+    route: Route,
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let Some(route) = route_of(nav) else {
-        return div().into_any_element();
-    };
     let selected = view.route == route;
     let title = if nav.title.is_empty() {
         route_title(view, &route).to_string()
@@ -818,12 +818,43 @@ fn source_row(
         .into_any_element()
 }
 
-fn route_of(nav: &NavItem) -> Option<Route> {
+/// The entries of the sidebar's navigation, as `sidebarItems` in `ui_main.go`
+/// reads them: what the source says, or else an entry for each of the app's
+/// pages it can do.
+fn navigation(view: &AppView) -> Vec<NavItem> {
+    let info = &view.infos[view.active];
+    if !info.navigation.is_empty() {
+        return info.navigation.clone();
+    }
+    let source = &view.sources[view.active];
+    [
+        ("home", ""),
+        ("liked", "liked"),
+        ("savedAlbums", "savedAlbums"),
+        ("stations", "stations"),
+        ("shows", "shows"),
+    ]
+    .into_iter()
+    .filter(|(_, needs)| needs.is_empty() || source.can(needs))
+    .map(|(builtin, _)| NavItem {
+        builtin: Some(builtin.to_string()),
+        ..NavItem::default()
+    })
+    .collect()
+}
+
+fn route_of(view: &AppView, nav: &NavItem) -> Option<Route> {
+    let source = &view.sources[view.active];
     match nav.builtin.as_deref() {
         Some("home") => Some(Route::Home),
-        Some("liked") => Some(Route::Liked),
+        Some("liked") => source.can("liked").then_some(Route::Liked),
+        Some("savedAlbums") => source.can("savedAlbums").then_some(Route::SavedAlbums),
         Some(_) => None,
-        None => nav.page.clone().map(Route::Browse),
+        // What a source makes up itself is a page of its own, which it browses.
+        None => source
+            .can("browse")
+            .then(|| nav.page.clone().map(Route::Browse))
+            .flatten(),
     }
 }
 
@@ -832,6 +863,7 @@ fn route_title<'a>(view: &'a AppView, route: &'a Route) -> &'a str {
         Route::Home => view.t("Home"),
         Route::Browse(page) => page.as_str(),
         Route::Liked => view.t("Liked Songs"),
+        Route::SavedAlbums => view.t("Saved Albums"),
         Route::Album(_) => view.t("Album"),
         Route::Artist(_) => view.t("Artist"),
         Route::Playlist(_) => view.t("Playlist"),
@@ -851,6 +883,7 @@ fn nav_icon(nav: &NavItem) -> IconName {
         _ => match nav.builtin.as_deref() {
             Some("home") => IconName::House,
             Some("liked") => IconName::Heart,
+            Some("savedAlbums") => IconName::Disc,
             Some("stations") => IconName::Radio,
             Some("shows") => IconName::Mic,
             _ => IconName::ListMusic,

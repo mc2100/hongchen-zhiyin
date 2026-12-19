@@ -193,6 +193,9 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
         Some(PageData::Search(result)) => {
             children.push(search::render(result, view, width, &theme, cx))
         }
+        Some(PageData::SavedAlbums(page)) => {
+            children.push(detail::saved_albums(page, view, width, &theme, cx))
+        }
         None if view.loading => {
             children.push(centered(view.t("Loading…"), false, view, &theme, cx))
         }

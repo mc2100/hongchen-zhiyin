@@ -10,7 +10,8 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::{
-    AlbumPage, ArtistPage, Browse, Info, Playlist, SearchKind, SearchResult, Section, Source, Track,
+    AlbumList, AlbumPage, ArtistPage, Browse, Info, Playlist, SearchKind, SearchResult, Section,
+    Source, Track,
 };
 use jiyin_player::Player;
 use std::collections::{HashMap, HashSet};
@@ -48,6 +49,7 @@ pub(crate) enum PageData {
     Artist(ArtistPage),
     Playlist(Playlist),
     Search(SearchResult),
+    SavedAlbums(AlbumList),
 }
 
 pub struct AppView {
@@ -124,6 +126,10 @@ pub struct AppView {
     pub(crate) player_bar_bounds: Option<Bounds<Pixels>>,
     /// The volume before Now Playing's speaker muted it.
     pub(crate) muted_from: f32,
+    /// The next page of the albums the listener saved is on its way, and why
+    /// the last one did not come.
+    pub(crate) saved_albums_loading: bool,
+    pub(crate) saved_albums_error: String,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
@@ -337,6 +343,8 @@ impl AppView {
             volume_bounds: None,
             player_bar_bounds: None,
             muted_from: 0.0,
+            saved_albums_loading: false,
+            saved_albums_error: String::new(),
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,
@@ -1160,7 +1168,7 @@ impl AppView {
                 Some(PageData::Artist(page)) => page.tracks.iter().for_each(&mut want),
                 Some(PageData::Playlist(page)) => page.tracks.iter().for_each(&mut want),
                 Some(PageData::Search(result)) => result.tracks.iter().for_each(&mut want),
-                None => {}
+                Some(PageData::SavedAlbums(_)) | None => {}
             }
             if let Some(track) = self.player.snapshot().track.as_ref() {
                 want(track);
@@ -1607,6 +1615,8 @@ impl AppView {
         // Whatever was on its way to the page before is another page's now.
         self.search_loading = false;
         self.search_error.clear();
+        self.saved_albums_loading = false;
+        self.saved_albums_error.clear();
         self.loading = true;
         self.page = None;
         self.error.clear();
@@ -1643,6 +1653,56 @@ impl AppView {
     /// load offers.
     pub(crate) fn retry_page(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
+    }
+
+    /// Asks the source for the next page of the albums the listener saved,
+    /// which the foot of the list does while there is more, as
+    /// `loadSavedAlbums` in `ui_album.go` does.
+    pub(crate) fn load_more_saved_albums(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.route, Route::SavedAlbums) {
+            return;
+        }
+        let Some(PageData::SavedAlbums(page)) = &self.page else {
+            return;
+        };
+        if !page.more || self.saved_albums_loading {
+            return;
+        }
+        let offset = page.albums.len() as i64;
+        let generation = self.generation;
+        self.saved_albums_loading = true;
+        self.saved_albums_error.clear();
+        cx.notify();
+        let source = self.sources[self.active].clone();
+        cx.spawn(async move |this, cx| {
+            let answer = cx
+                .background_spawn(async move { source.saved_albums(offset) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.generation != generation {
+                    return;
+                }
+                view.saved_albums_loading = false;
+                match answer {
+                    Ok(more) => {
+                        // A server can claim more while sending none.
+                        let next = more.more && !more.albums.is_empty();
+                        if let Some(PageData::SavedAlbums(page)) = &mut view.page {
+                            page.albums.extend(more.albums);
+                            page.more = next;
+                        }
+                    }
+                    Err(error) => {
+                        let message = view.t("Couldn't load your albums");
+                        view.saved_albums_error =
+                            format!("{message}: {}", error.reason_text());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Asks the source for the page after the search showing, which the foot
@@ -1724,6 +1784,13 @@ fn load_page(source: &dyn Source, route: &Route) -> Result<PageData, String> {
                 ..Browse::default()
             }))
         }
+        Route::SavedAlbums => source
+            .saved_albums(0)
+            .map(|mut page| {
+                page.more = page.more && !page.albums.is_empty();
+                PageData::SavedAlbums(page)
+            })
+            .map_err(reason),
         Route::Album(id) => source.album(id).map(PageData::Album).map_err(reason),
         Route::Artist(id) => source.artist(id).map(PageData::Artist).map_err(reason),
         Route::Playlist(id) => source.playlist(id).map(PageData::Playlist).map_err(reason),

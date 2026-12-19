@@ -59,6 +59,8 @@ pub enum Route {
     Browse(String),
     /// The listener's liked songs.
     Liked,
+    /// The albums the listener saved.
+    SavedAlbums,
     /// An album, by its ID at the source.
     Album(String),
     /// An artist, by their ID at the source.
