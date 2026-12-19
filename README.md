@@ -247,3 +247,9 @@ derivative work and is distributed under the same license.
   while a song's lyrics load, the Lyrics pane shows seven lines of blocks the size of its words
   (`lyricsSkeleton`) and the Stage shows four wrapped blocks of word size (`stageSkeleton`) in
   place of the message — done.
+- M54: searching the settings — the settings window's sidebar gains MyGo's search field atop the page
+  list, as `settingsSearch` in `ui_settings.go` draws it: what is typed finds settings across all
+  the pages by their label, detail, link or key, or the name of their page, showing each match
+  under its page's name in the page's own control, with the title becoming Search Results, no nav
+  item selected, a No settings found note when nothing matches, and choosing a page clears the
+  search; a test checks the matching — done.

@@ -2712,8 +2712,10 @@ impl AppView {
             // The window reads the app's own settings and writes them through
             // it, so both windows always show what was chosen.
             let read_by_window = app.clone();
-            let opened = gpui_kit::open_window(options, cx, move |_window, cx| {
-                cx.new(|cx| crate::settings_window::SettingsWindow::new(read_by_window.clone(), cx))
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| {
+                    crate::settings_window::SettingsWindow::new(read_by_window.clone(), window, cx)
+                })
             });
             cx.spawn(async move |cx| {
                 if let Ok((handle, _)) = opened.await {

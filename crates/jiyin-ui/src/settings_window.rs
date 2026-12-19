@@ -8,7 +8,7 @@ use crate::settings::{Appearance, Language};
 use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -38,16 +38,35 @@ pub struct SettingsWindow {
     app: Entity<AppView>,
     /// Which page shows, in the order of `pages`.
     page: usize,
+    /// The field that finds settings across all the pages, as `settingsSearch`
+    /// in `ui_settings.go` does.
+    search: Entity<InputState>,
+    _search: Subscription,
     /// The app notifies this window as what it chose changes.
     _app: Subscription,
 }
 
 impl SettingsWindow {
-    pub fn new(app: Entity<AppView>, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Entity<AppView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let observed = cx.observe(&app, |_, _, cx| cx.notify());
+        let lang = app.read(cx).lang;
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(lang, "Search"))
+        });
+        let subscription = cx.subscribe_in(
+            &search,
+            window,
+            |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
         Self {
             app,
             page: 0,
+            search,
+            _search: subscription,
             _app: observed,
         }
     }
@@ -91,13 +110,18 @@ impl Render for SettingsWindow {
         let pages = self.pages(cx);
         self.page = self.page.min(pages.len().saturating_sub(1));
         let page = self.page;
-        let title = pages[page].title.clone();
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let title = if query.is_empty() {
+            pages[page].title.clone()
+        } else {
+            i18n::tr(lang, "Search Results").to_string()
+        };
 
         let nav: Vec<AnyElement> = pages
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                let selected = index == page;
+                let selected = query.is_empty() && index == page;
                 let icon = if item.source.is_some() {
                     IconName::Music
                 } else {
@@ -133,15 +157,19 @@ impl Render for SettingsWindow {
                             .text_color(theme.foreground)
                             .child(item.title.clone()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.page = index;
+                        this.search
+                            .update(cx, |state, cx| state.set_value("", window, cx));
                         cx.notify();
                     }))
                     .into_any_element()
             })
             .collect();
 
-        let card = if page == 0 {
+        let card = if !query.is_empty() {
+            self.results(&pages, &query, &theme, lang, cx)
+        } else if page == 0 {
             self.general(&theme, lang, cx)
         } else {
             self.source_page(&pages[page], &theme, lang, cx)
@@ -174,6 +202,7 @@ impl Render for SettingsWindow {
                             .px(px(12.))
                             .pb(px(14.))
                             .gap(px(2.))
+                            .child(self.search_field(&theme))
                             .children(nav),
                     ),
             )
@@ -232,6 +261,40 @@ impl Render for SettingsWindow {
 }
 
 impl SettingsWindow {
+    /// The field that finds settings across all the pages, atop the list.
+    fn search_field(&self, theme: &Theme) -> AnyElement {
+        div()
+            .relative()
+            .h(px(30.))
+            .w_full()
+            .mb(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .flex()
+            .items_center()
+            .child(
+                Input::new(&self.search)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .pl(px(29.))
+                    .pr(px(9.))
+                    .text_size(px(13.))
+                    .w_full(),
+            )
+            .child(
+                Icon::new(IconName::Search)
+                    .size(px(13.))
+                    .text_color(theme.muted_foreground)
+                    .absolute()
+                    .left(px(9.))
+                    .top(px(8.)),
+            )
+            .into_any_element()
+    }
+
     /// The app's own settings: how it looks, and what it speaks.
     fn general(&self, theme: &Theme, lang: Language, cx: &mut Context<Self>) -> AnyElement {
         let (appearance, language) = {
@@ -243,30 +306,142 @@ impl SettingsWindow {
                 row(
                     i18n::tr(lang, "Appearance"),
                     i18n::tr(lang, "Light, dark, or whatever the system is set to."),
-                    h_flex()
-                        .gap(px(8.))
-                        .children(
-                            Appearance::ALL
-                                .map(|choice| self.appearance_button(choice, lang, appearance, cx)),
-                        )
-                        .into_any_element(),
+                    self.appearance_control(theme, lang, appearance, cx),
                     theme,
                 ),
                 row(
                     i18n::tr(lang, "Language"),
                     i18n::tr(lang, "The language the app speaks."),
-                    h_flex()
-                        .gap(px(8.))
-                        .children(
-                            Language::ALL
-                                .map(|choice| self.language_button(choice, lang, language, cx)),
-                        )
-                        .into_any_element(),
+                    self.language_control(theme, lang, language, cx),
                     theme,
                 ),
             ],
             theme,
         )
+    }
+
+    /// The choices of how the app looks.
+    fn appearance_control(
+        &self,
+        _theme: &Theme,
+        lang: Language,
+        appearance: Appearance,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .gap(px(8.))
+            .children(
+                Appearance::ALL.map(|choice| self.appearance_button(choice, lang, appearance, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The choices of what the app speaks.
+    fn language_control(
+        &self,
+        _theme: &Theme,
+        lang: Language,
+        current: Language,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .gap(px(8.))
+            .children(
+                Language::ALL.map(|choice| self.language_button(choice, lang, current, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// Whether a search, lower case, finds any of the texts, as `settingsMatch`
+    /// in `ui_settings.go` answers.
+    fn matches(query: &str, texts: &[&str]) -> bool {
+        texts
+            .iter()
+            .any(|text| text.to_lowercase().contains(query))
+    }
+
+    /// Every setting the search finds, across all the pages, grouped under the
+    /// name of its page, as `settingsGroup` in `ui_settings.go` draws them.
+    fn results(
+        &self,
+        pages: &[Page],
+        query: &str,
+        theme: &Theme,
+        lang: Language,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut groups: Vec<AnyElement> = Vec::new();
+        let (appearance, language) = {
+            let app = self.app.read(cx);
+            (app.settings.appearance, app.settings.language)
+        };
+        let general = i18n::tr(lang, "General");
+        let all_general = Self::matches(query, &[general]);
+        let mut general_rows: Vec<AnyElement> = Vec::new();
+        let appearance_label = i18n::tr(lang, "Appearance");
+        let appearance_detail = i18n::tr(lang, "Light, dark, or whatever the system is set to.");
+        if all_general || Self::matches(query, &[appearance_label, appearance_detail]) {
+            general_rows.push(row(
+                appearance_label,
+                appearance_detail,
+                self.appearance_control(theme, lang, appearance, cx),
+                theme,
+            ));
+        }
+        let language_label = i18n::tr(lang, "Language");
+        let language_detail = i18n::tr(lang, "The language the app speaks.");
+        if all_general || Self::matches(query, &[language_label, language_detail]) {
+            general_rows.push(row(
+                language_label,
+                language_detail,
+                self.language_control(theme, lang, language, cx),
+                theme,
+            ));
+        }
+        if !general_rows.is_empty() {
+            groups.push(group(general, card(general_rows, theme), theme));
+        }
+        for item in pages.iter().skip(1) {
+            let Some(index) = item.source else {
+                continue;
+            };
+            let all = Self::matches(query, &[item.title.as_str()]);
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for data in &item.rows {
+                let mut detail = data.setting.help.clone().unwrap_or_default();
+                if let Some(link) = &data.setting.link {
+                    if !detail.is_empty() {
+                        detail.push_str(" · ");
+                    }
+                    detail.push_str(link);
+                }
+                if all
+                    || Self::matches(
+                        query,
+                        &[
+                            data.setting.label.as_str(),
+                            detail.as_str(),
+                            data.setting.key.as_str(),
+                        ],
+                    )
+                {
+                    rows.push(self.source_row(index, data, theme, lang, cx));
+                }
+            }
+            if !rows.is_empty() {
+                groups.push(group(&item.title, card(rows, theme), theme));
+            }
+        }
+        if groups.is_empty() {
+            return div()
+                .mt(px(8.))
+                .mx(px(4.))
+                .text_size(px(13.5))
+                .text_color(theme.muted_foreground)
+                .child(i18n::tr(lang, "No settings found"))
+                .into_any_element();
+        }
+        v_flex().w_full().gap(px(8.)).children(groups).into_any_element()
     }
 
     /// One appearance, to take or to see is already taken.
@@ -329,27 +504,37 @@ impl SettingsWindow {
         let rows: Vec<AnyElement> = item
             .rows
             .iter()
-            .map(|data| {
-                let setting = &data.setting;
-                let control = match setting.kind.as_deref().unwrap_or("text") {
-                    "boolean" => self.boolean_control(index, setting, &data.value, lang, cx),
-                    "select" => self.select_control(index, setting, &data.value, cx),
-                    _ => match &data.input {
-                        Some(input) => Input::new(input).w(px(240.)).into_any_element(),
-                        None => div().into_any_element(),
-                    },
-                };
-                let mut detail = setting.help.clone().unwrap_or_default();
-                if let Some(link) = &setting.link {
-                    if !detail.is_empty() {
-                        detail.push_str(" · ");
-                    }
-                    detail.push_str(link);
-                }
-                row(&setting.label, &detail, control, theme)
-            })
+            .map(|data| self.source_row(index, data, theme, lang, cx))
             .collect();
         card(rows, theme)
+    }
+
+    /// One of a source's settings, as the page draws it.
+    fn source_row(
+        &self,
+        index: usize,
+        data: &RowData,
+        theme: &Theme,
+        lang: Language,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let setting = &data.setting;
+        let control = match setting.kind.as_deref().unwrap_or("text") {
+            "boolean" => self.boolean_control(index, setting, &data.value, lang, cx),
+            "select" => self.select_control(index, setting, &data.value, cx),
+            _ => match &data.input {
+                Some(input) => Input::new(input).w(px(240.)).into_any_element(),
+                None => div().into_any_element(),
+            },
+        };
+        let mut detail = setting.help.clone().unwrap_or_default();
+        if let Some(link) = &setting.link {
+            if !detail.is_empty() {
+                detail.push_str(" · ");
+            }
+            detail.push_str(link);
+        }
+        row(&setting.label, &detail, control, theme)
     }
 
     /// A setting that is on or off.
@@ -434,6 +619,24 @@ fn close_button(theme: &Theme, cx: &mut Context<SettingsWindow>) -> AnyElement {
         .into_any_element()
 }
 
+/// A page's rows found by a search, under the page's name.
+fn group(title: &str, card: AnyElement, theme: &Theme) -> AnyElement {
+    v_flex()
+        .w_full()
+        .gap(px(6.))
+        .child(
+            div()
+                .px(px(4.))
+                .mt(px(8.))
+                .text_size(px(12.))
+                .font_semibold()
+                .text_color(theme.muted_foreground)
+                .child(title.to_string()),
+        )
+        .child(card)
+        .into_any_element()
+}
+
 /// A page's rows, in a card.
 fn card(rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
     v_flex()
@@ -478,4 +681,19 @@ fn row(label: &str, detail: &str, control: AnyElement, theme: &Theme) -> AnyElem
         )
         .child(control)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SettingsWindow;
+
+    #[test]
+    fn a_search_finds_settings_by_any_of_their_texts() {
+        assert!(SettingsWindow::matches(
+            "language",
+            &["Language", "The language the app speaks."]
+        ));
+        assert!(SettingsWindow::matches("app speaks", &["Language", "The language the app speaks."]));
+        assert!(!SettingsWindow::matches("theme", &["Language", "The language the app speaks."]));
+    }
 }
