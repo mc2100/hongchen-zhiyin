@@ -4,6 +4,7 @@
 //! `ui_podcast.go` and `ui_search.go` keep them.
 
 use crate::{PageData, Route};
+use jiyin_core::Playlist;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -204,6 +205,76 @@ fn same_kind(a: &Route, b: &Route) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
+/// What a source lists in the sidebar, and when it was asked for, as `mine`,
+/// `saved` and `mineAt` in `sources.go` keep them for each source.
+pub(crate) struct ListsEntry {
+    pub(crate) lists: Vec<Playlist>,
+    pub(crate) at: Instant,
+}
+
+/// The sidebar lists each source answered, by source ID, so a source shows
+/// its playlists at once when it comes back.
+#[derive(Default)]
+pub(crate) struct ListsCache {
+    lists: HashMap<String, ListsEntry>,
+}
+
+impl ListsCache {
+    pub(crate) fn get(&self, source: &str) -> Option<&ListsEntry> {
+        self.lists.get(source)
+    }
+
+    pub(crate) fn contains(&self, source: &str) -> bool {
+        self.lists.contains_key(source)
+    }
+
+    /// Whether a source's playlists are due to be asked for, as the window
+    /// comes back to the front, or were never asked for.
+    pub(crate) fn is_due(&self, source: &str, now: Instant) -> bool {
+        match self.lists.get(source) {
+            None => true,
+            Some(entry) => now.saturating_duration_since(entry.at) > LISTS_FRESH,
+        }
+    }
+
+    /// Marks a source's playlists asked for now, keeping what it lists until
+    /// the answer comes, as `loadMine` in `ui_playlistedit.go` sets `mineAt`.
+    pub(crate) fn touched(&mut self, source: &str, now: Instant) {
+        if let Some(entry) = self.lists.get_mut(source) {
+            entry.at = now;
+        } else {
+            self.lists.insert(
+                source.to_string(),
+                ListsEntry {
+                    lists: Vec::new(),
+                    at: now,
+                },
+            );
+        }
+    }
+
+    /// Keeps what a source answered.
+    pub(crate) fn put(&mut self, source: &str, lists: Vec<Playlist>, now: Instant) {
+        self.lists.insert(
+            source.to_string(),
+            ListsEntry { lists, at: now },
+        );
+    }
+
+    /// Keeps what the app changed of a source's lists, when leaving it, for
+    /// when it comes back.
+    pub(crate) fn save(&mut self, source: &str, lists: Vec<Playlist>) {
+        if let Some(entry) = self.lists.get_mut(source) {
+            entry.lists = lists;
+        }
+    }
+
+    /// Drops a source's lists, as removing its plugin does.
+    pub(crate) fn remove(&mut self, source: &str) {
+        self.lists.remove(source);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +466,47 @@ mod tests {
         let key = playlist("10");
         cache.update(&key, page("changed"));
         assert!(!cache.contains(&key));
+    }
+
+    fn song(id: &str) -> Playlist {
+        Playlist {
+            id: id.to_string(),
+            name: format!("List {id}"),
+            ..Playlist::default()
+        }
+    }
+
+    #[test]
+    fn a_source_lists_are_due_until_asked_for_and_again_after_thirty_seconds() {
+        let mut cache = ListsCache::default();
+        let now = Instant::now();
+        assert!(cache.is_due("fake", now));
+        cache.touched("fake", now);
+        assert!(!cache.is_due("fake", now + Duration::from_secs(29)));
+        assert!(cache.is_due("fake", now + LISTS_FRESH + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn asking_again_keeps_the_lists_until_the_answer_comes() {
+        let mut cache = ListsCache::default();
+        let now = Instant::now();
+        cache.put("fake", vec![song("10")], now);
+        let later = now + Duration::from_secs(60);
+        cache.touched("fake", later);
+        assert_eq!(cache.get("fake").unwrap().lists.len(), 1);
+        assert!(!cache.is_due("fake", later));
+        cache.put("fake", vec![song("10"), song("11")], later);
+        assert_eq!(cache.get("fake").unwrap().lists.len(), 2);
+    }
+
+    #[test]
+    fn leaving_a_source_keeps_the_changes_made_to_its_lists() {
+        let mut cache = ListsCache::default();
+        let now = Instant::now();
+        cache.put("fake", vec![song("10")], now);
+        cache.save("fake", vec![song("10"), song("11")]);
+        assert_eq!(cache.get("fake").unwrap().lists.len(), 2);
+        cache.remove("fake");
+        assert!(!cache.contains("fake"));
     }
 }

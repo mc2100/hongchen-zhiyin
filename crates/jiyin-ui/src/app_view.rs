@@ -1,7 +1,7 @@
 //! The window's state and its content pane: which source is showing, which
 //! page, and what the source answered for it.
 
-use crate::page_cache::{PageCache, PageKey};
+use crate::page_cache::{ListsCache, PageCache, PageKey};
 use crate::settings::{Appearance, Language, PlayerStyle, Quality, Settings};
 use crate::updates::{self, UpdateState};
 use crate::{
@@ -247,7 +247,16 @@ pub struct AppView {
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
     pub(crate) saved_collapsed: bool,
-    lists_generation: u64,
+    /// The playlists each source lists, by source ID, as `mine` and `saved`
+    /// in `sources.go` keep them for every source.
+    source_playlists: ListsCache,
+    /// Which playlists load on its way belongs to which source, and which ask.
+    lists_pending: HashMap<String, u64>,
+    lists_seq: u64,
+    /// Whether the window was behind, for coming back to the front to freshen
+    /// what shows, as `wasBehind` in `ui_main.go` holds it.
+    was_behind: bool,
+    _activation: Subscription,
     /// The playlists others made whose saving or unsaving is on its way, so
     /// one is not asked for twice at once.
     saving_playlists: HashSet<String>,
@@ -469,6 +478,16 @@ impl AppView {
             if view.settings.appearance == Appearance::System {
                 view.apply_appearance(window, cx);
             }
+        });
+        // Coming back to the window after being behind asks the source again
+        // for what may have changed meanwhile, as `freshen` in `ui_main.go`
+        // does.
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            let active = window.is_window_active();
+            if active && view.was_behind {
+                view.freshen(cx);
+            }
+            view.was_behind = !active;
         });
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr(lang, "Search"))
@@ -774,7 +793,11 @@ impl AppView {
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,
-            lists_generation: 0,
+            source_playlists: ListsCache::default(),
+            lists_pending: HashMap::new(),
+            lists_seq: 0,
+            was_behind: false,
+            _activation: activation,
             saving_playlists: HashSet::new(),
             liked: vec![HashMap::new(); source_count],
             like_asked: vec![HashSet::new(); source_count],
@@ -4423,15 +4446,23 @@ impl AppView {
         }
         self.setting_inputs = fields;
         self._setting_inputs = subs;
+        self.source_playlists.remove(&id);
+        self.lists_pending.remove(&id);
         if self.active == index {
             self.active = 0;
             self.route = Route::Home;
             self.history.clear();
             self.forward.clear();
             self.page = None;
+            let next_id = self.infos[0].id.clone();
+            let next_cached = self.source_playlists.get(&next_id).map(|entry| entry.lists.clone());
+            let known = next_cached.is_some();
+            self.playlists = next_cached.unwrap_or_default();
             self.load_account(cx);
             self.load(cx);
-            self.load_playlists(cx);
+            if !known {
+                self.load_playlists(cx);
+            }
         } else if self.active > index {
             self.active -= 1;
         }
@@ -4491,6 +4522,12 @@ impl AppView {
                 }
                 self.setting_inputs = fields;
                 self._setting_inputs = subs;
+                if index == self.active {
+                    self.forget_source_pages(index);
+                    if !matches!(self.route, Route::Settings | Route::Plugins) {
+                        self.reload_page(cx);
+                    }
+                }
                 index
             }
             None => {
@@ -4617,21 +4654,31 @@ impl AppView {
         if index >= self.sources.len() || index == self.active {
             return;
         }
+        // Keeps what the source being left lists, as it stands now, for when
+        // it comes back.
+        if let Some(old) = self.infos.get(self.active).map(|info| info.id.clone()) {
+            self.source_playlists.save(&old, self.playlists.clone());
+        }
         self.active = index;
+        let id = self.infos[index].id.clone();
         // Kept so the app opens on the source last used, as `activate` in
         // `sources.go` writes it.
-        self.settings.source = self.infos[index].id.clone();
+        self.settings.source = id.clone();
         self.settings.save();
         self.dismiss_suggestions();
         self.route = Route::Home;
         self.history.clear();
         self.forward.clear();
-        self.playlists.clear();
         self.station_at = 0;
         self.account_open = false;
+        let cached = self.source_playlists.get(&id).map(|entry| entry.lists.clone());
+        let known = cached.is_some();
+        self.playlists = cached.unwrap_or_default();
         self.load_account(cx);
         self.load(cx);
-        self.load_playlists(cx);
+        if !known {
+            self.load_playlists(cx);
+        }
         cx.notify();
     }
 
@@ -4816,31 +4863,49 @@ impl AppView {
     }
 
     /// Asks the source for its playlists, which the sidebar lists, off the UI
-    /// thread like a page.
+    /// thread like a page, keeping what it listed meanwhile.
     pub(crate) fn load_playlists(&mut self, cx: &mut Context<Self>) {
         let index = self.active;
-        let source = self.sources[index].clone();
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
         if !source.can("playlists") {
             return;
         }
-        self.lists_generation += 1;
-        let generation = self.lists_generation;
+        let Some(id) = self.infos.get(index).map(|info| info.id.clone()) else {
+            return;
+        };
+        self.source_playlists.touched(&id, Instant::now());
+        self.lists_seq += 1;
+        let request = self.lists_seq;
+        self.lists_pending.insert(id.clone(), request);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { source.playlists() })
                 .await;
             this.update(cx, |view, cx| {
-                if view.lists_generation != generation {
+                if view.lists_pending.get(&id).copied() != Some(request) {
                     return;
                 }
+                view.lists_pending.remove(&id);
                 match result {
                     Ok(lists) => {
-                        view.playlists = lists;
+                        let now = Instant::now();
+                        view.source_playlists.put(&id, lists.clone(), now);
+                        if view
+                            .infos
+                            .get(view.active)
+                            .is_some_and(|info| info.id == id)
+                        {
+                            view.playlists = lists;
+                        }
                         cx.notify();
                     }
                     Err(error) => {
-                        let message = view.t("Couldn't load your playlists");
-                        let _ = view.problem(index, error, message, cx);
+                        if let Some(index) = view.infos.iter().position(|info| info.id == id) {
+                            let message = view.t("Couldn't load your playlists");
+                            let _ = view.problem(index, error, message, cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -4848,6 +4913,36 @@ impl AppView {
             .ok();
         })
         .detach();
+    }
+
+    /// Asks anew for what the listener keeps of the active source, as the
+    /// window comes back to the front: their playlists, the playlist or liked
+    /// songs showing if it is one of them, and what Home shows once it is
+    /// old, as `freshen` and `freshenHome` in `ui_main.go` do.
+    fn freshen(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.infos.get(self.active).map(|info| info.id.clone()) else {
+            return;
+        };
+        let now = Instant::now();
+        if self
+            .sources
+            .get(self.active)
+            .is_some_and(|source| source.can("playlists"))
+            && self.source_playlists.is_due(&id, now)
+        {
+            self.load_playlists(cx);
+        }
+        if matches!(self.route, Route::Playlist(_) | Route::Liked) {
+            if let Some(key) = self.current_page_key() {
+                if self.page_cache.is_due(&key, now) {
+                    self.start_refresh(key, cx);
+                }
+            }
+        }
+        let home = PageKey::new(id, Route::Home);
+        if self.page_cache.is_due(&home, now) {
+            self.start_refresh(home, cx);
+        }
     }
 
     /// The key of the page showing, or none for the app's own pages.
