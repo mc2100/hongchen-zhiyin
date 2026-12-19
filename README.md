@@ -161,3 +161,6 @@ derivative work and is distributed under the same license.
   song's cover, name, artists and like/play/pause controls; radio keeps filling its queue from
   the source, says so in a chip over the Now Playing title which a click leaves with a toast, is
   attached again after a restart, and stations in a browse section start playing on click — done.
+- M39: a song's menu opens its podcast, and the liked songs page follows the hearts — an episode's
+  menu offers Go to Podcast where the source has shows; liking a song on the liked songs page
+  moves it to the top once the source agrees, and unliking takes it off — done.

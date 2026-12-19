@@ -29,6 +29,7 @@ pub(crate) struct SongMenu {
     queue: bool,
     can_artist: bool,
     can_album: bool,
+    can_show: bool,
     can_add: bool,
     /// Make a new playlist for it, from the Add to Playlist submenu.
     can_create: bool,
@@ -86,6 +87,7 @@ impl SongMenu {
             queue,
             can_artist: source.can("artist"),
             can_album: source.can("album"),
+            can_show: source.can("show"),
             can_add,
             can_create,
             add_targets,
@@ -108,6 +110,7 @@ impl SongMenu {
             queue,
             can_artist,
             can_album,
+            can_show,
             can_add,
             can_create,
             add_targets,
@@ -169,9 +172,32 @@ impl SongMenu {
                 );
             }
             let linked = (can_album && !track.album.id.is_empty())
-                || (can_artist && track.artists.iter().any(|artist| !artist.id.is_empty()));
+                || (can_artist && track.artists.iter().any(|artist| !artist.id.is_empty()))
+                || (can_show
+                    && track
+                        .show_id
+                        .as_deref()
+                        .is_some_and(|show| !show.is_empty()));
             if linked {
                 menu = menu.separator();
+            }
+            if can_show {
+                if let Some(show) = track
+                    .show_id
+                    .clone()
+                    .filter(|show| !show.is_empty())
+                {
+                    let route = Route::Show(show);
+                    let label = i18n::tr(lang, "Go to Podcast");
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        let route = route.clone();
+                        let _ = view.update(cx, |view, cx| {
+                            view.now_playing = false;
+                            view.go(route, cx);
+                        });
+                    }));
+                }
             }
             for artist in &track.artists {
                 if can_artist && !artist.id.is_empty() {

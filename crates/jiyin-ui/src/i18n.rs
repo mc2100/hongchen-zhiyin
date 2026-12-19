@@ -33,6 +33,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Recently Played" => "最近播放",
         "Podcasts" => "播客",
         "Podcast" => "播客",
+        "Go to Podcast" => "查看播客",
         "Podcasts you subscribe to will show here" => "订阅的播客会显示在这里",
         "Subscribe" => "订阅",
         "Subscribed" => "已订阅",

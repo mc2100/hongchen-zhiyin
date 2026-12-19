@@ -728,6 +728,7 @@ impl AppView {
         }
         let episode = track.show_id.as_deref().is_some_and(|show| !show.is_empty());
         let like = !self.is_liked(track);
+        let liked_track = track.clone();
         self.liked[index].insert(id.clone(), like);
         self.like_asked[index].insert(id.clone());
         cx.notify();
@@ -760,6 +761,14 @@ impl AppView {
                     );
                     let message = view.t("That didn't work. Try again later.");
                     view.toast(message, cx);
+                } else if let Some(PageData::Liked(page)) = &mut view.page {
+                    // As `likedChanged` in `ui_like.go` shows it: the song
+                    // liked goes to the top, the one unliked leaves.
+                    page.tracks.retain(|song| song.id != id);
+                    if like {
+                        page.tracks.insert(0, liked_track);
+                    }
+                    cx.notify();
                 }
             })
             .ok();
