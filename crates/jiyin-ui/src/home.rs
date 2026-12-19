@@ -41,34 +41,146 @@ pub(crate) fn like_button(
     } else {
         (HEART, color)
     };
+    let label = if liked {
+        view.t("Unlike")
+    } else {
+        view.t("Like")
+    };
+    let burst = view
+        .like_burst
+        .as_ref()
+        .filter(|(song, _)| *song == track.id)
+        .map(|(_, started)| started.elapsed());
+    let burst_layer: Option<AnyElement> = match burst {
+        Some(elapsed) if elapsed < std::time::Duration::from_millis(750) => {
+            let extra = size * 1.1;
+            let extent = size + 16. + 2. * extra;
+            let t = elapsed.as_secs_f32() / 0.75;
+            let accent = theme.accent;
+            Some(
+                canvas(
+                    |_, _, _| {},
+                    move |area, _, window, _| {
+                        draw_like_burst(window, area, size, t, accent);
+                    },
+                )
+                .absolute()
+                .top(px(-extra))
+                .left(px(-extra))
+                .size(px(extent))
+                .into_any_element(),
+            )
+        }
+        _ => None,
+    };
     let track = track.clone();
-    Some(
-        div()
-            .id(id.into())
-            .size(px(size + 16.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            // A grey that shows over what is under it, as `roundButton` in
-            // `ui_kit.go` draws the pointer over one.
-            .hover(|button| {
-                button.bg(Hsla::from(Rgba {
-                    r: 0.5,
-                    g: 0.5,
-                    b: 0.5,
-                    a: 0.14,
-                }))
-            })
-            .on_click(cx.listener(move |view, _, _, cx| {
-                cx.stop_propagation();
-                view.toggle_like(&track, cx);
+    let mut button = div()
+        .id(id.into())
+        .relative()
+        .size(px(size + 16.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .aria_label(label)
+        // A grey that shows over what is under it, as `roundButton` in
+        // `ui_kit.go` draws the pointer over one.
+        .hover(|button| {
+            button.bg(Hsla::from(Rgba {
+                r: 0.5,
+                g: 0.5,
+                b: 0.5,
+                a: 0.14,
             }))
-            .child(Icon::default().data(heart).size(px(size)).text_color(ink))
-            .into_any_element(),
-    )
+        })
+        .on_click(cx.listener(move |view, _, _, cx| {
+            cx.stop_propagation();
+            if !view.is_liked(&track) {
+                view.like_burst = Some((track.id.clone(), std::time::Instant::now()));
+            }
+            view.toggle_like(&track, cx);
+        }))
+        .child(Icon::default().data(heart).size(px(size)).text_color(ink));
+    if let Some(layer) = burst_layer {
+        button = button.child(layer);
+    }
+    Some(button.into_any_element())
+}
+
+/// The burst a heart gives when it is liked, as `drawBurst` in
+/// `ui_like.go` draws it: a ring swelling out from the heart and thinning
+/// away in the first half, and two rings of seven confetti dots flying out,
+/// slowing, shrinking and fading, the inner one a little behind and turned.
+fn draw_like_burst(
+    window: &mut Window,
+    area: Bounds<Pixels>,
+    size: f32,
+    t: f32,
+    accent: Hsla,
+) {
+    if !(0. ..1.).contains(&t) {
+        return;
+    }
+    const BURST_COLORS: [(u32, u32, u32); 6] = [
+        (0xff, 0x4d, 0x6d),
+        (0xff, 0x9f, 0x1c),
+        (0xff, 0xd1, 0x66),
+        (0xc7, 0x7d, 0xff),
+        (0x4c, 0xc9, 0xf0),
+        (0xff, 0x70, 0xa6),
+    ];
+    let cx = f32::from(area.origin.x) + f32::from(area.size.width) / 2.;
+    let cy = f32::from(area.origin.y) + f32::from(area.size.height) / 2.;
+    let out = |x: f32| 1. - (1. - x).powi(3);
+    let rt = t * 2.;
+    if rt < 1. {
+        let radius = size * (0.35 + 0.65 * out(rt));
+        let width = size * 0.22 * (1. - rt);
+        crate::now_playing::stroke_circle(
+            window,
+            cx,
+            cy,
+            radius,
+            width,
+            Hsla {
+                a: 0.9 * (1. - rt),
+                ..accent
+            },
+        );
+    }
+    for ring in 0..2 {
+        let lag = ring as f32 * 0.08;
+        let mut pt = (t - 0.12 - lag) / (0.88 - lag);
+        if pt <= 0. {
+            continue;
+        }
+        pt = pt.min(1.);
+        const N: usize = 7;
+        let dist = size * (0.55 + (1.15 - 0.25 * ring as f32) * out(pt));
+        let dot = size * (0.16 - 0.04 * ring as f32) * (1. - pt * pt);
+        let alpha = 1. - pt * pt;
+        for i in 0..N {
+            let angle = (i as f32 / N as f32 + ring as f32 * 0.5 / N as f32 - 0.25)
+                * std::f32::consts::TAU;
+            let x = cx + dist * angle.cos();
+            let y = cy + dist * angle.sin();
+            let (r, g, b) = BURST_COLORS[(i + ring * 3) % BURST_COLORS.len()];
+            crate::now_playing::fill_circle(
+                window,
+                x,
+                y,
+                dot,
+                Hsla::from(Rgba {
+                    r: r as f32 / 255.,
+                    g: g as f32 / 255.,
+                    b: b as f32 / 255.,
+                    a: alpha,
+                }),
+            );
+        }
+    }
 }
 
 /// A song's artists as `artistLinks` in `ui_artist.go` draws them: each a link

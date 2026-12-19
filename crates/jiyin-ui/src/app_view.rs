@@ -210,6 +210,9 @@ pub struct AppView {
     /// The songs each source was asked about, whether or not it likes them:
     /// each is asked once, as `wantLike` in `ui_like.go` asks it.
     like_asked: Vec<HashSet<String>>,
+    /// When a heart was liked, and which song, for its burst of ring and
+    /// confetti, as `likeButton` in `ui_like.go` draws them.
+    pub(crate) like_burst: Option<(String, std::time::Instant)>,
     _appearance: Subscription,
     /// The text settings sources asked for.
     pub(crate) setting_inputs: Vec<SettingInput>,
@@ -424,12 +427,20 @@ impl AppView {
         let ticker = cx.spawn(async move |this, cx| {
             // What was drawn last, so a still player does not redraw the
             // window four times a second for nothing.
-            let mut drawn: Option<(u64, bool, i32, bool, bool, String)> = None;
+            let mut drawn: Option<(u64, bool, i32, bool, bool, String, bool)> = None;
             let mut interval = Duration::from_millis(250);
             loop {
                 cx.background_executor().timer(interval).await;
                 let alive = this.update(cx, |view, cx| {
                     let snapshot = view.player.snapshot();
+                    // A heart's burst lasts three quarters of a second, as
+                    // `burstTime` in `ui_like.go` holds it.
+                    let burst_active = view.like_burst.as_ref().is_some_and(|(_, started)| {
+                        started.elapsed() < Duration::from_millis(750)
+                    });
+                    if !burst_active && view.like_burst.is_some() {
+                        view.like_burst = None;
+                    }
                     // Sparks fly for a moment after each word: draw the stage
                     // often while they do, as `stageSparks` repaints for them.
                     let daily_spinning = matches!(
@@ -445,14 +456,15 @@ impl AppView {
                                             == section.tracks.last().map(|track| &track.id)
                                 })
                     );
-                    interval = if snapshot.playing
-                        && (view.settings.smoke
-                            || (view.now_playing
-                                && ((view.now_pane == now_playing::NowPane::Stage
-                                    && view.settings.stage_sparks)
-                                    || view.settings.player_style != PlayerStyle::Cover
-                                    || view.settings.fog_backdrop))
-                            || daily_spinning)
+                    interval = if burst_active
+                        || (snapshot.playing
+                            && (view.settings.smoke
+                                || (view.now_playing
+                                    && ((view.now_pane == now_playing::NowPane::Stage
+                                        && view.settings.stage_sparks)
+                                        || view.settings.player_style != PlayerStyle::Cover
+                                        || view.settings.fog_backdrop))
+                                || daily_spinning))
                     {
                         Duration::from_millis(50)
                     } else {
@@ -469,6 +481,7 @@ impl AppView {
                             .as_ref()
                             .map(|track| track.id.clone())
                             .unwrap_or_default(),
+                        view.like_burst.is_some(),
                     );
                     if drawn.as_ref() != Some(&now) {
                         drawn = Some(now);
@@ -559,6 +572,7 @@ impl AppView {
             saving_playlists: HashSet::new(),
             liked: vec![HashMap::new(); source_count],
             like_asked: vec![HashSet::new(); source_count],
+            like_burst: None,
             _appearance: appearance,
             setting_inputs,
             _setting_inputs: setting_subscriptions,

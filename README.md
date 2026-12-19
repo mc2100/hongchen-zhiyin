@@ -322,3 +322,8 @@ derivative work and is distributed under the same license.
 - M65: the queue pane follows the song playing, as `queuePane` in `ui_nowplaying.go` scrolls it:
   opened, the queue brings the track playing to its top; after that, as the song changes, it scrolls
   just enough to keep the new one in view rather than moving the list at all — done.
+
+- M66: the heart's burst when a song is liked, as `likeButton` and `drawBurst` in `ui_like.go` draw
+  it: liking pops a ring out from the heart that swells and thins away, while two rings of seven
+  confetti dots in six colors fly out, slowing, shrinking and fading over three quarters of a second;
+  the heart also says Like or Unlike for assistive tools — done.
