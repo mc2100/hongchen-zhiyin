@@ -416,3 +416,8 @@ derivative work and is distributed under the same license.
   downloading a song and changing whether a plugin may start programs no longer just say they
   couldn't, but ask for a sign-in or the setting the source wants, marking the plugin and opening
   the Plugins page, or say the change didn't work when nothing else helps — done.
+
+- M83: likes, saved albums, followed artists, subscribed podcasts and liked comments failing the
+  way `actionFailed` in `sources.go` has it: when a source wants a sign-in or a setting, the app
+  asks for it or marks the plugin and opens the Plugins page, rather than only saying it didn't
+  work; anything else still says so — done.

@@ -1591,6 +1591,7 @@ impl AppView {
         if !source.can("subscribeShow") {
             return;
         }
+        let index = self.active;
         let Some(PageData::Show(page)) = &mut self.page else {
             return;
         };
@@ -1608,21 +1609,23 @@ impl AppView {
                 .await;
             this.update(cx, |view, cx| {
                 view.subscribing_shows.remove(&id);
-                if result.is_err() {
-                    if let Some(PageData::Show(page)) = &mut view.page {
-                        if page.show.id == id {
-                            page.show.subscribed = !subscribed;
-                        }
+                match result {
+                    Ok(()) => {
+                        let message = if subscribed {
+                            view.t("Subscribed")
+                        } else {
+                            view.t("Unsubscribed")
+                        };
+                        view.toast(message, cx);
                     }
-                    let message = view.t("That didn't work. Try again later.");
-                    view.toast(message, cx);
-                } else {
-                    let message = if subscribed {
-                        view.t("Subscribed")
-                    } else {
-                        view.t("Unsubscribed")
-                    };
-                    view.toast(message, cx);
+                    Err(error) => {
+                        if let Some(PageData::Show(page)) = &mut view.page {
+                            if page.show.id == id {
+                                page.show.subscribed = !subscribed;
+                            }
+                        }
+                        view.action_failed(index, error, "That didn't work. Try again later.", cx);
+                    }
                 }
             })
             .ok();
@@ -2267,14 +2270,15 @@ impl AppView {
                 .background_spawn(async move { source.like_comment(&track_id, &sent_id, like) })
                 .await;
             this.update(cx, |view, cx| {
-                if result.is_err() && view.comments.track == track_key {
-                    if let Some(comment) = view.comments.list.iter_mut().find(|c| c.id == id) {
-                        comment.liked = !like;
-                        comment.likes = (comment.likes + if like { -1 } else { 1 }).max(0);
+                if let Err(error) = result {
+                    if view.comments.track == track_key {
+                        if let Some(comment) = view.comments.list.iter_mut().find(|c| c.id == id) {
+                            comment.liked = !like;
+                            comment.likes = (comment.likes + if like { -1 } else { 1 }).max(0);
+                        }
+                        view.action_failed(index, error, "That didn't work. Try again later.", cx);
+                        cx.notify();
                     }
-                    let message = view.t("That didn't work. Try again later.");
-                    view.toast(message, cx);
-                    cx.notify();
                 }
             })
             .ok();
@@ -2575,8 +2579,7 @@ impl AppView {
                         id,
                         error.reason_text()
                     );
-                    let message = view.t("That didn't work. Try again later.");
-                    view.toast(message, cx);
+                    view.action_failed(index, error, "That didn't work. Try again later.", cx);
                 } else if let Some(PageData::Liked(page)) = &mut view.page {
                     // As `likedChanged` in `ui_like.go` shows it: the song
                     // liked goes to the top, the one unliked leaves.
@@ -2608,6 +2611,7 @@ impl AppView {
         if page.album.id.is_empty() {
             return;
         }
+        let index = self.active;
         let id = page.album.id.clone();
         let saved = !page.album.saved;
         page.album.saved = saved;
@@ -2618,14 +2622,13 @@ impl AppView {
                 .background_spawn(async move { source.save_album(&sent, saved) })
                 .await;
             this.update(cx, |view, cx| {
-                if result.is_err() {
+                if let Err(error) = result {
                     if let Some(PageData::Album(page)) = &mut view.page {
                         if page.album.id == id {
                             page.album.saved = !saved;
                         }
                     }
-                    let message = view.t("That didn't work. Try again later.");
-                    view.toast(message, cx);
+                    view.action_failed(index, error, "That didn't work. Try again later.", cx);
                 }
             })
             .ok();
@@ -2649,6 +2652,7 @@ impl AppView {
         if page.artist.id.is_empty() {
             return;
         }
+        let index = self.active;
         let id = page.artist.id.clone();
         let following = !page.artist.following;
         page.artist.following = following;
@@ -2659,21 +2663,23 @@ impl AppView {
                 .background_spawn(async move { source.follow_artist(&sent, following) })
                 .await;
             this.update(cx, |view, cx| {
-                if result.is_err() {
-                    if let Some(PageData::Artist(page)) = &mut view.page {
-                        if page.artist.id == id {
-                            page.artist.following = !following;
-                        }
+                match result {
+                    Ok(()) => {
+                        let message = if following {
+                            view.t("Following")
+                        } else {
+                            view.t("Unfollowed")
+                        };
+                        view.toast(message, cx);
                     }
-                    let message = view.t("That didn't work. Try again later.");
-                    view.toast(message, cx);
-                } else {
-                    let message = if following {
-                        view.t("Following")
-                    } else {
-                        view.t("Unfollowed")
-                    };
-                    view.toast(message, cx);
+                    Err(error) => {
+                        if let Some(PageData::Artist(page)) = &mut view.page {
+                            if page.artist.id == id {
+                                page.artist.following = !following;
+                            }
+                        }
+                        view.action_failed(index, error, "That didn't work. Try again later.", cx);
+                    }
                 }
             })
             .ok();
