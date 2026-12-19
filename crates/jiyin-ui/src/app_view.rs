@@ -776,6 +776,12 @@ impl AppView {
             plugin_marked: None,
             plugin_reveal: false,
         };
+        let disabled = view.settings.disabled_plugins.clone();
+        for id in disabled {
+            if id != "local" {
+                view.player.unregister(&id);
+            }
+        }
         view.restore_plugin_updates();
         let checker = cx.spawn(async move |this, cx| {
             if this
@@ -1851,6 +1857,59 @@ impl AppView {
         }
         self.settings.fog_backdrop = on;
         self.settings.save();
+        cx.notify();
+    }
+
+    /// Whether a source is on: the local one always, and a plugin unless it
+    /// is among the disabled ones, as `pluginEnabled` in `app.go` says.
+    pub(crate) fn plugin_enabled(&self, index: usize) -> bool {
+        let Some(info) = self.infos.get(index) else {
+            return false;
+        };
+        if info.id == "local" {
+            return true;
+        }
+        !self.settings.disabled_plugins.contains(&info.id)
+    }
+
+    /// How many sources are on, as `len(a.libs)` in `app.go` counts them.
+    pub(crate) fn enabled_source_count(&self) -> usize {
+        (0..self.infos.len())
+            .filter(|index| self.plugin_enabled(*index))
+            .count()
+    }
+
+    /// Turns a plugin off or on, kept in the app and the player only while
+    /// on, as `setPluginEnabled` in `app.go` does.
+    pub(crate) fn set_plugin_enabled(&mut self, index: usize, on: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.infos.get(index).map(|info| info.id.clone()) else {
+            return;
+        };
+        if id == "local" {
+            return;
+        }
+        if self.plugin_enabled(index) == on {
+            return;
+        }
+        if !on && self.enabled_source_count() <= 1 {
+            return;
+        }
+        if on {
+            self.settings.disabled_plugins.retain(|off| off != &id);
+            self.settings.save();
+            self.player.register(self.sources[index].clone());
+        } else {
+            self.settings.disabled_plugins.push(id.clone());
+            self.settings.save();
+            self.player.unregister(&id);
+            if self.active == index {
+                if let Some(next) = (0..self.infos.len())
+                    .find(|other| *other != index && self.plugin_enabled(*other))
+                {
+                    self.set_source(next, cx);
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -3946,7 +4005,9 @@ impl AppView {
                 index
             }
         };
-        self.player.register(source);
+        if self.plugin_enabled(index) {
+            self.player.register(source);
+        }
         self.plugin_checks.remove(&info_id);
         self.plugin_updates.remove(&info_id);
         if self.settings.plugin_updates.remove(&info_id).is_some() {

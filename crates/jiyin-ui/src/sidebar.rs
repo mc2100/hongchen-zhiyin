@@ -57,6 +57,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .infos
         .iter()
         .enumerate()
+        .filter(|(index, _)| view.plugin_enabled(*index))
         .map(|(index, info)| {
             let name = info.name.clone();
             source_row(index, name, view.active == index, &theme, cx)

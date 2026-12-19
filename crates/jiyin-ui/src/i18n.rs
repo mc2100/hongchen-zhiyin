@@ -575,6 +575,16 @@ pub fn update_to(language: Language, version: &str) -> String {
     }
 }
 
+/// The switch that turns a plugin on or off, as `Tf("Enable %s", name)`
+/// labels it.
+pub fn enable_plugin(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("启用 {name}")
+    } else {
+        format!("Enable {name}")
+    }
+}
+
 /// What else can be done with a plugin, as `Tf("More for %s", name)` writes it.
 pub fn more_for(language: Language, name: &str) -> String {
     if language == Language::Chinese {

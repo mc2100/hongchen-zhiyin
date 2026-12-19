@@ -484,6 +484,7 @@ fn card(
     about: Vec<AnyElement>,
     controls: Vec<AnyElement>,
     body: Vec<AnyElement>,
+    enabled: bool,
     marked: bool,
     anchor: Option<ScrollAnchor>,
 ) -> AnyElement {
@@ -509,8 +510,20 @@ fn card(
                 .py(px(14.))
                 .gap(px(12.))
                 .items_center()
-                .child(tile)
-                .child(v_flex().flex_1().min_w_0().gap(px(3.)).children(about))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .when(!enabled, |tile| tile.opacity(0.5))
+                        .child(tile),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .when(!enabled, |about| about.opacity(0.5))
+                        .children(about),
+                )
                 .child(
                     h_flex()
                         .gap(px(8.))
@@ -519,7 +532,7 @@ fn card(
                         .children(controls),
                 ),
         )
-        .when(!body.is_empty(), |card| {
+        .when(!body.is_empty() && enabled, |card| {
             card.child(div().h(px(1.)).w_full().bg(theme.border))
                 .child(
                     v_flex()
@@ -652,6 +665,7 @@ fn local_card(
         about,
         controls,
         body,
+        true,
         false,
         None,
     )
@@ -671,6 +685,7 @@ fn plugin_card(
 ) -> AnyElement {
     let source = &view.sources[index];
     let lang = view.lang;
+    let enabled = view.plugin_enabled(index);
     let tile = monogram(&info.name, &info.id);
     let mut name_row: Vec<AnyElement> = vec![div()
         .truncate()
@@ -796,7 +811,8 @@ fn plugin_card(
                 .into_any_element(),
         );
     }
-    if source.can("signOut")
+    if enabled
+        && source.can("signOut")
         && view
             .accounts
             .get(index)
@@ -810,7 +826,7 @@ fn plugin_card(
                 .on_click(cx.listener(move |view, _, _, cx| view.sign_out_source(index, cx)))
                 .into_any_element(),
         );
-    } else if source.can("signIn") && !view.account_unknown_at(index) {
+    } else if enabled && source.can("signIn") && !view.account_unknown_at(index) {
         controls.push(
             Button::new("plugin-sign-in")
                 .label(view.t("Sign In"))
@@ -820,7 +836,7 @@ fn plugin_card(
         );
     }
     let busy = view.plugin_checks.get(&id) == Some(&PluginCheck::Checking) || updating;
-    let last = view.sources.len() == 1;
+    let last = view.enabled_source_count() <= 1;
     let has_repo = repo.is_some();
     let more_label = i18n::more_for(lang, &info.name);
     let weak = cx.entity().downgrade();
@@ -860,6 +876,20 @@ fn plugin_card(
                         }),
                 )
             })
+            .into_any_element(),
+    );
+    let switch_label = i18n::enable_plugin(lang, &info.name);
+    controls.push(
+        Button::new(SharedString::from(format!("plugin-enabled-{index}")))
+            .label(view.t(if enabled { "On" } else { "Off" }))
+            .tooltip(switch_label.clone())
+            .accessibility_label(switch_label)
+            .when(enabled, |button| button.primary())
+            .when(!enabled, |button| button.ghost())
+            .disabled(enabled && last)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.set_plugin_enabled(index, !enabled, cx)
+            }))
             .into_any_element(),
     );
 
@@ -986,6 +1016,7 @@ fn plugin_card(
         about,
         controls,
         body,
+        enabled,
         marked,
         anchor,
     )

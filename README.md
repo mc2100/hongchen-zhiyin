@@ -388,3 +388,9 @@ derivative work and is distributed under the same license.
   `ui_nowplaying.go` have it: off by default, it opens Now Playing as a rounded clip growing out of the
   player bar's cover to take the window and shrinking back into it as it closes, darkening and
   darkening and rounding more as it is pulled down, rather than sliding up from the bottom — done.
+
+- M78: turning plugins off and on from their cards, as `setPluginEnabled` in `app.go` and
+  `pluginSwitch` in `ui_plugins.go` do: each plugin card carries an On/Off switch whose label names
+  the plugin, off plugins fade their tile and about, hide their permissions and settings, leave the
+  player, and disappear from the sidebar's source list, kept in the settings as `disabledPlugins`;
+  turning the active one off moves to another source, and the last one on cannot be turned off — done.

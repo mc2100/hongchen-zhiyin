@@ -328,6 +328,11 @@ pub struct Settings {
     /// `PluginUpdates` in `settings.go` keeps them.
     #[serde(rename = "pluginUpdates", default, skip_serializing_if = "HashMap::is_empty")]
     pub plugin_updates: HashMap<String, String>,
+    /// The plugins the listener has turned off, by ID, as `DisabledPlugins`
+    /// in `settings.go` keeps them: they stay installed but bring nothing
+    /// into the app until turned back on.
+    #[serde(rename = "disabledPlugins", default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_plugins: Vec<String>,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -352,6 +357,7 @@ impl Default for Settings {
             grow_from_cover: false,
             plugins_checked: None,
             plugin_updates: HashMap::new(),
+            disabled_plugins: Vec::new(),
             path: None,
         }
     }
@@ -726,5 +732,12 @@ mod tests {
         let json = serde_json::to_string(&Settings::default()).expect("settings");
         assert!(!json.contains("pluginUpdates"));
         assert!(!json.contains("pluginsChecked"));
+        assert!(!json.contains("disabledPlugins"));
+        let off: Settings =
+            serde_json::from_str(r#"{"disabledPlugins":["musicbrainz","lastfm"]}"#)
+                .expect("settings");
+        assert_eq!(off.disabled_plugins, vec!["musicbrainz", "lastfm"]);
+        let json = serde_json::to_string(&off).expect("settings");
+        assert!(json.contains(r#""disabledPlugins":["musicbrainz","lastfm"]"#));
     }
 }
