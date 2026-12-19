@@ -7,11 +7,13 @@ use crate::ahead::{file_path, Ahead, AheadAudio};
 use crate::download::{Cache, Download};
 use crate::fade::{Fader, FADE_IN, FADE_OUT};
 use crate::queue::{Queue, Repeat};
+use crate::spectrum::{Metered, Spectrum};
 use crate::{Feed, PlaybackFailure, Snapshot, Sources};
 use jiyin_core::{
     Playback, RemoteState, Source, SourceError, SourceErrorKind, SourceResult, Stream, Track,
 };
 use jiyin_lyrics::{from_source, Line};
+use rodio::Source as _;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,7 +106,8 @@ pub(crate) struct RemoteProblem {
 
 /// A track's audio, open and ready to append to the output.
 pub(crate) struct Loaded {
-    decoder: rodio::Decoder<Watched>,
+    decoder: Metered<rodio::Decoder<Watched>>,
+    spectrum: Arc<Spectrum>,
     stream: Stream,
     watch: Arc<WatchState>,
 }
@@ -285,6 +288,8 @@ pub(crate) struct Engine {
     remote_last_poll: Instant,
     ahead: Option<Arc<Ahead>>,
     failures: Arc<Mutex<Vec<PlaybackFailure>>>,
+    /// The spectrum of what plays, shared with the player the views read.
+    spectrum: Arc<Mutex<Option<Arc<Spectrum>>>>,
 }
 
 impl Engine {
@@ -294,6 +299,7 @@ impl Engine {
         cache: Cache,
         tx: Sender<Command>,
         failures: Arc<Mutex<Vec<PlaybackFailure>>>,
+        spectrum: Arc<Mutex<Option<Arc<Spectrum>>>>,
     ) -> Self {
         // Remote commands run one after another, off the engine's thread, for
         // a pause and a play not to pass each other on the way to a plugin.
@@ -346,6 +352,7 @@ impl Engine {
             remote_last_poll: Instant::now(),
             ahead: None,
             failures,
+            spectrum,
         }
     }
 
@@ -568,6 +575,9 @@ impl Engine {
                 self.gain = norm_gain(&loaded.stream);
                 self.stream = Some(loaded.stream);
                 self.watch = Some(loaded.watch);
+                if let Ok(mut active) = self.spectrum.lock() {
+                    *active = Some(loaded.spectrum.clone());
+                }
                 self.mode = Mode::Local;
                 // From its middle, as a session picked up again, it fades in.
                 let from_middle = self.pending > Duration::ZERO;
@@ -618,6 +628,9 @@ impl Engine {
     fn stop_audio(&mut self) {
         if let Some(out) = self.out.take() {
             out.stop();
+        }
+        if let Ok(mut active) = self.spectrum.lock() {
+            *active = None;
         }
         self.watch = None;
         self.mode = Mode::Idle;
@@ -1600,8 +1613,12 @@ fn open_audio(
     let decoder = builder
         .build()
         .map_err(|error| SourceError::message(error.to_string()))?;
+    let spectrum = Arc::new(Spectrum::new(decoder.sample_rate().get()));
+    let channels = decoder.channels().get() as usize;
+    let decoder = Metered::new(decoder, spectrum.clone(), channels);
     Ok(Loaded {
         decoder,
+        spectrum,
         stream,
         watch,
     })
@@ -1675,6 +1692,7 @@ mod tests {
             Cache::new(dir),
             tx,
             Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(None)),
         );
         (engine, rx, shared)
     }

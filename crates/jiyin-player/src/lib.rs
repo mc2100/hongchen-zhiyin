@@ -6,17 +6,18 @@
 //!
 //! What MyGo's player does not yet have here, and where it will go:
 //!
-//! * crossfades and gapless playback — the `AudioEffect` extension point (M6);
-//! * the spectrum of what plays — `Visualizer` (M6).
+//! * crossfades and gapless playback — the `AudioEffect` extension point (M6).
 
 mod ahead;
 mod download;
 mod engine;
 mod fade;
 mod queue;
+mod spectrum;
 
 pub use download::{download_song, Cache};
 pub use queue::Repeat;
+pub use spectrum::BANDS;
 
 use jiyin_core::{Source, SourceErrorKind, Track};
 use jiyin_lyrics::Line;
@@ -101,6 +102,8 @@ pub struct Session {
 pub struct Player {
     tx: Sender<engine::Command>,
     shared: Arc<RwLock<Snapshot>>,
+    /// The spectrum of the stream playing, if any, for the visualizers.
+    spectrum: Arc<Mutex<Option<Arc<spectrum::Spectrum>>>>,
     cache: Cache,
     registry: Option<Registry>,
     failures: Arc<Mutex<Vec<PlaybackFailure>>>,
@@ -117,12 +120,14 @@ impl Player {
         let (tx, rx) = std::sync::mpsc::channel();
         let cache = Cache::new(cache_dir);
         let failures = Arc::new(Mutex::new(Vec::new()));
+        let spectrum = Arc::new(Mutex::new(None));
         let engine = engine::Engine::new(
             shared.clone(),
             sources,
             cache.clone(),
             tx.clone(),
             failures.clone(),
+            spectrum.clone(),
         );
         std::thread::Builder::new()
             .name("jiyin-player".into())
@@ -131,6 +136,7 @@ impl Player {
         Self {
             tx,
             shared,
+            spectrum,
             cache,
             registry: None,
             failures,
@@ -170,6 +176,24 @@ impl Player {
     /// What to draw now.
     pub fn snapshot(&self) -> Snapshot {
         self.shared.read().unwrap().clone()
+    }
+
+    /// The spectrum of what plays now, as `Levels` in MyGo's player returns
+    /// it: the 24 bands of the chunk playing, and whether they are measured.
+    /// Nothing plays, or it's paused, so the bands rest dark.
+    pub fn levels(&self) -> ([f32; BANDS], bool) {
+        let playing = {
+            let snapshot = self.shared.read().unwrap();
+            snapshot.playing && snapshot.ready
+        };
+        if !playing {
+            return ([0.; BANDS], false);
+        }
+        let active = self.spectrum.lock().unwrap().clone();
+        match active {
+            Some(spectrum) => spectrum.latest(),
+            None => ([0.; BANDS], false),
+        }
     }
 
     /// Takes what sources asked of the listener while playing since last
