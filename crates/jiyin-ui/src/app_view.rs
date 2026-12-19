@@ -294,6 +294,7 @@ impl AppView {
         player.set_quality(settings.quality.level());
         player.set_normalize(settings.normalize);
         player.set_cache_limit(settings.cache_mb);
+        player.set_volume(settings.volume);
         // Asked once: drawing a page must not reach into a plugin.
         let infos: Vec<Info> = sources.iter().map(|source| source.info()).collect();
         // As the system goes light or dark, so does the app, if it was told
@@ -1529,6 +1530,18 @@ impl AppView {
         self.settings.normalize = on;
         self.settings.save();
         self.player.set_normalize(on);
+        cx.notify();
+    }
+
+    /// Sets the volume and keeps where it was left for next run, as
+    /// `settings.Volume` in `app.go` does.
+    pub(crate) fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.player.set_volume(volume);
+        if (self.settings.volume - volume).abs() > 1e-4 {
+            self.settings.volume = volume;
+            self.settings.save();
+        }
         cx.notify();
     }
 

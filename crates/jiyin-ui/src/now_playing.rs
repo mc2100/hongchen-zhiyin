@@ -549,9 +549,6 @@ fn volume_row(snapshot: &Snapshot, view: &mut AppView, cx: &mut Context<AppView>
     let down_bounds = bounds.clone();
     let move_bounds = bounds.clone();
     let paint_bounds = bounds;
-    let player = view.player.clone();
-    let down_player = player.clone();
-    let move_player = player.clone();
     let level = snapshot.volume;
     let mute_icon = if level <= 0.0 {
         IconName::VolumeOff
@@ -587,8 +584,7 @@ fn volume_row(snapshot: &Snapshot, view: &mut AppView, cx: &mut Context<AppView>
                     } else {
                         view.muted_from.max(0.5)
                     };
-                    view.player.set_volume(next);
-                    cx.notify();
+                    view.set_volume(next, cx);
                 })),
         )
         .child(
@@ -603,16 +599,16 @@ fn volume_row(snapshot: &Snapshot, view: &mut AppView, cx: &mut Context<AppView>
                 .aria_label(volume_label)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |_, event: &MouseDownEvent, _, _| {
+                    cx.listener(move |view, event: &MouseDownEvent, _, cx| {
                         if let Some(area) = down_bounds.get() {
-                            down_player.set_volume(ratio_at(event.position, area));
+                            view.set_volume(ratio_at(event.position, area), cx);
                         }
                     }),
                 )
-                .on_mouse_move(cx.listener(move |_, event: &MouseMoveEvent, _, _| {
+                .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
                     if event.dragging() {
                         if let Some(area) = move_bounds.get() {
-                            move_player.set_volume(ratio_at(event.position, area));
+                            view.set_volume(ratio_at(event.position, area), cx);
                         }
                     }
                 }))

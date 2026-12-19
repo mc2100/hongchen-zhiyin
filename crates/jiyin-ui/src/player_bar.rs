@@ -638,11 +638,11 @@ fn volume_scroll(event: &ScrollEvent) -> f32 {
     }
 }
 
-fn scroll_volume(view: &AppView, event: &ScrollEvent) {
+fn scroll_volume(view: &mut AppView, event: &ScrollEvent, cx: &mut Context<AppView>) {
     let current = view.player.snapshot().volume;
     let next = (current - volume_scroll(event)).clamp(0.0, 1.0);
     if (next - current).abs() > f32::EPSILON {
-        view.player.set_volume(next);
+        view.set_volume(next, cx);
     }
 }
 
@@ -678,7 +678,7 @@ fn volume_button(
                     cx.notify();
                 }))
                 .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
-                    scroll_volume(view, event);
+                    scroll_volume(view, event, cx);
                     cx.notify();
                 }))
                 .child(
@@ -753,21 +753,19 @@ fn volume_popover(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {
                 if let Some(area) = down_bounds.get() {
-                    view.player.set_volume(volume_at(event.position.y, area));
-                    cx.notify();
+                    view.set_volume(volume_at(event.position.y, area), cx);
                 }
             }),
         )
         .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
             if event.dragging() {
                 if let Some(area) = move_bounds.get() {
-                    view.player.set_volume(volume_at(event.position.y, area));
-                    cx.notify();
+                    view.set_volume(volume_at(event.position.y, area), cx);
                 }
             }
         }))
         .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
-            scroll_volume(view, event);
+            scroll_volume(view, event, cx);
             cx.notify();
         }))
         .child(

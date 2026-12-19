@@ -196,3 +196,6 @@ derivative work and is distributed under the same license.
   the cache when the song is kept there; the settings gain Quality (Standard/High/Lossless), Even Out Loudness, kept
   in settings.json as MyGo does and applied to the player at once, and Song Cache, measured in the background as "used"
   with Off/1/2/5/10 GB limits that drop what was played longest ago and Clear to empty it — done.
+- M45: where the volume was left — the volume is kept in settings.json as `volume` (0.8 by default, as MyGo's
+  settings.Volume is), put back into the player at startup, and kept again whenever it is dragged or scrolled in the
+  player bar or Now Playing or muted and unmuted there — done.

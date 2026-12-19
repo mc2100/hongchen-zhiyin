@@ -147,6 +147,8 @@ pub struct Settings {
     /// How many megabytes the songs kept on disk may take; 0 keeps none.
     #[serde(rename = "cacheMB")]
     pub cache_mb: u64,
+    /// Where the volume was left, from 0 to 1, as `settings.Volume` keeps it.
+    pub volume: f32,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -162,6 +164,7 @@ impl Default for Settings {
             quality: Quality::default(),
             normalize: true,
             cache_mb: 2048,
+            volume: 0.8,
             path: None,
         }
     }
@@ -274,6 +277,9 @@ mod tests {
         assert_eq!(settings.quality, Quality::Lossless);
         assert!(!settings.normalize);
         assert_eq!(settings.cache_mb, 5120);
+        assert!((settings.volume - 0.8).abs() < f32::EPSILON);
+        let settings: Settings = serde_json::from_str(r#"{"volume":0.35}"#).expect("settings");
+        assert!((settings.volume - 0.35).abs() < 1e-6);
         assert_eq!(Quality::Standard.level(), "standard");
         assert_eq!(Quality::Lossless.level(), "lossless");
     }
