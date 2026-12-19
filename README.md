@@ -142,3 +142,7 @@ derivative work and is distributed under the same license.
 - M34: the playlist page's more button — one of the listener's own playlists that the source
   doesn't keep itself shows a three-dots button beside its play buttons, opening the same
   Rename… and Delete Playlist… menu the sidebar offers — done.
+- M35: the liked songs page — MyGo's header over the list: the filled heart on its pink-to-magenta
+  gradient cover, the Playlist label, the count and the play buttons, then the songs with their
+  hearts and Load more at the foot for the page after, the empty notice when there are none, and
+  a retry when a page does not come — done.

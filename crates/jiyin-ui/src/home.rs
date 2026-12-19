@@ -18,7 +18,7 @@ use jiyin_player::Player;
 
 /// A heart as `iconHeart` in `icons.go` draws it, and its fill.
 const HEART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>"#;
-const HEART_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>"#;
+pub(crate) const HEART_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>"#;
 
 /// The heart that likes a song, as `likeButton` in `ui_like.go` draws it: a
 /// round button, the heart in `color` until the source says it is liked, then
@@ -196,6 +196,9 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
         Some(PageData::SavedAlbums(page)) => {
             children.push(detail::saved_albums(page, view, width, &theme, cx))
         }
+        Some(PageData::Liked(page)) => {
+            children.push(detail::liked(page, view, width, &theme, cx))
+        }
         None if view.loading => {
             children.push(centered(view.t("Loading…"), false, view, &theme, cx))
         }
@@ -233,13 +236,10 @@ fn browse_children(
     cx: &mut Context<AppView>,
     children: &mut Vec<AnyElement>,
 ) {
-    let title = if view.route == Route::Liked {
-        Some(view.t("Liked Songs").to_string())
-    } else {
-        page.title
-            .as_deref()
-            .map(|title| crate::i18n::source_text(view.lang, title))
-    };
+    let title = page
+        .title
+        .as_deref()
+        .map(|title| crate::i18n::source_text(view.lang, title));
     let subtitle = page
         .subtitle
         .as_deref()

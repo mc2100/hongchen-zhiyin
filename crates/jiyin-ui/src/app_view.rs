@@ -10,8 +10,8 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::{
-    AlbumList, AlbumPage, ArtistPage, Browse, Info, Playlist, SearchKind, SearchResult, Section,
-    Source, Track,
+    AlbumList, AlbumPage, ArtistPage, Browse, Info, Page, Playlist, SearchKind, SearchResult,
+    Section, Source, Track,
 };
 use jiyin_player::Player;
 use std::collections::{HashMap, HashSet};
@@ -50,6 +50,7 @@ pub(crate) enum PageData {
     Playlist(Playlist),
     Search(SearchResult),
     SavedAlbums(AlbumList),
+    Liked(Page),
 }
 
 pub struct AppView {
@@ -130,6 +131,10 @@ pub struct AppView {
     /// the last one did not come.
     pub(crate) saved_albums_loading: bool,
     pub(crate) saved_albums_error: String,
+    /// The next page of the songs the listener likes is on its way, and why
+    /// the last one did not come.
+    pub(crate) liked_loading: bool,
+    pub(crate) liked_error: String,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
@@ -345,6 +350,8 @@ impl AppView {
             muted_from: 0.0,
             saved_albums_loading: false,
             saved_albums_error: String::new(),
+            liked_loading: false,
+            liked_error: String::new(),
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,
@@ -1168,6 +1175,7 @@ impl AppView {
                 Some(PageData::Artist(page)) => page.tracks.iter().for_each(&mut want),
                 Some(PageData::Playlist(page)) => page.tracks.iter().for_each(&mut want),
                 Some(PageData::Search(result)) => result.tracks.iter().for_each(&mut want),
+                Some(PageData::Liked(page)) => page.tracks.iter().for_each(&mut want),
                 Some(PageData::SavedAlbums(_)) | None => {}
             }
             if let Some(track) = self.player.snapshot().track.as_ref() {
@@ -1617,6 +1625,8 @@ impl AppView {
         self.search_error.clear();
         self.saved_albums_loading = false;
         self.saved_albums_error.clear();
+        self.liked_loading = false;
+        self.liked_error.clear();
         self.loading = true;
         self.page = None;
         self.error.clear();
@@ -1653,6 +1663,56 @@ impl AppView {
     /// load offers.
     pub(crate) fn retry_page(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
+    }
+
+    /// Asks the source for the next page of the songs the listener likes,
+    /// which the foot of the list does while there is more, as
+    /// `loadLikedPage` in `ui_pages.go` does.
+    pub(crate) fn load_more_liked(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.route, Route::Liked) {
+            return;
+        }
+        let Some(PageData::Liked(page)) = &self.page else {
+            return;
+        };
+        if !page.more || self.liked_loading {
+            return;
+        }
+        let offset = page.tracks.len() as i64;
+        let generation = self.generation;
+        self.liked_loading = true;
+        self.liked_error.clear();
+        cx.notify();
+        let source = self.sources[self.active].clone();
+        cx.spawn(async move |this, cx| {
+            let answer = cx
+                .background_spawn(async move { source.liked(offset) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.generation != generation {
+                    return;
+                }
+                view.liked_loading = false;
+                match answer {
+                    Ok(more) => {
+                        // A server can claim more while sending none.
+                        let next = more.more && !more.tracks.is_empty();
+                        if let Some(PageData::Liked(page)) = &mut view.page {
+                            page.tracks.extend(more.tracks);
+                            page.more = next;
+                        }
+                        view.ask_page_likes(cx);
+                    }
+                    Err(error) => {
+                        let message = view.t("Couldn't load your liked songs");
+                        view.liked_error = format!("{message}: {}", error.reason_text());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Asks the source for the next page of the albums the listener saved,
@@ -1773,17 +1833,13 @@ fn load_page(source: &dyn Source, route: &Route) -> Result<PageData, String> {
             Ok(PageData::Browse(home_lists(source, page)))
         }
         Route::Browse(page) => source.browse(page).map(PageData::Browse).map_err(reason),
-        Route::Liked => {
-            let page = source.liked(0).map_err(reason)?;
-            Ok(PageData::Browse(Browse {
-                title: Some("Liked Songs".into()),
-                sections: vec![Section {
-                    tracks: page.tracks,
-                    ..Section::default()
-                }],
-                ..Browse::default()
-            }))
-        }
+        Route::Liked => source
+            .liked(0)
+            .map(|mut page| {
+                page.more = page.more && !page.tracks.is_empty();
+                PageData::Liked(page)
+            })
+            .map_err(reason),
         Route::SavedAlbums => source
             .saved_albums(0)
             .map(|mut page| {

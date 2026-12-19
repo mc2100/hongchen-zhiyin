@@ -10,7 +10,7 @@ use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use jiyin_core::{Album, AlbumList, AlbumPage, ArtistPage, Playlist, Track};
+use jiyin_core::{Album, AlbumList, AlbumPage, ArtistPage, Page, Playlist, Track};
 
 /// The width of a page's cover and of an artist's round photo.
 const COVER: f32 = 212.0;
@@ -365,24 +365,39 @@ pub fn saved_albums(
             .collect();
         children.push(card_rows(cards, columns, size));
     }
-    children.push(saved_albums_foot(page, view, theme, cx));
+    children.push(paged_foot(
+        "saved-albums",
+        page.more,
+        view.saved_albums_loading,
+        &view.saved_albums_error,
+        view,
+        theme,
+        cx,
+        AppView::load_more_saved_albums,
+    ));
     v_flex().children(children).into_any_element()
 }
 
-/// Ends the saved albums as `pageFoot` in `ui_kit.go` does.
-fn saved_albums_foot(
-    page: &AlbumList,
+/// Ends a list with more to come as `pageFoot` in `ui_kit.go` does: what is
+/// on its way, why it did not come, or the button that asks for it.
+#[allow(clippy::too_many_arguments)]
+fn paged_foot(
+    id: &'static str,
+    more: bool,
+    loading: bool,
+    error: &str,
     view: &AppView,
     theme: &Theme,
     cx: &mut Context<AppView>,
+    load_more: fn(&mut AppView, &mut Context<AppView>),
 ) -> AnyElement {
-    let message: AnyElement = if view.saved_albums_loading {
+    let message: AnyElement = if loading {
         div()
             .text_size(px(12.5))
             .text_color(theme.muted_foreground)
             .child(view.t("Loading…"))
             .into_any_element()
-    } else if !view.saved_albums_error.is_empty() {
+    } else if !error.is_empty() {
         h_flex()
             .items_center()
             .gap(px(12.))
@@ -390,20 +405,20 @@ fn saved_albums_foot(
                 div()
                     .text_size(px(12.5))
                     .text_color(theme.muted_foreground)
-                    .child(view.saved_albums_error.clone()),
+                    .child(error.to_string()),
             )
             .child(
-                Button::new("saved-albums-retry")
+                Button::new(SharedString::from(format!("{id}-retry")))
                     .ghost()
                     .label(view.t("Retry"))
-                    .on_click(cx.listener(|view, _, _, cx| view.load_more_saved_albums(cx))),
+                    .on_click(cx.listener(move |view, _, _, cx| load_more(view, cx))),
             )
             .into_any_element()
-    } else if page.more {
-        Button::new("saved-albums-more")
+    } else if more {
+        Button::new(SharedString::from(format!("{id}-more")))
             .text()
             .label(view.t("Load more"))
-            .on_click(cx.listener(|view, _, _, cx| view.load_more_saved_albums(cx)))
+            .on_click(cx.listener(move |view, _, _, cx| load_more(view, cx)))
             .into_any_element()
     } else {
         return div().into_any_element();
@@ -416,6 +431,122 @@ fn saved_albums_foot(
         .px(px(12.))
         .child(message)
         .into_any_element()
+}
+
+/// The songs the listener likes, as `likedPage` in `ui_pages.go` draws them:
+/// the heart on its gradient over what is listed, the count and the play
+/// buttons, with the page after at its foot.
+pub fn liked(
+    page: &Page,
+    view: &AppView,
+    width: f32,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let heart_ink = Hsla::from(Rgba {
+        r: 1.,
+        g: 1.,
+        b: 1.,
+        a: 1.,
+    });
+    // `style.Oklch(0.72, 0.17, 10)` and `style.Oklch(0.58, 0.22, 350)`.
+    let from = Hsla::from(Rgba {
+        r: 0xfb as f32 / 255.,
+        g: 0x71 as f32 / 255.,
+        b: 0x8c as f32 / 255.,
+        a: 1.,
+    });
+    let to = Hsla::from(Rgba {
+        r: 0xd0 as f32 / 255.,
+        g: 0x26 as f32 / 255.,
+        b: 0x8c as f32 / 255.,
+        a: 1.,
+    });
+    let cover = div()
+        .size(px(COVER))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(14.))
+        .shadow_lg()
+        .text_color(heart_ink)
+        .bg(linear_gradient(
+            135.,
+            linear_color_stop(from, 0.),
+            linear_color_stop(to, 1.),
+        ))
+        .child(
+            Icon::default()
+                .data(crate::home::HEART_FILLED)
+                .size(px(84.)),
+        );
+    let playback = (!page.tracks.is_empty()).then(|| {
+        h_flex()
+            .mt(px(10.))
+            .gap(px(10.))
+            .child(play_buttons(&page.tracks, view))
+            .into_any_element()
+    });
+    let header = h_flex()
+        .gap(px(28.))
+        .items_end()
+        .pb(px(26.))
+        .child(cover)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_semibold()
+                        .text_color(theme.primary)
+                        .child(view.t("Playlist")),
+                )
+                .child(
+                    div()
+                        .text_size(px(30.))
+                        .font_bold()
+                        .text_color(theme.foreground)
+                        .child(view.t("Liked Songs")),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme.muted_foreground)
+                        .child(i18n::song_count(view.lang, page.tracks.len())),
+                )
+                .children(playback),
+        )
+        .into_any_element();
+    let mut children: Vec<AnyElement> = vec![header];
+    if page.tracks.is_empty() {
+        children.push(notice(view.t("Songs you like will show here"), theme));
+    } else {
+        children.push(track_list(
+            &page.tracks,
+            "",
+            true,
+            width > 820.,
+            view,
+            &view.player,
+            theme,
+            cx,
+        ));
+    }
+    children.push(paged_foot(
+        "liked",
+        page.more,
+        view.liked_loading,
+        &view.liked_error,
+        view,
+        theme,
+        cx,
+        AppView::load_more_liked,
+    ));
+    v_flex().children(children).into_any_element()
 }
 
 /// An album's artists, each a link to their page as `albumHeader` in
