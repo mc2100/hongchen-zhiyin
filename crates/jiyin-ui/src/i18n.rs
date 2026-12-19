@@ -642,13 +642,41 @@ pub fn remove_plugin_question(language: Language, name: &str) -> String {
     }
 }
 
-/// Leaving the radio station `label`, as `T("Leave %s")` writes it.
+/// Leaving the radio station `label`, as `Tf("Leave %s", label)` writes it.
 pub fn leave_radio(language: Language, label: &str) -> String {
     if language == Language::Chinese {
         format!("退出{label}")
     } else {
         format!("Leave {label}")
     }
+}
+
+/// Saying the radio station `label` was left, as `Tf("Left %s", label)` writes
+/// it.
+pub fn left_radio(language: Language, label: &str) -> String {
+    if language == Language::Chinese {
+        format!("已退出{label}")
+    } else {
+        format!("Left {label}")
+    }
+}
+
+/// Why the player stopped or would not play a song, in the language the app
+/// speaks, as `errorText` in MyGo's player says it.
+pub fn player_error(language: Language, text: &str) -> String {
+    if language != Language::Chinese {
+        return text.to_string();
+    }
+    match text {
+        "Sign in to play this song" => "登录后才能播放这首歌",
+        "The plugin needs setting up" => "插件需要先进行设置",
+        "The plugin of this song is gone" => "这首歌的插件已不存在",
+        "The station has nothing more right now" => "电台暂时没有更多歌曲",
+        "This song isn't available" => "这首歌无法播放",
+        "Playing something else elsewhere" => "另一端正在播放其他内容",
+        _ => text,
+    }
+    .to_string()
 }
 
 /// How many episodes of a podcast, as the language counts them.
@@ -816,5 +844,13 @@ mod tests {
             "Search for “壱雫空”"
         );
         assert_eq!(search_for(Language::Chinese, "壱雫空"), "搜索“壱雫空”");
+        assert_eq!(leave_radio(Language::Chinese, "午夜"), "退出午夜");
+        assert_eq!(left_radio(Language::Chinese, "午夜"), "已退出午夜");
+        assert_eq!(left_radio(Language::English, "Midnight"), "Left Midnight");
+        assert_eq!(
+            player_error(Language::Chinese, "Sign in to play this song"),
+            "登录后才能播放这首歌"
+        );
+        assert_eq!(player_error(Language::English, "Sign in to play this song"), "Sign in to play this song");
     }
 }

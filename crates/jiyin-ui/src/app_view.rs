@@ -1655,7 +1655,7 @@ impl AppView {
         };
         let label = label.to_string();
         self.player.end_radio();
-        let message = i18n::leave_radio(self.lang, &label);
+        let message = i18n::left_radio(self.lang, &label);
         self.toast(message, cx);
     }
 

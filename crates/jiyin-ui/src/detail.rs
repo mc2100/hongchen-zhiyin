@@ -479,7 +479,7 @@ pub fn stations(
                     div()
                         .text_size(px(14.))
                         .text_color(on_dark.opacity(0.7))
-                        .child(snapshot.error.clone())
+                        .child(i18n::player_error(view.lang, &snapshot.error))
                         .into_any_element(),
                 );
             } else {

@@ -588,7 +588,7 @@ fn body(
                         .gap(px(4.))
                         .children(
                             (!snapshot.radio.is_empty())
-                                .then(|| radio_chip(snapshot, cx)),
+                                .then(|| radio_chip(snapshot, lang, cx)),
                         )
                         .child(
                             div()
@@ -1883,16 +1883,18 @@ fn quality_badge(lang: Language) -> AnyElement {
 
 /// The chip over what plays while the radio is on: the station's name, which
 /// a click leaves, as `radioChip` in `ui_nowplaying.go` draws it.
-fn radio_chip(snapshot: &Snapshot, cx: &mut Context<AppView>) -> AnyElement {
+fn radio_chip(snapshot: &Snapshot, lang: Language, cx: &mut Context<AppView>) -> AnyElement {
     let label = crate::radio_parts(&snapshot.radio)
         .map(|(_, _, label)| label.to_string())
         .unwrap_or_default();
+    let leave = i18n::leave_radio(lang, &label);
     v_flex()
         .w_full()
         .items_start()
         .child(
             h_flex()
                 .id("radio-chip")
+                .aria_label(leave)
                 .mb(px(2.))
                 .px(px(8.))
                 .py(px(3.))

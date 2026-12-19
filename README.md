@@ -451,3 +451,8 @@ derivative work and is distributed under the same license.
   once, marks a plugin that needs setting up and opens the Plugins page, or makes out the station
   didn't answer; tuning in to a station that failed or had nothing to play always says it can't
   play right now after the source's own wants are met — done.
+
+- M89: the radio chip and the player's words in the listener's language, as `radioChip`,
+  `exitRadio` and `errorText` in `ui_nowplaying.go`, `ui_radio.go` and MyGo's player have them:
+  the chip says "Leave %s" as its label, leaving the radio says "Left %s" rather than only
+  naming it, and the player bar and Now Playing say why a song stopped in Chinese as well — done.

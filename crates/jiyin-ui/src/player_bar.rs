@@ -295,7 +295,7 @@ fn track_info(
             .truncate()
             .text_size(px(12.))
             .text_color(theme.primary)
-            .child(snapshot.error.clone())
+            .child(i18n::player_error(language, &snapshot.error))
             .into_any_element()
     } else {
         home::artist_links(
