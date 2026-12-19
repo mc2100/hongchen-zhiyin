@@ -164,3 +164,7 @@ derivative work and is distributed under the same license.
 - M39: a song's menu opens its podcast, and the liked songs page follows the hearts — an episode's
   menu offers Go to Podcast where the source has shows; liking a song on the liked songs page
   moves it to the top once the source agrees, and unliking takes it off — done.
+- M40: keyboard shortcuts — Space plays and pauses and Escape leaves Now Playing while not
+  typing; with Cmd or Ctrl, F searches, , opens the settings, D likes or unlikes the song playing
+  with a toast, L opens or closes Now Playing, 1–4 choose its panes, N makes a playlist, Left and
+  Right change what plays, and [ and ] go back and forward — done.

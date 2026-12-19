@@ -82,6 +82,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't load this podcast" => "播客加载失败",
         "Save" => "保存",
         "Saved" => "已收藏",
+        "Added to Liked Songs" => "已添加到我喜欢的音乐",
+        "Removed from Liked Songs" => "已取消喜欢",
         "Remove from Saved" => "取消收藏",
         "Removed from Saved" => "已取消收藏",
         "Follow" => "关注",

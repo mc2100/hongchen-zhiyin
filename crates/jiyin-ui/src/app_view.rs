@@ -713,6 +713,154 @@ impl AppView {
             .unwrap_or(false)
     }
 
+    /// Whether the listener is typing in one of the app's text fields, whose
+    /// keys are its own.
+    fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        if self
+            .search
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return true;
+        }
+        if self
+            .naming_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return true;
+        }
+        self.setting_inputs
+            .iter()
+            .any(|field| field.input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Likes or unlikes the song playing from the keyboard, saying in a toast
+    /// which it did, as `likeCurrent` in `ui_like.go` does.
+    pub(crate) fn like_current(&mut self, cx: &mut Context<Self>) {
+        let Some(track) = self.player.snapshot().track else {
+            return;
+        };
+        if !self.can_like(&track) {
+            return;
+        }
+        self.toggle_like(&track, cx);
+        let message = if self.is_liked(&track) {
+            self.t("Added to Liked Songs")
+        } else {
+            self.t("Removed from Liked Songs")
+        };
+        self.toast(message, cx);
+    }
+
+    /// What the keyboard does over the app, as MyGo's menu accelerators and
+    /// shortcuts do: Space plays and pauses, Escape leaves Now Playing, and
+    /// with Cmd or Ctrl, D likes the song playing, L opens or closes Now
+    /// Playing with its numbers choosing a pane, F searches, N makes a
+    /// playlist, Left and Right change what plays, [ and ] go back and
+    /// forward, and , opens the settings. Answers whether it was taken.
+    fn handle_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        let typing = self.is_typing(window, cx);
+        if mods.secondary(cx) && !mods.alt {
+            match key {
+                "f" => {
+                    self.now_playing = false;
+                    let handle = self.search.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
+                    cx.notify();
+                    true
+                }
+                "," => {
+                    self.open_settings(cx);
+                    true
+                }
+                _ if typing => false,
+                "[" => {
+                    self.back(cx);
+                    true
+                }
+                "]" => {
+                    self.go_forward(cx);
+                    true
+                }
+                "d" => {
+                    self.like_current(cx);
+                    true
+                }
+                "l" => {
+                    let has_track = self.player.snapshot().track.is_some();
+                    self.now_playing = !self.now_playing && has_track;
+                    cx.notify();
+                    true
+                }
+                "n" => {
+                    self.now_playing = false;
+                    self.open_new_playlist(None, cx);
+                    if self.naming.is_some() {
+                        let input = self.naming_input.clone();
+                        focus_naming_input(&input, "", window, cx);
+                    }
+                    true
+                }
+                "left" => {
+                    self.player.prev();
+                    true
+                }
+                "right" => {
+                    self.player.next();
+                    true
+                }
+                "1" | "2" | "3" | "4" if self.now_playing => {
+                    let number = key.parse::<usize>().unwrap_or(0);
+                    let snapshot = self.player.snapshot();
+                    let episode = snapshot.track.as_ref().is_some_and(|track| {
+                        track
+                            .show_id
+                            .as_deref()
+                            .is_some_and(|show| !show.is_empty())
+                    });
+                    let panes = now_playing::panes(episode);
+                    if let Some((pane, _)) = panes.get(number.saturating_sub(1)) {
+                        self.now_pane = *pane;
+                        cx.notify();
+                        return true;
+                    }
+                    false
+                }
+                _ => false,
+            }
+        } else if !mods.control && !mods.platform && !mods.alt {
+            match key {
+                "space" if !typing => {
+                    self.player.toggle_play();
+                    true
+                }
+                "escape"
+                    if self.now_playing
+                        && !typing
+                        && self.naming.is_none()
+                        && self.deleting.is_none() =>
+                {
+                    self.now_playing = false;
+                    cx.notify();
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            false
+        }
+    }
+
     /// Likes the song, or unlikes it, at once in the app and then with its
     /// source, which may refuse: the heart goes back then, as `toggleLike` in
     /// `ui_like.go` does.
@@ -2396,6 +2544,11 @@ impl Render for AppView {
             .relative()
             .size_full()
             .bg(theme.background)
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.handle_shortcut(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 h_flex()
                     .flex_1()

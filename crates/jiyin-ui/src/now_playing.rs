@@ -636,22 +636,31 @@ fn ratio_at(position: Point<Pixels>, area: Bounds<Pixels>) -> f32 {
     ((f32::from(position.x) - f32::from(area.origin.x)) / width).clamp(0.0, 1.0)
 }
 
-/// The tabs over the panes, in MyGo's order: the words, the stage, what plays
-/// next, and the wall; an episode has About and what plays next.
-fn pane_tabs(episode: bool, view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
-    let tabs: Vec<(NowPane, &str)> = if episode {
+/// The panes Now Playing has, in MyGo's order, as `npTabs` in
+/// `ui_nowplaying.go` lists them: an episode has About and what plays next,
+/// a song the words, the stage, what plays next and the wall.
+pub(crate) fn panes(episode: bool) -> Vec<(NowPane, &'static str)> {
+    if episode {
         vec![
-            (NowPane::Show, view.t("About")),
-            (NowPane::Queue, view.t("Up Next")),
+            (NowPane::Show, "About"),
+            (NowPane::Queue, "Up Next"),
         ]
     } else {
         vec![
-            (NowPane::Lyrics, view.t("Lyrics")),
-            (NowPane::Stage, view.t("Stage")),
-            (NowPane::Queue, view.t("Up Next")),
-            (NowPane::Wall, view.t("Wall")),
+            (NowPane::Lyrics, "Lyrics"),
+            (NowPane::Stage, "Stage"),
+            (NowPane::Queue, "Up Next"),
+            (NowPane::Wall, "Wall"),
         ]
-    };
+    }
+}
+
+/// The tabs over the panes, in the order `panes` gives them.
+fn pane_tabs(episode: bool, view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let tabs: Vec<(NowPane, &str)> = panes(episode)
+        .into_iter()
+        .map(|(pane, key)| (pane, view.t(key)))
+        .collect();
     let hover = white(0.06);
     h_flex()
         .gap(px(6.))
