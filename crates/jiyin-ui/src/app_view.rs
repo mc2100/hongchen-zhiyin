@@ -29,6 +29,14 @@ pub(crate) struct SettingInput {
     pub input: Entity<InputState>,
 }
 
+/// Where the Now Playing cover is being dragged from, and how far it has
+/// moved across, as `coverState` in `ui_cover.go` follows a drag.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CoverDrag {
+    pub start: f32,
+    pub offset: f32,
+}
+
 /// A source setting being edited: what the source last held, what is typed
 /// for it now, and whether keeping it is on its way or failed, as
 /// `settingEdit` in `ui_source_settings.go` holds it.
@@ -106,6 +114,8 @@ pub struct AppView {
     pub(crate) artist_tab: usize,
     /// The Now Playing page covers the window.
     pub(crate) now_playing: bool,
+    /// The cover being dragged across to change the song, while it is dragged.
+    pub(crate) cover_drag: Option<CoverDrag>,
     /// Which pane it shows beside its cover.
     pub(crate) now_pane: now_playing::NowPane,
     /// Where the words are scrolled, and the line they were brought to.
@@ -480,6 +490,7 @@ impl AppView {
             forward: Vec::new(),
             artist_tab: 0,
             now_playing: false,
+            cover_drag: None,
             now_pane: now_playing::NowPane::default(),
             now_scroll: ScrollHandle::new(),
             now_lyric_track: String::new(),

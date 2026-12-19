@@ -291,3 +291,8 @@ derivative work and is distributed under the same license.
   resting beside the record while paused and lying on it while playing, moving in towards the label as
   the song goes; Cassette draws a cassette whose label holds the cover and title, with two reels turning
   at 150°/s in its window — done.
+
+- M61: flinging the cover — the Now Playing cover (cover, vinyl or cassette) can be dragged across with
+  the pointer: it follows the drag, fading as it goes; flung to the left past two fifths of its width it
+  plays the next song, to the right the one before, as MyGo's flingable cover does, and released short
+  of that it stays on the song it was — done.

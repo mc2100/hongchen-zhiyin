@@ -270,6 +270,7 @@ fn body(
     let remaining = snapshot.duration.saturating_sub(position);
     let accent = lighten(theme.primary, 0.35);
     let player_style = view.settings.player_style;
+    let cover_offset = view.cover_drag.map(|drag| drag.offset).unwrap_or(0.0);
     let status = if snapshot.loading {
         i18n::tr(lang, "Buffering…").to_string()
     } else {
@@ -281,7 +282,12 @@ fn body(
         .h_full()
         .flex_shrink_0()
         .justify_center()
-        .child(cover_box(image, cover_size, theme, player_style, snapshot))
+        .child(drag_cover(
+            cover_box(image, cover_size, theme, player_style, snapshot),
+            cover_size,
+            cover_offset,
+            cx,
+        ))
         .child(
             h_flex()
                 .w_full()
@@ -388,6 +394,68 @@ fn body(
         .items_stretch()
         .child(column)
         .child(pane)
+        .into_any_element()
+}
+
+/// The cover under the pointer: dragged across, it swings as it goes, and
+/// flung past two fifths of its width it changes the song, to the left for
+/// the next and to the right for the one before, as `npCover` in
+/// `ui_cover.go` does.
+fn drag_cover(
+    inner: AnyElement,
+    size: f32,
+    offset: f32,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    div()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                view.cover_drag = Some(crate::app_view::CoverDrag {
+                    start: f32::from(event.position.x),
+                    offset: 0.0,
+                });
+                cx.notify();
+            }),
+        )
+        .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+            if !event.dragging() {
+                return;
+            }
+            let Some(drag) = view.cover_drag.as_mut() else {
+                return;
+            };
+            let delta = f32::from(event.position.x) - drag.start;
+            let limit = size * 1.5;
+            drag.offset = delta.clamp(-limit, limit);
+            if delta <= -size * 0.4 {
+                view.cover_drag = None;
+                view.player.next();
+            } else if delta >= size * 0.4 {
+                view.cover_drag = None;
+                view.player.prev();
+            }
+            cx.notify();
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |view, _: &MouseUpEvent, _, cx| {
+                if view.cover_drag.take().is_some() {
+                    cx.notify();
+                }
+            }),
+        )
+        .child(
+            div()
+                .relative()
+                .left(px(offset))
+                .opacity(1.0 - 0.6 * (offset.abs() / size).min(1.0))
+                .child(inner),
+        )
         .into_any_element()
 }
 
