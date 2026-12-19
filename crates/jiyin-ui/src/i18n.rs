@@ -98,6 +98,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Saved Albums" => "收藏的专辑",
         "Albums you save will show here" => "收藏的专辑会显示在这里",
         "Couldn't load your albums" => "专辑加载失败",
+        "Couldn't load your playlists" => "歌单加载失败",
         "Couldn't load your liked songs" => "喜欢的音乐加载失败",
         "Couldn't load this podcast" => "播客加载失败",
         "Couldn't load this page" => "页面加载失败",
@@ -288,6 +289,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't check for updates" => "无法检查更新",
         "Couldn't change that" => "无法更改",
         "The station didn't answer" => "电台没有响应",
+        "Couldn't play this song" => "无法播放这首歌",
         "Updating…" => "正在更新…",
         "Grow From the Cover" => "从封面展开",
         "Now Playing opens out of the cover in the player bar and shrinks back into it, rather than sliding up from the bottom" => {

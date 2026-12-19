@@ -432,3 +432,10 @@ derivative work and is distributed under the same license.
   "Lyrics", the queue button says "Queue", the transport buttons say Shuffle, Previous,
   Play or Pause, Next and Change Repeat Mode, and Now Playing's cover says "Album Cover", in the
   listener's language — done.
+
+- M86: one way a source's failure is made out, as `problem` in `sources.go` does: a failed
+  sidebar playlist load, a failed next page of liked songs, saved albums, a podcast's episodes or
+  a search, and failed comments all mark a sign-in or setup the way a page does, asking for it
+  once or opening the Plugins page with what was wanted, and say what failed with the source's
+  own words when nothing else helps; the sidebar's failed playlists now say so in the listener's
+  language — done.

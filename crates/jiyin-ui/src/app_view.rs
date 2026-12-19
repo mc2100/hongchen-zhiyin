@@ -1354,6 +1354,76 @@ impl AppView {
         .detach();
     }
 
+    /// Makes out what went wrong with what a source was asked, for a page's
+    /// error state or a toast: `message`, with what the source said. A source
+    /// that wants a sign-in or a setting takes the listener where they can fix
+    /// it, as `problem` in `sources.go` does.
+    fn problem(
+        &mut self,
+        index: usize,
+        error: SourceError,
+        message: &'static str,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let source_id = self
+            .infos
+            .get(index)
+            .map(|info| info.id.clone())
+            .unwrap_or_default();
+        eprintln!("source {source_id}: {message}: {error}");
+        match error.kind() {
+            SourceErrorKind::SignIn => {
+                if let Some(needs) = self.needs_sign_in.get_mut(index) {
+                    *needs = true;
+                }
+                if index < self.asked_sign_in.len() && !self.asked_sign_in[index] {
+                    self.asked_sign_in[index] = true;
+                    self.prompt_sign_in(index, cx);
+                }
+                let name = self
+                    .infos
+                    .get(index)
+                    .map(|info| info.name.clone())
+                    .unwrap_or_default();
+                i18n::sign_in_to_see(self.lang, &name)
+            }
+            SourceErrorKind::Setup => {
+                if let Some(needs) = self.needs_setup.get_mut(index) {
+                    *needs = true;
+                }
+                let reason = error.reason_text().to_string();
+                if let Some(slot) = self.setup_reason.get_mut(index) {
+                    *slot = reason.clone();
+                }
+                if index < self.asked_setup.len() && !self.asked_setup[index] {
+                    self.asked_setup[index] = true;
+                    if self.route != Route::Plugins {
+                        self.go(Route::Plugins, cx);
+                    }
+                }
+                if reason.is_empty() {
+                    let name = self
+                        .infos
+                        .get(index)
+                        .map(|info| info.name.clone())
+                        .unwrap_or_default();
+                    i18n::needs_setup(self.lang, &name)
+                } else {
+                    reason
+                }
+            }
+            SourceErrorKind::Unsupported => message.to_string(),
+            _ => {
+                let detail = error.reason_text();
+                if detail.is_empty() {
+                    message.to_string()
+                } else {
+                    format!("{message}: {detail}")
+                }
+            }
+        }
+    }
+
     /// Says an action a source refused failed, taking the listener where it
     /// can be fixed when it wants a sign-in or a setting, as `actionFailed` in
     /// `sources.go` does.
@@ -1807,23 +1877,9 @@ impl AppView {
                         view.comments.more = page.more && !view.comments.list.is_empty();
                     }
                     Err(error) => {
-                        if error.kind() == SourceErrorKind::SignIn {
-                            view.prompt_sign_in(index, cx);
-                            let name = view
-                                .infos
-                                .get(index)
-                                .map(|info| info.name.clone())
-                                .unwrap_or_default();
-                            view.comments.err = i18n::sign_in_to_see(view.lang, &name);
-                        } else {
-                            let base = view.t("Couldn't load the comments");
-                            let reason = error.reason_text();
-                            view.comments.err = if reason.is_empty() {
-                                base.to_string()
-                            } else {
-                                format!("{base}: {reason}")
-                            };
-                        }
+                        let message = view.t("Couldn't load the comments");
+                        let problem = view.problem(index, error, message, cx);
+                        view.comments.err = problem;
                     }
                 }
                 cx.notify();
@@ -4427,7 +4483,8 @@ impl AppView {
     /// Asks the source for its playlists, which the sidebar lists, off the UI
     /// thread like a page.
     pub(crate) fn load_playlists(&mut self, cx: &mut Context<Self>) {
-        let source = self.sources[self.active].clone();
+        let index = self.active;
+        let source = self.sources[index].clone();
         if !source.can("playlists") {
             return;
         }
@@ -4441,9 +4498,16 @@ impl AppView {
                 if view.lists_generation != generation {
                     return;
                 }
-                if let Ok(lists) = result {
-                    view.playlists = lists;
-                    cx.notify();
+                match result {
+                    Ok(lists) => {
+                        view.playlists = lists;
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        let message = view.t("Couldn't load your playlists");
+                        let _ = view.problem(index, error, message, cx);
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -4508,45 +4572,9 @@ impl AppView {
                     }
                     Err(error) => {
                         let index = view.active;
-                        if error.kind() == SourceErrorKind::Setup {
-                            if let Some(needs) = view.needs_setup.get_mut(index) {
-                                *needs = true;
-                            }
-                            if let Some(reason) = view.setup_reason.get_mut(index) {
-                                *reason = error.reason_text().to_string();
-                            }
-                            let reason = error.reason_text().to_string();
-                            let name = view.infos[index].name.clone();
-                            view.error = if reason.is_empty() {
-                                i18n::needs_setup(view.lang, &name)
-                            } else {
-                                reason
-                            };
-                            if !view.asked_setup[index] {
-                                view.asked_setup[index] = true;
-                                view.go(Route::Plugins, cx);
-                            }
-                        } else if error.kind() == SourceErrorKind::SignIn {
-                            if let Some(needs) = view.needs_sign_in.get_mut(index) {
-                                *needs = true;
-                            }
-                            if !view.asked_sign_in[index] {
-                                view.asked_sign_in[index] = true;
-                                view.prompt_sign_in(index, cx);
-                            }
-                            let name = view.infos[index].name.clone();
-                            view.error = i18n::sign_in_to_see(view.lang, &name);
-                        } else {
-                            let fallback = load_failed_fallback(&error_route, view.lang);
-                            let detail = error.reason_text();
-                            view.error = if error.kind() == SourceErrorKind::Unsupported
-                                || detail.is_empty()
-                            {
-                                fallback.to_string()
-                            } else {
-                                format!("{fallback}: {detail}")
-                            };
-                        }
+                        let fallback = load_failed_fallback(&error_route, view.lang);
+                        let message = view.problem(index, error, fallback, cx);
+                        view.error = message;
                     }
                 }
                 cx.notify();
@@ -4601,8 +4629,10 @@ impl AppView {
                         view.ask_page_likes(cx);
                     }
                     Err(error) => {
+                        let index = view.active;
                         let message = view.t("Couldn't load your liked songs");
-                        view.liked_error = format!("{message}: {}", error.reason_text());
+                        let problem = view.problem(index, error, message, cx);
+                        view.liked_error = problem;
                     }
                 }
                 cx.notify();
@@ -4651,8 +4681,10 @@ impl AppView {
                         view.ask_page_likes(cx);
                     }
                     Err(error) => {
+                        let index = view.active;
                         let message = view.t("Couldn't load this podcast");
-                        view.episodes_error = format!("{message}: {}", error.reason_text());
+                        let problem = view.problem(index, error, message, cx);
+                        view.episodes_error = problem;
                     }
                 }
                 cx.notify();
@@ -4700,9 +4732,10 @@ impl AppView {
                         }
                     }
                     Err(error) => {
+                        let index = view.active;
                         let message = view.t("Couldn't load your albums");
-                        view.saved_albums_error =
-                            format!("{message}: {}", error.reason_text());
+                        let problem = view.problem(index, error, message, cx);
+                        view.saved_albums_error = problem;
                     }
                 }
                 cx.notify();
@@ -4754,7 +4787,12 @@ impl AppView {
                         // The songs that just came are asked about too.
                         view.ask_page_likes(cx);
                     }
-                    Err(error) => view.search_error = error.reason_text().to_string(),
+                    Err(error) => {
+                        let index = view.active;
+                        let message = view.t("The search failed");
+                        let problem = view.problem(index, error, message, cx);
+                        view.search_error = problem;
+                    }
                 }
                 cx.notify();
             })
