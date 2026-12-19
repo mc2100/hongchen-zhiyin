@@ -73,6 +73,10 @@ pub struct Snapshot {
     pub repeat: Repeat,
     /// Why the current track did not play, or "".
     pub error: String,
+    /// How much of the song playing has come in, from 0 to 1, for the
+    /// progress bar to shade what has downloaded; 1 when nothing is coming
+    /// in or the source didn't say its size.
+    pub downloaded: f32,
     /// The current track's lyrics, once asked for.
     pub lyrics: Option<Arc<Vec<Line>>>,
     pub lyrics_loaded: bool,
@@ -115,6 +119,7 @@ impl Player {
     pub fn new(sources: Sources, cache_dir: impl Into<PathBuf>) -> Self {
         let shared = Arc::new(RwLock::new(Snapshot {
             volume: 0.8,
+            downloaded: 1.0,
             ..Snapshot::default()
         }));
         let (tx, rx) = std::sync::mpsc::channel();

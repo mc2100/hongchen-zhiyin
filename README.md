@@ -563,3 +563,5 @@ derivative work and is distributed under the same license.
 - M114: the daily card's covers fan out and back in as the pointer enters and leaves it, as `dailyStack` and `stackSpring` in `ui_daily.go` do: the two covers behind slide 10 and 20 left and 2 up, the sleeve lifts 3, following a spring of Go's 600 ms bounce that settles exactly; with Reduce Motion on they stay put — done.
 
 - M115: times round to the nearest second as `clock` in `ui_kit.go` does, so the player's clock reaches 0:01 at half a second instead of holding 0:00, and times and counts show in tabular figures (`tnum`) as `FontFeatures("tnum")` in MyGo's views asks — across the player bar, Now Playing, rows, episodes, podcast lists, daily picks and the queue — so digits keep their columns as they change — done.
+
+- M116: the progress bars show what has downloaded, as `Downloaded` in `player.go` and `scrubber` in `ui_player.go` draw it: a song still coming in keeps its share beside the output, the snapshot carries it as `downloaded`, and both the player bar and Now Playing shade the track up to how much has arrived, so what is buffered shows behind what has played — done.

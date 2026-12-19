@@ -4,7 +4,7 @@
 //! crossfades, which come with the audio effects in M6.
 
 use crate::ahead::{file_path, Ahead, AheadAudio};
-use crate::download::{Cache, Download};
+use crate::download::{Cache, Download, DownloadStatus};
 use crate::fade::{Fader, FADE_IN, FADE_OUT};
 use crate::queue::{Queue, Repeat};
 use crate::spectrum::{Metered, Spectrum};
@@ -108,6 +108,7 @@ pub(crate) struct RemoteProblem {
 pub(crate) struct Loaded {
     decoder: Metered<rodio::Decoder<Watched>>,
     spectrum: Arc<Spectrum>,
+    download: Option<DownloadStatus>,
     stream: Stream,
     watch: Arc<WatchState>,
 }
@@ -290,6 +291,9 @@ pub(crate) struct Engine {
     failures: Arc<Mutex<Vec<PlaybackFailure>>>,
     /// The spectrum of what plays, shared with the player the views read.
     spectrum: Arc<Mutex<Option<Arc<Spectrum>>>>,
+    /// Where the bytes of what plays have got to, if they come in over the
+    /// network.
+    download: Option<DownloadStatus>,
 }
 
 impl Engine {
@@ -353,6 +357,7 @@ impl Engine {
             ahead: None,
             failures,
             spectrum,
+            download: None,
         }
     }
 
@@ -575,6 +580,7 @@ impl Engine {
                 self.gain = norm_gain(&loaded.stream);
                 self.stream = Some(loaded.stream);
                 self.watch = Some(loaded.watch);
+                self.download = loaded.download.clone();
                 if let Ok(mut active) = self.spectrum.lock() {
                     *active = Some(loaded.spectrum.clone());
                 }
@@ -632,6 +638,7 @@ impl Engine {
         if let Ok(mut active) = self.spectrum.lock() {
             *active = None;
         }
+        self.download = None;
         self.watch = None;
         self.mode = Mode::Idle;
         self.fade.attach(1.0);
@@ -1513,6 +1520,11 @@ impl Engine {
         snapshot.shuffle = self.queue.shuffle();
         snapshot.repeat = self.queue.repeat();
         snapshot.error = self.error.clone();
+        snapshot.downloaded = self
+            .download
+            .as_ref()
+            .and_then(|download| download.progress())
+            .unwrap_or(1.0);
         snapshot.lyrics = self.lyrics.clone();
         snapshot.lyrics_loaded = self.lyrics_loaded;
         snapshot.radio = self.radio.as_ref().map(|r| r.name.clone()).unwrap_or_default();
@@ -1600,6 +1612,10 @@ fn open_audio(
         }
     };
     let byte_len = audio.byte_len();
+    let download = match &audio {
+        Audio::Network(download) => Some(download.status()),
+        Audio::File(_) => None,
+    };
     let watch = Arc::new(WatchState::new(tx));
     let watched = Watched {
         inner: audio,
@@ -1619,6 +1635,7 @@ fn open_audio(
     Ok(Loaded {
         decoder,
         spectrum,
+        download,
         stream,
         watch,
     })

@@ -443,6 +443,7 @@ pub(crate) fn scrubber_on_dark(
     } else {
         0.0
     };
+    let downloaded = snapshot.downloaded.clamp(0.0, 1.0);
     let fill = div().h_full().rounded_full().w(relative(ratio));
     let fill = if smoking {
         fill.bg(linear_gradient(
@@ -485,11 +486,24 @@ pub(crate) fn scrubber_on_dark(
         }))
         .child(
             div()
+                .relative()
                 .w_full()
                 .h(px(4.))
                 .rounded_full()
                 .bg(track_colour)
                 .group_hover(group.clone(), |bar| bar.h(px(6.)))
+                .when(downloaded > 0.0 && downloaded < 1.0, |track| {
+                    track.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .h_full()
+                            .w(relative(downloaded))
+                            .rounded_full()
+                            .bg(track_colour),
+                    )
+                })
                 .child(fill),
         )
         .child(
@@ -561,6 +575,7 @@ fn progress_bars(
     } else {
         0.0
     };
+    let downloaded = snapshot.downloaded.clamp(0.0, 1.0);
     let fill = div().h_full().rounded_full().w(relative(ratio));
     let fill = if smoking {
         fill.bg(linear_gradient(
@@ -617,11 +632,24 @@ fn progress_bars(
                 }))
                 .child(
                     div()
+                        .relative()
                         .w_full()
                         .h(px(4.))
                         .rounded_full()
                         .bg(track_colour)
                         .group_hover(group.clone(), |bar| bar.h(px(6.)))
+                        .when(downloaded > 0.0 && downloaded < 1.0, |track| {
+                            track.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .h_full()
+                                    .w(relative(downloaded))
+                                    .rounded_full()
+                                    .bg(track_colour),
+                            )
+                        })
                         .child(fill),
                 )
                 .child(

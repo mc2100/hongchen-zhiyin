@@ -130,6 +130,34 @@ impl Download {
     pub fn total(&self) -> Option<u64> {
         self.shared.progress.lock().unwrap().total
     }
+
+    /// Where the bytes coming in have got to, which the progress bar shows
+    /// while they come, as `Progress` in `download.go` tells it.
+    pub(crate) fn status(&self) -> DownloadStatus {
+        DownloadStatus {
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+/// How far a song's download has come, kept beside the output to draw what
+/// has arrived behind the progress bar.
+#[derive(Clone)]
+pub(crate) struct DownloadStatus {
+    shared: Arc<Shared>,
+}
+
+impl DownloadStatus {
+    /// The share that has come in, from 0 to 1, if the source said how big
+    /// the song is.
+    pub(crate) fn progress(&self) -> Option<f32> {
+        let progress = self.shared.progress.lock().ok()?;
+        let total = progress.total?;
+        if total == 0 {
+            return None;
+        }
+        Some((progress.downloaded as f32 / total as f32).clamp(0., 1.))
+    }
 }
 
 impl Drop for Download {
@@ -490,6 +518,29 @@ pub fn download_song(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_tells_how_much_of_a_known_size_has_come_in() {
+        let shared = Arc::new(Shared {
+            progress: Mutex::new(Progress {
+                downloaded: 25,
+                total: Some(100),
+                done: false,
+                error: None,
+            }),
+            ready: Condvar::new(),
+            cancel: AtomicBool::new(false),
+        });
+        let status = DownloadStatus { shared };
+        assert_eq!(status.progress(), Some(0.25));
+        status.shared.progress.lock().unwrap().downloaded = 150;
+        assert_eq!(status.progress(), Some(1.));
+        {
+            let mut progress = status.shared.progress.lock().unwrap();
+            progress.total = None;
+        }
+        assert_eq!(status.progress(), None);
+    }
 
     #[test]
     fn reads_wait_for_bytes_and_a_whole_song_is_kept() {
