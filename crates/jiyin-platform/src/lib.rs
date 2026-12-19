@@ -150,6 +150,54 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     reveal_in_folder(path)
 }
 
+/// Moves a folder to the desktop's Trash, recoverable, as `removePlugin` in
+/// `plugin_install.go` does with `trashItem`.
+pub fn move_to_trash(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    move_to_trash_impl(path)
+}
+
+#[cfg(windows)]
+fn move_to_trash_impl(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{
+        SHFileOperationW, SHFILEOPSTRUCTW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+        FOF_SILENT, FO_DELETE,
+    };
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    // The shell takes a list of paths, ending in an empty one.
+    let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    wide.extend([0, 0]);
+    let flags = FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_NOERRORUI.0 | FOF_SILENT.0;
+    let mut operation = SHFILEOPSTRUCTW {
+        hwnd: HWND(std::ptr::null_mut()),
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(wide.as_ptr()),
+        pTo: PCWSTR::null(),
+        fFlags: flags as u16,
+        fAnyOperationsAborted: Default::default(),
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: PCWSTR::null(),
+    };
+    let result = unsafe { SHFileOperationW(&mut operation) };
+    if result != 0 {
+        return Err(format!("moving to the Trash failed ({result})"));
+    }
+    if operation.fAnyOperationsAborted.as_bool() {
+        return Err("moving to the Trash was aborted".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn move_to_trash_impl(path: &Path) -> Result<(), String> {
+    std::fs::remove_dir_all(path).map_err(|e| e.to_string())
+}
+
 /// Asks the listener for folders to add, with the desktop's own picker.
 /// Answers none if they close it, or if the desktop has none to show.
 #[cfg(windows)]

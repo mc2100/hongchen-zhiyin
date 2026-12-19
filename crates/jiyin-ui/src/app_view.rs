@@ -4200,7 +4200,11 @@ impl AppView {
         let folder = self.data_dir.join("plugins").join(&id);
         cx.spawn(async move |_, cx| {
             cx.background_spawn(async move {
-                let _ = std::fs::remove_dir_all(&folder);
+                // Its folder goes to the Trash, recoverable, as `removePlugin`
+                // in `plugin_install.go` does.
+                if let Err(error) = jiyin_platform::move_to_trash(&folder) {
+                    eprintln!("removing plugin {id}: {error}");
+                }
             })
             .await;
         })

@@ -473,3 +473,7 @@ derivative work and is distributed under the same license.
   keep it: switching sources writes the source's id to `source` in settings.json, the app starts
   on that source when it is still on, and removing or turning off the one showing leaves the
   first kept in its place — done.
+
+- M93: removing a plugin moves its folder to the desktop's Trash, recoverable, as `removePlugin`
+  in `plugin_install.go` does with `trashItem`, rather than deleting it for good while the dialog
+  promised the Trash: on Windows through the shell's `SHFileOperationW` with undo allowed — done.
