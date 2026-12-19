@@ -20,6 +20,10 @@ pub const PLACEHOLDER_SIZE: u32 = 600;
 /// The most a cover may take, as `maxFetch` in `fetch.go` is 64 MB.
 const MAX_FETCH: u64 = 64 << 20;
 
+/// The most room the kept covers may take, after which the oldest go, keeping
+/// the cache bounded as `artLimit` in `artwork.go` keeps the covers in memory.
+const MAX_CACHE: u64 = 128 << 20;
+
 /// The URL to fetch the picture at `url` with to show it `size` pixels
 /// across, as `SizedImage` in `fetch.go` does: its `{size}` placeholder,
 /// as a source gives it or escaped, filled in, else the URL itself.
@@ -294,9 +298,45 @@ fn fetch(url: &str, headers: Option<&HashMap<String, String>>, target: &Path) ->
         let part = target.with_extension("part");
         std::fs::write(&part, &bytes).map_err(|error| error.to_string())?;
         std::fs::rename(&part, target).map_err(|error| error.to_string())?;
+        if let Some(dir) = target.parent() {
+            prune(dir, MAX_CACHE);
+        }
         return Ok(());
     }
     Err("too many redirects".to_string())
+}
+
+/// Drops the covers asked for longest ago once those kept take more than
+/// `max_bytes`, as `add` in `artwork.go` drops the least recently used.
+fn prune(dir: &Path, max_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            let at = metadata.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((at, metadata.len(), path))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+    if total <= max_bytes {
+        return;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, size, path) in files {
+        if total <= max_bytes || !path.exists() {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -348,7 +388,7 @@ mod tests {
         );
     }
 
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
 
     /// Serves one response, answering the request it read.
     fn serve_once(response: String) -> (String, std::thread::JoinHandle<String>) {
@@ -390,6 +430,29 @@ mod tests {
         let request = handle.join().unwrap().to_ascii_lowercase();
         assert!(request.contains("cookie: music-token=abc"), "{request}");
         assert_eq!(std::fs::read(&target).unwrap(), b"cover");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_the_kept_covers_under_their_limit() {
+        let dir = std::env::temp_dir().join(format!("jiyin-art-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now();
+        for (index, name) in ["a", "b", "c"].iter().enumerate() {
+            let path = dir.join(name);
+            std::fs::write(&path, vec![0u8; 10]).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(now - Duration::from_secs(30 - index as u64 * 10))
+                .unwrap();
+        }
+        prune(&dir, 15);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
+            .collect();
+        left.sort();
+        assert_eq!(left, vec!["c"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -515,3 +515,8 @@ derivative work and is distributed under the same license.
   images (only for their hosts, dropped on a redirect elsewhere) and kept under the app's
   `artwork` folder so the same cover is fetched once; while a cover loads or fails, or where a
   song has none, a quiet music note shows in its place — done.
+
+- M99: the covers kept on disk stay bounded as the covers in memory are in `artwork.go`:
+  after a cover lands, those asked for longest ago are dropped once the folder takes more
+  than 128 MB, keeping the most recent ones; the record's label and rows are fetched at
+  smaller sizes, and the artwork folder is set from the app's data directory — done.
