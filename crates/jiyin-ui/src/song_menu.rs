@@ -5,6 +5,7 @@ use crate::settings::Language;
 use crate::{i18n, AppView, PageData, Route};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::Icon;
 use gpui_kit::*;
@@ -29,6 +30,8 @@ pub(crate) struct SongMenu {
     can_artist: bool,
     can_album: bool,
     can_add: bool,
+    /// Make a new playlist for it, from the Add to Playlist submenu.
+    can_create: bool,
     /// The listener's playlists it can be added to, by ID and name, but the
     /// one its page already lists it in.
     add_targets: Vec<(String, String)>,
@@ -37,6 +40,7 @@ pub(crate) struct SongMenu {
     can_move: bool,
     lang: Language,
     player: Player,
+    naming_input: Entity<InputState>,
     view: WeakEntity<AppView>,
 }
 
@@ -76,18 +80,21 @@ impl SongMenu {
         };
         let can_remove = editing.is_some() && source.can("removeFromPlaylist");
         let can_move = editing.is_some() && source.can("movePlaylistTrack");
+        let can_create = can_add && source.can("createPlaylist");
         Self {
             track: track.clone(),
             queue,
             can_artist: source.can("artist"),
             can_album: source.can("album"),
             can_add,
+            can_create,
             add_targets,
             editing,
             can_remove,
             can_move,
             lang: view.lang,
             player: view.player.clone(),
+            naming_input: view.naming_input.clone(),
             view: cx.entity().downgrade(),
         }
     }
@@ -102,12 +109,14 @@ impl SongMenu {
             can_artist,
             can_album,
             can_add,
+            can_create,
             add_targets,
             editing,
             can_remove,
             can_move,
             lang,
             player,
+            naming_input,
             view,
         } = self;
         move |mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
@@ -192,16 +201,40 @@ impl SongMenu {
             }
             // Into the listener's playlists, and within the one its page
             // lists it in, as `playlistItems` in `ui_playlistedit.go` does.
-            if can_add && !add_targets.is_empty() {
+            if can_add && (can_create || !add_targets.is_empty()) {
                 menu = menu.separator();
                 let targets = add_targets.clone();
                 let track_id = track.id.clone();
+                let add_track = track.clone();
+                let new_view = view.clone();
+                let input = naming_input.clone();
                 let view = view.clone();
                 menu = menu.submenu(
                     i18n::tr(lang, "Add to Playlist"),
                     window,
                     cx,
                     move |mut sub, _, _| {
+                        if can_create {
+                            let new_view = new_view.clone();
+                            let input = input.clone();
+                            let add_track = add_track.clone();
+                            sub = sub.item(
+                                PopupMenuItem::new(i18n::tr(lang, "New Playlist…")).on_click(
+                                    move |_, window, cx| {
+                                        let add_track = add_track.clone();
+                                        let _ = new_view.update(cx, |view, cx| {
+                                            view.open_new_playlist(Some(add_track), cx);
+                                        });
+                                        crate::app_view::focus_naming_input(
+                                            &input, "", window, cx,
+                                        );
+                                    },
+                                ),
+                            );
+                            if !targets.is_empty() {
+                                sub = sub.separator();
+                            }
+                        }
                         for (pid, name) in &targets {
                             let view = view.clone();
                             let pid = pid.clone();

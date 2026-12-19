@@ -57,7 +57,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Songs you like will show here" => "你喜欢的歌曲会出现在这里",
         "No songs" => "暂无歌曲",
         "No albums" => "暂无专辑",
-        "Save" => "收藏",
+        "Save" => "保存",
         "Saved" => "已收藏",
         "Follow" => "关注",
         "Following" => "已关注",
@@ -88,7 +88,32 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't move the song. Try again later." => "移动失败，请稍后再试",
         "Unfollowed" => "已取消关注",
         "That didn't work. Try again later." => "操作失败，请稍后再试",
+        "Cancel" => "取消",
+        "Create" => "创建",
+        "Creating…" => "正在创建…",
+        "Delete" => "删除",
+        "Playlist Name" => "歌单名称",
+        "New Playlist" => "新建歌单",
+        "New Playlist…" => "新建歌单…",
+        "Rename Playlist" => "重命名歌单",
+        "Rename…" => "重命名…",
+        "Delete Playlist" => "删除歌单",
+        "Delete Playlist…" => "删除歌单…",
+        "Playlist deleted" => "已删除歌单",
+        "Couldn't create the playlist. Try again later." => "创建歌单失败，请稍后再试",
+        "Couldn't rename the playlist. Try again later." => "重命名失败，请稍后再试",
+        "Couldn't delete the playlist. Try again later." => "删除失败，请稍后再试",
         _ => key,
+    }
+}
+
+/// What the dialog asks before deleting a playlist, as
+/// `Tf("Delete the playlist “%s”? This can't be undone.", name)` writes it.
+pub fn delete_playlist_question(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("确定删除歌单“{name}”吗？删除后无法恢复。")
+    } else {
+        format!("Delete the playlist “{name}”? This can't be undone.")
     }
 }
 

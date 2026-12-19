@@ -121,3 +121,10 @@ derivative work and is distributed under the same license.
   an artist, and what failed of liking, saving an album, editing a playlist's songs say what they
   did in a pill over the bottom of the window, in the app's inverted colours, which puts itself
   away after a moment — done.
+- M31: making, renaming and deleting the listener's playlists — the My Playlists heading and a
+  plus beside it ask for a name in MyGo's dialog, where Enter or Create makes the playlist and
+  opens its page, and Add to Playlist offers New Playlist… to make one with the song already
+  added; right-clicking one of the listener's own playlists in the sidebar offers Rename…, which
+  shows the new name at once and puts it back if the source refuses, and Delete Playlist…, which
+  asks first and leaves its page and comes back if refused; Escape or Cancel puts either dialog
+  away — done.

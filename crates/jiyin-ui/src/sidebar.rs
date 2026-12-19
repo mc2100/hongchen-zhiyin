@@ -1,9 +1,10 @@
 //! The sidebar: the app's name, the source showing and its navigation, and
 //! the sources to switch between. The measurements follow `ui_sidebar.go`.
 
-use crate::{AppView, Route, SIDEBAR_WIDTH};
+use crate::{i18n, AppView, Route, SIDEBAR_WIDTH};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -25,12 +26,14 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
     // The listener's playlists, as MyGo lists them under the navigation.
     let mine: Vec<&Playlist> = view.playlists.iter().filter(|list| list.mine).collect();
     let saved: Vec<&Playlist> = view.playlists.iter().filter(|list| !list.mine).collect();
-    if !mine.is_empty() {
+    let can_create = view.sources[view.active].can("createPlaylist");
+    if !mine.is_empty() || can_create {
         items.extend(playlist_list(
             "mine",
             view.t("My Playlists"),
             mine,
             view.mine_collapsed,
+            can_create,
             view,
             &theme,
             cx,
@@ -42,6 +45,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
             view.t("Saved Playlists"),
             saved,
             view.saved_collapsed,
+            false,
             view,
             &theme,
             cx,
@@ -572,6 +576,7 @@ fn playlist_list(
     title: &'static str,
     lists: Vec<&Playlist>,
     collapsed: bool,
+    can_create: bool,
     view: &AppView,
     theme: &Theme,
     cx: &mut Context<AppView>,
@@ -602,6 +607,26 @@ fn playlist_list(
                     .text_color(faint)
                     .child(title),
             )
+            .when(can_create, |row| {
+                row.child(
+                    div()
+                        .id("new-playlist")
+                        .size(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |button| button.bg(hover))
+                        .child(Icon::new(IconName::Plus).size(px(13.)).text_color(faint))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            cx.stop_propagation();
+                            view.open_new_playlist(None, cx);
+                            let input = view.naming_input.clone();
+                            crate::app_view::focus_naming_input(&input, "", window, cx);
+                        })),
+                )
+            })
             .child(
                 Icon::new(if collapsed {
                     IconName::ChevronRight
@@ -624,6 +649,8 @@ fn playlist_list(
     if collapsed {
         return children;
     }
+    let can_rename = view.sources[view.active].can("renamePlaylist");
+    let can_delete = view.sources[view.active].can("deletePlaylist");
     for playlist in lists {
         let route = Route::Playlist(playlist.id.clone());
         let selected = view.route == route && !view.now_playing;
@@ -631,6 +658,10 @@ fn playlist_list(
         let id = SharedString::from(format!("playlist-{id}-{}", playlist.id));
         let name = playlist.name.clone();
         let image = playlist.image_url.clone();
+        let menu = (playlist.mine
+            && !playlist.fixed
+            && (can_rename || can_delete))
+            .then(|| playlist_menu(playlist, view, cx));
         let cover = match image.as_deref().filter(|url| !url.is_empty()) {
             Some(url) => img(crate::artwork(url))
                 .size(px(22.))
@@ -643,32 +674,83 @@ fn playlist_list(
                 .bg(theme.muted)
                 .into_any_element(),
         };
-        children.push(
-            div()
-                .id(id.clone())
-                .h_flex()
-                .w_full()
-                .h(px(34.))
-                .px(px(8.))
-                .gap(px(10.))
-                .items_center()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .when(selected, |row| row.bg(theme.sidebar_accent))
-                .hover(move |row| row.bg(hover))
-                .text_size(px(13.))
-                .text_color(if selected {
-                    theme.primary
-                } else {
-                    theme.sidebar_foreground
-                })
-                .child(cover)
-                .child(div().truncate().child(name))
-                .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)))
-                .into_any_element(),
-        );
+        let row = div()
+            .id(id.clone())
+            .h_flex()
+            .w_full()
+            .h(px(34.))
+            .px(px(8.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.sidebar_accent))
+            .hover(move |row| row.bg(hover))
+            .text_size(px(13.))
+            .text_color(if selected {
+                theme.primary
+            } else {
+                theme.sidebar_foreground
+            })
+            .child(cover)
+            .child(div().truncate().child(name))
+            .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)));
+        children.push(match menu {
+            Some(menu) => row.context_menu(menu).into_any_element(),
+            None => row.into_any_element(),
+        });
     }
     children
+}
+
+/// What can be done with a playlist of the listener's from the sidebar, as
+/// `playlistMenu` in `ui_account.go` offers.
+fn playlist_menu(
+    playlist: &Playlist,
+    view: &AppView,
+    cx: &mut Context<AppView>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    let source = &view.sources[view.active];
+    let can_rename = source.can("renamePlaylist");
+    let can_delete = source.can("deletePlaylist");
+    let lang = view.lang;
+    let id = playlist.id.clone();
+    let name = playlist.name.clone();
+    let weak = cx.entity().downgrade();
+    let input: Entity<InputState> = view.naming_input.clone();
+    move |mut menu: PopupMenu, _, _| {
+        if can_rename {
+            let weak = weak.clone();
+            let id = id.clone();
+            let name = name.clone();
+            let input = input.clone();
+            menu = menu.item(
+                PopupMenuItem::new(i18n::tr(lang, "Rename…")).on_click(move |_, window, cx| {
+                    let id = id.clone();
+                    let _ = weak.update(cx, |view, cx| view.start_rename(id, cx));
+                    crate::app_view::focus_naming_input(&input, &name, window, cx);
+                }),
+            );
+        }
+        if can_delete {
+            if can_rename {
+                menu = menu.separator();
+            }
+            let weak = weak.clone();
+            let id = id.clone();
+            let name = name.clone();
+            menu = menu.item(
+                PopupMenuItem::new(i18n::tr(lang, "Delete Playlist…")).on_click(
+                    move |_, _, cx| {
+                        let id = id.clone();
+                        let name = name.clone();
+                        let _ = weak.update(cx, |view, cx| view.confirm_delete(id, name, cx));
+                    },
+                ),
+            );
+        }
+        menu
+    }
 }
 
 fn source_row(

@@ -5,7 +5,7 @@ use crate::settings::{Appearance, Language, Settings};
 use crate::{home, i18n, now_playing, player_bar, sidebar, Route, TOP_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -23,6 +23,22 @@ pub(crate) struct SettingInput {
     pub source: usize,
     pub key: String,
     pub input: Entity<InputState>,
+}
+
+/// The dialog asking for a playlist's name: a new one's, or the new name of
+/// the playlist `rename`, with the song to add to a new one if `add` is set.
+#[derive(Clone)]
+struct NamingDialog {
+    rename: Option<String>,
+    add: Option<Track>,
+    busy: bool,
+}
+
+/// The dialog asking whether to delete one of the listener's playlists.
+#[derive(Clone)]
+struct DeletingDialog {
+    id: String,
+    name: String,
 }
 
 /// What a source answered for the page showing.
@@ -133,6 +149,12 @@ pub struct AppView {
     /// older one doesn't put away a newer.
     toast: Option<String>,
     toast_id: u64,
+    /// The playlist name dialog, when it is open, and the deletion one.
+    naming: Option<NamingDialog>,
+    deleting: Option<DeletingDialog>,
+    /// What is typed in the playlist name dialog.
+    pub(crate) naming_input: Entity<InputState>,
+    _naming_subscription: Subscription,
 }
 
 impl AppView {
@@ -162,6 +184,18 @@ impl AppView {
             InputState::new(window, cx).placeholder(i18n::tr(lang, "Search"))
         });
         let subscription = subscribe_search(&search, window, cx);
+        let naming_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(lang, "Playlist Name"))
+        });
+        let naming_subscription = cx.subscribe_in(
+            &naming_input,
+            window,
+            |view, _, event, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => view.submit_playlist_name(cx),
+                _ => {}
+            },
+        );
         // Every text setting a source asks for gets a field of its own,
         // filled in with what the source has.
         let mut setting_inputs = Vec::new();
@@ -313,6 +347,10 @@ impl AppView {
             settings_window: None,
             toast: None,
             toast_id: 0,
+            naming: None,
+            deleting: None,
+            naming_input,
+            _naming_subscription: naming_subscription,
         };
         view.apply_appearance(window, cx);
         view.load(cx);
@@ -626,6 +664,10 @@ impl AppView {
                     let message = view.t("Added to the playlist");
                     view.toast(message, cx);
                     view.load_playlists(cx);
+                    // The playlist showing lists the songs it has now.
+                    if matches!(&view.route, Route::Playlist(active) if *active == pid) {
+                        view.load(cx);
+                    }
                 } else {
                     let message = view.t("Couldn't add it to the playlist. Try again later.");
                     view.toast(message, cx);
@@ -755,6 +797,212 @@ impl AppView {
                         }
                     }
                     let message = view.t("Couldn't move the song. Try again later.");
+                    view.toast(message, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks for the name of a playlist to make, adding `add` to it if set, as
+    /// `newPlaylist` in `ui_playlistedit.go` does.
+    pub(crate) fn open_new_playlist(&mut self, add: Option<Track>, cx: &mut Context<Self>) {
+        if !self.sources[self.active].can("createPlaylist") {
+            return;
+        }
+        self.naming = Some(NamingDialog {
+            rename: None,
+            add,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    /// Asks for a new name for the listener's playlist `id`, as `startRename`
+    /// in `ui_playlistedit.go` does.
+    pub(crate) fn start_rename(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.editable(&id) {
+            return;
+        }
+        self.naming = Some(NamingDialog {
+            rename: Some(id),
+            add: None,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    /// Puts away the playlist name dialog.
+    pub(crate) fn close_naming(&mut self, cx: &mut Context<Self>) {
+        self.naming = None;
+        cx.notify();
+    }
+
+    /// Makes the playlist named in the dialog, or renames one: at once in the
+    /// app, as its source may refuse, when renaming, as `submitName` in
+    /// `ui_playlistedit.go` does.
+    pub(crate) fn submit_playlist_name(&mut self, cx: &mut Context<Self>) {
+        let Some(naming) = self.naming.clone() else {
+            return;
+        };
+        if naming.busy {
+            return;
+        }
+        let name = self.naming_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if let Some(id) = naming.rename {
+            self.naming = None;
+            let Some(index) = self
+                .playlists
+                .iter()
+                .position(|playlist| playlist.id == id && playlist.mine && !playlist.fixed)
+            else {
+                cx.notify();
+                return;
+            };
+            let old = self.playlists[index].name.clone();
+            if old == name {
+                cx.notify();
+                return;
+            }
+            self.playlists[index].name = name.clone();
+            if let Some(PageData::Playlist(page)) = &mut self.page {
+                if page.id == id {
+                    page.name = name.clone();
+                }
+            }
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let sent_id = id.clone();
+                let sent_name = name.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        source.rename_playlist(&sent_id, &sent_name)
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    if result.is_err() {
+                        if let Some(playlist) =
+                            view.playlists.iter_mut().find(|playlist| playlist.id == id)
+                        {
+                            playlist.name = old.clone();
+                        }
+                        if let Some(PageData::Playlist(page)) = &mut view.page {
+                            if page.id == id {
+                                page.name = old.clone();
+                            }
+                        }
+                        let message = view.t("Couldn't rename the playlist. Try again later.");
+                        view.toast(message, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        if let Some(naming) = &mut self.naming {
+            naming.busy = true;
+        }
+        cx.notify();
+        let add = naming.add;
+        cx.spawn(async move |this, cx| {
+            let sent_name = name.clone();
+            let result = cx
+                .background_spawn(async move { source.create_playlist(&sent_name) })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Some(naming) = &mut view.naming {
+                    naming.busy = false;
+                }
+                match result {
+                    Ok(mut playlist) => {
+                        view.naming = None;
+                        playlist.mine = true;
+                        let pid = playlist.id.clone();
+                        view.playlists.insert(0, playlist);
+                        view.now_playing = false;
+                        view.go(Route::Playlist(pid.clone()), cx);
+                        if let Some(track) = add {
+                            view.add_to_playlist(pid, track.id, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(_) => {
+                        let message = view.t("Couldn't create the playlist. Try again later.");
+                        view.toast(message, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks whether to delete the listener's playlist `id`, as `confirmDelete`
+    /// in `ui_playlistedit.go` does.
+    pub(crate) fn confirm_delete(
+        &mut self,
+        id: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.deleting = Some(DeletingDialog { id, name });
+        cx.notify();
+    }
+
+    /// Puts away the dialog asking whether to delete a playlist.
+    pub(crate) fn close_deleting(&mut self, cx: &mut Context<Self>) {
+        self.deleting = None;
+        cx.notify();
+    }
+
+    /// Deletes the playlist the dialog asked about: at once from the sidebar,
+    /// leaving its page, and then with its source, which may refuse: it comes
+    /// back then, as `deleteChosen` in `ui_playlistedit.go` does.
+    pub(crate) fn delete_chosen(&mut self, cx: &mut Context<Self>) {
+        let Some(deleting) = self.deleting.take() else {
+            return;
+        };
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            cx.notify();
+            return;
+        };
+        let Some(index) = self.playlists.iter().position(|playlist| {
+            playlist.id == deleting.id && playlist.mine && !playlist.fixed
+        }) else {
+            cx.notify();
+            return;
+        };
+        let removed = self.playlists.remove(index);
+        let gone = |route: &Route| matches!(route, Route::Playlist(id) if *id == deleting.id);
+        self.history.retain(|route| !gone(route));
+        self.forward.retain(|route| !gone(route));
+        if gone(&self.route) {
+            let target = self.history.pop().unwrap_or(Route::Home);
+            self.route = target;
+            self.after_navigate(cx);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent_id = deleting.id.clone();
+            let result = cx
+                .background_spawn(async move { source.delete_playlist(&sent_id) })
+                .await;
+            this.update(cx, |view, cx| {
+                if result.is_err() {
+                    let at = index.min(view.playlists.len());
+                    view.playlists.insert(at, removed);
+                    let message = view.t("Couldn't delete the playlist. Try again later.");
+                    view.toast(message, cx);
+                } else {
+                    let message = view.t("Playlist deleted");
                     view.toast(message, cx);
                 }
             })
@@ -1445,6 +1693,19 @@ fn write_session_file(path: &Path, json: &str) -> bool {
     std::fs::write(&part, json).is_ok() && std::fs::rename(&part, path).is_ok()
 }
 
+/// Puts `value` in the playlist name field and gives it the keyboard, as
+/// MyGo's `AutoFocus` does when it opens the dialog.
+pub(crate) fn focus_naming_input(
+    input: &Entity<InputState>,
+    value: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    input.update(cx, |state, cx| state.set_value(value, window, cx));
+    let handle = input.read(cx).focus_handle(cx);
+    window.focus(&handle, cx);
+}
+
 /// What happens as the listener types in, focuses and leaves the search
 /// field: it asks for suggestions, and pressing enter searches.
 fn subscribe_search(
@@ -1595,7 +1856,7 @@ fn shade(color: Hsla, factor: f32) -> Hsla {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let root = v_flex()
+        let mut root = v_flex()
             .relative()
             .size_full()
             .bg(theme.background)
@@ -1626,8 +1887,14 @@ impl Render for AppView {
             .when(self.now_playing, |root| {
                 root.child(now_playing::render(self, window, cx))
             });
+        if self.naming.is_some() {
+            root = root.child(naming_dialog(self, &theme, cx));
+        }
+        if self.deleting.is_some() {
+            root = root.child(deleting_dialog(self, &theme, cx));
+        }
         if let Some(message) = self.toast.clone() {
-            root.child(
+            root = root.child(
                 div()
                     .id("toast")
                     .absolute()
@@ -1649,12 +1916,234 @@ impl Render for AppView {
                             .shadow_lg()
                             .child(message),
                     ),
-            )
-            .into_any_element()
-        } else {
-            root.into_any_element()
+            );
         }
+        root.into_any_element()
     }
+}
+
+/// The dialog asking for a playlist's name, as `playlistNameDialog` in
+/// `ui_playlistedit.go` draws it: a panel over a dimmed window.
+fn naming_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let Some(naming) = view.naming.clone() else {
+        return div().into_any_element();
+    };
+    let title = if naming.rename.is_some() {
+        view.t("Rename Playlist")
+    } else {
+        view.t("New Playlist")
+    };
+    let label = view.t("Playlist Name");
+    let cancel = view.t("Cancel");
+    let submit = if naming.rename.is_some() {
+        view.t("Save")
+    } else if naming.busy {
+        view.t("Creating…")
+    } else {
+        view.t("Create")
+    };
+    let blank = view.naming_input.read(cx).value().trim().is_empty();
+    let disabled = blank || naming.busy;
+    let panel = v_flex()
+        .id("playlist-name")
+        .w(px(360.))
+        .p(px(24.))
+        .gap(px(16.))
+        .rounded(px(18.))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(24.), crate::sidebar::ink(0, 0, 0, 0.4))
+                .blur_radius(px(60.))
+                .spread_radius(px(-12.)),
+        ])
+        .occlude()
+        .capture_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                view.close_naming(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_bold()
+                .text_color(theme.foreground)
+                .child(title),
+        )
+        .child(
+            v_flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_medium()
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+                .child(Input::new(&view.naming_input).w_full().text_size(px(14.))),
+        )
+        .child(
+            h_flex()
+                .justify_end()
+                .gap(px(10.))
+                .mt(px(2.))
+                .child(dialog_button(
+                    "playlist-name-cancel",
+                    cancel,
+                    false,
+                    false,
+                    theme,
+                    cx,
+                    |view, cx| view.close_naming(cx),
+                ))
+                .child(dialog_button(
+                    "playlist-name-submit",
+                    submit,
+                    true,
+                    disabled,
+                    theme,
+                    cx,
+                    |view, cx| view.submit_playlist_name(cx),
+                )),
+        );
+    div()
+        .id("dialog-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(crate::sidebar::ink(0, 0, 0, 0.35))
+        .occlude()
+        .child(panel)
+        .into_any_element()
+}
+
+/// The dialog asking whether to delete one of the listener's playlists, as
+/// `deletePlaylistDialog` in `ui_playlistedit.go` draws it.
+fn deleting_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let Some(deleting) = view.deleting.clone() else {
+        return div().into_any_element();
+    };
+    let title = view.t("Delete Playlist");
+    let message = i18n::delete_playlist_question(view.lang, &deleting.name);
+    let cancel = view.t("Cancel");
+    let confirm = view.t("Delete");
+    let panel = v_flex()
+        .id("playlist-delete")
+        .w(px(360.))
+        .p(px(24.))
+        .gap(px(8.))
+        .rounded(px(18.))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(24.), crate::sidebar::ink(0, 0, 0, 0.4))
+                .blur_radius(px(60.))
+                .spread_radius(px(-12.)),
+        ])
+        .occlude()
+        .capture_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                view.close_deleting(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_bold()
+                .text_color(theme.foreground)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .line_height(px(19.))
+                .text_color(theme.muted_foreground)
+                .child(message),
+        )
+        .child(
+            h_flex()
+                .justify_end()
+                .gap(px(10.))
+                .mt(px(8.))
+                .child(dialog_button(
+                    "playlist-delete-cancel",
+                    cancel,
+                    false,
+                    false,
+                    theme,
+                    cx,
+                    |view, cx| view.close_deleting(cx),
+                ))
+                .child(dialog_button(
+                    "playlist-delete-submit",
+                    confirm,
+                    true,
+                    false,
+                    theme,
+                    cx,
+                    |view, cx| view.delete_chosen(cx),
+                )),
+        );
+    div()
+        .id("dialog-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(crate::sidebar::ink(0, 0, 0, 0.35))
+        .occlude()
+        .child(panel)
+        .into_any_element()
+}
+
+/// A pill button of a dialog, as `pillButton` in `ui_kit.go` draws one:
+/// accent for what does the thing, subtle for what closes it.
+fn dialog_button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    disabled: bool,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+    act: fn(&mut AppView, &mut Context<AppView>),
+) -> AnyElement {
+    let (bg, fg, hover) = if primary {
+        (theme.primary, theme.primary_foreground, theme.primary_hover)
+    } else {
+        (theme.muted, theme.foreground, theme.secondary_active)
+    };
+    div()
+        .id(id)
+        .h(px(36.))
+        .px(px(18.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(14.))
+        .font_semibold()
+        .when(disabled, |button| button.opacity(0.5))
+        .when(!disabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(move |button| button.bg(hover))
+                .on_click(cx.listener(move |view, _, _, cx| act(view, cx)))
+        })
+        .child(label)
+        .into_any_element()
 }
 
 /// The strip over a page: back and forward once there is anywhere to go, the
