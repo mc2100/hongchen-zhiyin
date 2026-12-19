@@ -153,6 +153,58 @@ pub fn install_zip(zip: &Path, plugins_dir: &Path) -> Result<Installed, InstallE
     install_pending(&pending, plugins_dir)
 }
 
+/// The version of the latest release of a plugin's GitHub repository, or its
+/// default branch when it has no release, as `install_repo` would install it.
+pub fn latest_version(repo: &str) -> Result<String, InstallError> {
+    let repo = parse_repo(repo)?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(20))
+        .user_agent("jiyin")
+        .build();
+    let token = crate::community::github_token();
+    let mut request = agent
+        .get(&format!("https://api.github.com/repos/{repo}/releases/latest"))
+        .set("Accept", "application/vnd.github+json");
+    if let Some(token) = &token {
+        request = request.set("Authorization", &format!("Bearer {token}"));
+    }
+    match request.call() {
+        Ok(release) => {
+            #[derive(Deserialize)]
+            struct Release {
+                tag_name: String,
+            }
+            let release: Release = release
+                .into_json()
+                .map_err(|e| InstallError::Message(format!("GitHub's answer: {e}")))?;
+            Ok(release.tag_name)
+        }
+        Err(ureq::Error::Status(404, _)) => {
+            let mut request = agent
+                .get(&format!("https://api.github.com/repos/{repo}"))
+                .set("Accept", "application/vnd.github+json");
+            if let Some(token) = &token {
+                request = request.set("Authorization", &format!("Bearer {token}"));
+            }
+            let body = request
+                .call()
+                .map_err(|_| InstallError::Message("no such public repository on GitHub".into()))?;
+            #[derive(Deserialize)]
+            struct Repo {
+                default_branch: String,
+            }
+            let repo_info: Repo = body
+                .into_json()
+                .map_err(|e| InstallError::Message(format!("GitHub's answer: {e}")))?;
+            Ok(repo_info.default_branch)
+        }
+        Err(ureq::Error::Status(status, _)) => {
+            Err(InstallError::Message(format!("GitHub answered {status}")))
+        }
+        Err(err) => Err(InstallError::Message(format!("GitHub is unreachable: {err}"))),
+    }
+}
+
 /// Installs the latest of a plugin's GitHub repository, by `owner/repo`.
 pub fn install_repo(repo: &str, plugins_dir: &Path) -> Result<Installed, InstallError> {
     let repo = parse_repo(repo)?;

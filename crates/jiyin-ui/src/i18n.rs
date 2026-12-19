@@ -219,6 +219,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Add Folder…" => "添加文件夹…",
         "Rescan" => "重新扫描",
         "Remove" => "移除",
+        "Remove…" => "移除…",
         "Open on GitHub" => "在 GitHub 上打开",
         "From this computer" => "来自本机",
         "Can reach any website" => "可访问任何网站",
@@ -263,6 +264,15 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "From GitHub…" => "从 GitHub…",
         "From a Folder…" => "从文件夹…",
         "Show Plugins Folder" => "显示插件文件夹",
+        "Check for Updates" => "检查更新",
+        "Show Folder" => "显示文件夹",
+        "Up to date" => "已是最新",
+        "Checking for updates…" => "正在检查更新…",
+        "Couldn't check for updates" => "无法检查更新",
+        "Updating…" => "正在更新…",
+        "Its folder moves to the Trash. Its settings stay, in case you install it again." => {
+            "它的文件夹会移到废纸篓。它的设置会保留，以便再次安装时使用。"
+        }
         _ => key,
     }
 }
@@ -547,6 +557,33 @@ pub fn install_plugin(language: Language, name: &str) -> String {
         format!("安装 {name}")
     } else {
         format!("Install {name}")
+    }
+}
+
+/// The Update button of a plugin, as `Tf("Update to %s", version)` writes it.
+pub fn update_to(language: Language, version: &str) -> String {
+    if language == Language::Chinese {
+        format!("更新到 {version}")
+    } else {
+        format!("Update to {version}")
+    }
+}
+
+/// What else can be done with a plugin, as `Tf("More for %s", name)` writes it.
+pub fn more_for(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("{name} 的更多操作")
+    } else {
+        format!("More for {name}")
+    }
+}
+
+/// Asking whether to remove a plugin, as `Tf("Remove %s?", name)` writes it.
+pub fn remove_plugin_question(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("要移除 {name} 吗？")
+    } else {
+        format!("Remove {name}?")
     }
 }
 

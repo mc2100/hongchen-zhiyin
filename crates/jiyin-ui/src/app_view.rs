@@ -48,6 +48,14 @@ pub(crate) struct WallDrag {
     pub moved: bool,
 }
 
+/// What checking a plugin's GitHub repository for a newer version came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PluginCheck {
+    Checking,
+    UpToDate,
+    Failed,
+}
+
 /// A source setting being edited: what the source last held, what is typed
 /// for it now, and whether keeping it is on its way or failed, as
 /// `settingEdit` in `ui_source_settings.go` holds it.
@@ -296,12 +304,28 @@ pub struct AppView {
     plugin_dialog_open: bool,
     plugin_repo: Entity<InputState>,
     _plugin_repo: Subscription,
+    /// What checking each plugin for a newer version came to, the newer
+    /// versions found by source ID, those being updated, and why the last
+    /// update did not work, as `installer` in `plugin_install.go` holds them.
+    pub(crate) plugin_checks: HashMap<String, PluginCheck>,
+    pub(crate) plugin_updates: HashMap<String, String>,
+    pub(crate) plugin_updating: HashSet<String>,
+    pub(crate) plugin_update_errors: HashMap<String, String>,
+    /// The plugin being asked about removing: its ID and name.
+    deleting_plugin: Option<(String, String)>,
     /// The playlist name dialog, when it is open, and the deletion one.
     naming: Option<NamingDialog>,
     deleting: Option<DeletingDialog>,
     /// What is typed in the playlist name dialog.
     pub(crate) naming_input: Entity<InputState>,
     _naming_subscription: Subscription,
+}
+
+/// Takes the item at `index` out of `list`, if it has one.
+fn remove_at<T>(list: &mut Vec<T>, index: usize) {
+    if index < list.len() {
+        list.remove(index);
+    }
 }
 
 /// The quiet parts of the song Now Playing shows, where its top comments
@@ -685,6 +709,11 @@ impl AppView {
             plugin_dialog_open: false,
             plugin_repo,
             _plugin_repo: plugin_repo_subscription,
+            plugin_checks: HashMap::new(),
+            plugin_updates: HashMap::new(),
+            plugin_updating: HashSet::new(),
+            plugin_update_errors: HashMap::new(),
+            deleting_plugin: None,
         };
         view.apply_appearance(window, cx);
         view.measure_cache(cx);
@@ -3427,6 +3456,212 @@ impl AppView {
         let _ = jiyin_platform::reveal(&folder);
     }
 
+    /// Opens the folder a plugin was installed in.
+    pub(crate) fn show_plugin_folder(&mut self, index: usize, _cx: &mut Context<Self>) {
+        let Some(info) = self.infos.get(index) else {
+            return;
+        };
+        let folder = self.data_dir.join("plugins").join(&info.id);
+        let _ = jiyin_platform::reveal(&folder);
+    }
+
+    /// Checks every plugin installed from GitHub for a newer version, once,
+    /// when the Plugins page is shown.
+    pub(crate) fn check_plugin_updates(&mut self, cx: &mut Context<Self>) {
+        for index in 0..self.sources.len() {
+            self.check_plugin_update(index, false, cx);
+        }
+    }
+
+    /// Asks GitHub which version a plugin's repository has now, off the UI
+    /// thread, and keeps it when it is newer than the one installed, as
+    /// `checkPluginUpdate` in `plugin_install.go` does.
+    pub(crate) fn check_plugin_update(
+        &mut self,
+        index: usize,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(info) = self.infos.get(index) else {
+            return;
+        };
+        if info.id == "local" {
+            return;
+        }
+        let Some(repo) = self.sources[index].origin_repo() else {
+            return;
+        };
+        let id = info.id.clone();
+        let installed = info.version.clone().unwrap_or_default();
+        match self.plugin_checks.get(&id) {
+            Some(PluginCheck::Checking) => return,
+            Some(_) if !force => return,
+            _ => {}
+        }
+        if self.plugin_updating.contains(&id) {
+            return;
+        }
+        self.plugin_checks.insert(id.clone(), PluginCheck::Checking);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { jiyin_plugin::latest_version(&repo) })
+                .await;
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(latest) if jiyin_plugin::is_newer(&latest, &installed) => {
+                        view.plugin_updates.insert(id.clone(), latest);
+                        view.plugin_checks.remove(&id);
+                    }
+                    Ok(_) => {
+                        view.plugin_updates.remove(&id);
+                        view.plugin_checks.insert(id, PluginCheck::UpToDate);
+                    }
+                    Err(_) => {
+                        view.plugin_checks.insert(id, PluginCheck::Failed);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Installs the newer version of a plugin from its GitHub repository, off
+    /// the UI thread, taking its place without reopening the app, as
+    /// `updatePlugin` in `plugin_install.go` does.
+    pub(crate) fn update_plugin(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(info) = self.infos.get(index) else {
+            return;
+        };
+        let Some(repo) = self.sources[index].origin_repo() else {
+            return;
+        };
+        let id = info.id.clone();
+        if self.plugin_updating.contains(&id) {
+            return;
+        }
+        self.plugin_updating.insert(id.clone());
+        self.plugin_update_errors.remove(&id);
+        cx.notify();
+        let plugins_dir = self.data_dir.join("plugins");
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { jiyin_plugin::install_repo(&repo, &plugins_dir) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.plugin_updating.remove(&id);
+                match result {
+                    Ok(installed) => {
+                        view.plugin_updates.remove(&id);
+                        view.plugin_checks.remove(&id);
+                        view.pending_plugins.push(installed.manifest.id().to_string());
+                        let message =
+                            format!("{}: {}", view.t("Installed"), installed.manifest.info.name);
+                        view.toast(message, cx);
+                    }
+                    Err(error) => {
+                        view.plugin_update_errors.insert(id, error.to_string());
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks whether to remove a plugin, as `pluginMenu` in `ui_plugins.go`
+    /// does.
+    pub(crate) fn ask_remove_plugin(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(info) = self.infos.get(index) else {
+            return;
+        };
+        if info.id == "local" {
+            return;
+        }
+        self.deleting_plugin = Some((info.id.clone(), info.name.clone()));
+        cx.notify();
+    }
+
+    pub(crate) fn close_remove_plugin(&mut self, cx: &mut Context<Self>) {
+        self.deleting_plugin = None;
+        cx.notify();
+    }
+
+    /// Removes the plugin the listener confirmed, taking it out of the app
+    /// and the player and deleting its folder, as `removePlugin` in
+    /// `plugin_install.go` does.
+    pub(crate) fn confirm_remove_plugin(&mut self, cx: &mut Context<Self>) {
+        let Some((id, _)) = self.deleting_plugin.take() else {
+            return;
+        };
+        if id == "local" {
+            return;
+        }
+        let Some(index) = self.infos.iter().position(|info| info.id == id) else {
+            return;
+        };
+        if self.sources.len() <= 1 {
+            return;
+        }
+        self.sources.remove(index);
+        self.infos.remove(index);
+        remove_at(&mut self.scanning_music, index);
+        remove_at(&mut self.liked, index);
+        remove_at(&mut self.like_asked, index);
+        remove_at(&mut self.accounts, index);
+        remove_at(&mut self.account_asked, index);
+        remove_at(&mut self.account_busy, index);
+        remove_at(&mut self.needs_sign_in, index);
+        remove_at(&mut self.asked_sign_in, index);
+        let mut fields = Vec::new();
+        let mut subs = Vec::new();
+        for (mut field, sub) in self
+            .setting_inputs
+            .drain(..)
+            .zip(self._setting_inputs.drain(..))
+        {
+            if field.source == index {
+                continue;
+            }
+            if field.source > index {
+                field.source -= 1;
+            }
+            fields.push(field);
+            subs.push(sub);
+        }
+        self.setting_inputs = fields;
+        self._setting_inputs = subs;
+        if self.active == index {
+            self.active = 0;
+            self.route = Route::Home;
+            self.history.clear();
+            self.forward.clear();
+            self.page = None;
+            self.load_account(cx);
+            self.load(cx);
+            self.load_playlists(cx);
+        } else if self.active > index {
+            self.active -= 1;
+        }
+        self.plugin_checks.remove(&id);
+        self.plugin_updates.remove(&id);
+        self.plugin_update_errors.remove(&id);
+        self.plugin_updating.remove(&id);
+        self.player.unregister(&id);
+        let folder = self.data_dir.join("plugins").join(&id);
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move {
+                let _ = std::fs::remove_dir_all(&folder);
+            })
+            .await;
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Takes a plugin just installed in: its source joins the app and the
     /// player, and its settings get their fields.
     fn adopt_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3439,6 +3674,7 @@ impl AppView {
         };
         let source: Arc<dyn Source> = Arc::new(plugin);
         let info = source.info();
+        let info_id = info.id.clone();
         let index = match self.infos.iter().position(|existing| existing.id == info.id) {
             Some(index) => {
                 self.sources[index] = source.clone();
@@ -3475,6 +3711,9 @@ impl AppView {
             }
         };
         self.player.register(source);
+        self.plugin_checks.remove(&info_id);
+        self.plugin_updates.remove(&info_id);
+        self.plugin_update_errors.remove(&info_id);
         self.add_setting_inputs(index, window, cx);
         cx.notify();
     }
@@ -3801,6 +4040,7 @@ impl AppView {
             self.error.clear();
             if self.route == Route::Plugins {
                 self.load_accounts(cx);
+                self.check_plugin_updates(cx);
             }
             return;
         }
@@ -4410,6 +4650,9 @@ impl Render for AppView {
         if self.plugin_dialog_open {
             root = root.child(plugin_install_dialog(self, &theme, cx));
         }
+        if self.deleting_plugin.is_some() {
+            root = root.child(deleting_plugin_dialog(self, &theme, cx));
+        }
         if self.deleting.is_some() {
             root = root.child(deleting_dialog(self, &theme, cx));
         }
@@ -4635,6 +4878,80 @@ fn plugin_install_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView
                     theme,
                     cx,
                     |view, cx| view.submit_plugin_repo(cx),
+                )),
+        )
+        .into_any_element()
+}
+
+/// Asking whether to remove a plugin, as `confirmRemovePlugin` in
+/// `plugin_install.go` asks it.
+fn deleting_plugin_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let name = view
+        .deleting_plugin
+        .as_ref()
+        .map(|(_, name)| name.clone())
+        .unwrap_or_default();
+    let title = i18n::remove_plugin_question(view.lang, &name);
+    let detail =
+        view.t("Its folder moves to the Trash. Its settings stay, in case you install it again.");
+    let cancel = view.t("Cancel");
+    let remove = view.t("Remove");
+    v_flex()
+        .id("remove-plugin")
+        .w(px(360.))
+        .p(px(24.))
+        .gap(px(10.))
+        .rounded(px(18.))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(24.), crate::sidebar::ink(0, 0, 0, 0.4))
+                .blur_radius(px(60.))
+                .spread_radius(px(-12.)),
+        ])
+        .occlude()
+        .capture_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                view.close_remove_plugin(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_bold()
+                .text_color(theme.foreground)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child(detail),
+        )
+        .child(
+            h_flex()
+                .justify_end()
+                .gap(px(10.))
+                .mt(px(8.))
+                .child(dialog_button(
+                    "remove-plugin-cancel",
+                    cancel,
+                    false,
+                    false,
+                    theme,
+                    cx,
+                    |view, cx| view.close_remove_plugin(cx),
+                ))
+                .child(dialog_button(
+                    "remove-plugin-confirm",
+                    remove,
+                    true,
+                    false,
+                    theme,
+                    cx,
+                    |view, cx| view.confirm_remove_plugin(cx),
                 )),
         )
         .into_any_element()

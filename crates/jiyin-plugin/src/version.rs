@@ -7,6 +7,7 @@ use std::fmt;
 /// zero up, separated by dots. `0.1.8-dev` is not one, and neither is `1.2.3.4`.
 pub fn version_numbers(version: &str) -> Option<Vec<u64>> {
     let text = version.trim();
+    let text = text.strip_prefix('v').unwrap_or(text);
     if text.is_empty() {
         return None;
     }
@@ -65,6 +66,7 @@ mod tests {
     fn reads_versions_in_three_parts() {
         assert_eq!(version_numbers("0.1.8"), Some(vec![0, 1, 8]));
         assert_eq!(version_numbers("12"), Some(vec![12]));
+        assert_eq!(version_numbers("v0.1.8"), Some(vec![0, 1, 8]));
         assert_eq!(version_numbers("0.1.8.1"), None);
         assert_eq!(version_numbers("0.1.8-dev"), None);
         assert_eq!(version_numbers(""), None);

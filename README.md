@@ -350,3 +350,10 @@ derivative work and is distributed under the same license.
   paints it: a deep gradient of the cover's main color, lighter at the top, the cover itself faintly
   through it, and a soft glow around the upper middle; still, painted once a song, behind the cover
   and the pane, while the fog experiment still takes its place when turned on — done.
+
+- M71: updating and removing plugins, as `pluginUpdateButton`, `pluginUpdateError`, `pluginMenu` and
+  `removePlugin` in `plugin_install.go` have them: entering the Plugins page asks GitHub for each
+  plugin's latest release and shows what checking came to or a newer version's Update to button,
+  which installs it in place and swaps the plugin without reopening the app; each card's more menu
+  checks for updates, shows the plugin's folder or asks to remove it in a dialog, whose Remove takes
+  it out of the app and player and deletes its folder, its settings kept for a later install — done.

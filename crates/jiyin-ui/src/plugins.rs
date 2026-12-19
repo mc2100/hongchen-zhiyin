@@ -2,6 +2,7 @@
 //! listener, and for the local source the folders it looks in, as
 //! `ui_plugins.go` draws them.
 
+use crate::app_view::PluginCheck;
 use crate::home::heading;
 use crate::settings_page::setting_row;
 use crate::{i18n, AppView};
@@ -696,8 +697,52 @@ fn plugin_card(
         );
     }
     about.push(h_flex().min_w_0().children(from_line).into_any_element());
+    let id = info.id.clone();
+    if let Some(err) = view.plugin_update_errors.get(&id) {
+        about.push(
+            div()
+                .text_size(px(12.))
+                .line_height(px(1.4))
+                .text_color(theme.danger)
+                .child(err.clone())
+                .into_any_element(),
+        );
+    } else if let Some(check) = view.plugin_checks.get(&id) {
+        let (label, color) = match check {
+            PluginCheck::Checking => (
+                view.t("Checking for updates…"),
+                theme.muted_foreground,
+            ),
+            PluginCheck::UpToDate => (view.t("Up to date"), theme.muted_foreground),
+            PluginCheck::Failed => (view.t("Couldn't check for updates"), theme.danger),
+        };
+        about.push(
+            div()
+                .text_size(px(12.))
+                .line_height(px(1.4))
+                .text_color(color)
+                .child(label)
+                .into_any_element(),
+        );
+    }
 
     let mut controls: Vec<AnyElement> = Vec::new();
+    let updating = view.plugin_updating.contains(&id);
+    if let Some(version) = view.plugin_updates.get(&id).cloned() {
+        let label = if updating {
+            view.t("Updating…").to_string()
+        } else {
+            i18n::update_to(lang, &version)
+        };
+        controls.push(
+            Button::new(SharedString::from(format!("plugin-update-{index}")))
+                .label(label)
+                .primary()
+                .disabled(updating)
+                .on_click(cx.listener(move |view, _, _, cx| view.update_plugin(index, cx)))
+                .into_any_element(),
+        );
+    }
     if source.can("signOut")
         && view
             .accounts
@@ -721,6 +766,49 @@ fn plugin_card(
                 .into_any_element(),
         );
     }
+    let busy = view.plugin_checks.get(&id) == Some(&PluginCheck::Checking) || updating;
+    let last = view.sources.len() == 1;
+    let has_repo = repo.is_some();
+    let more_label = i18n::more_for(lang, &info.name);
+    let weak = cx.entity().downgrade();
+    controls.push(
+        Button::new(SharedString::from(format!("plugin-more-{index}")))
+            .ghost()
+            .icon(Icon::new(IconName::Ellipsis).size(px(16.)))
+            .tooltip(more_label.clone())
+            .accessibility_label(more_label)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                if has_repo {
+                    let check = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(i18n::tr(lang, "Check for Updates"))
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                let _ = check.update(cx, |view, cx| {
+                                    view.check_plugin_update(index, true, cx)
+                                });
+                            }),
+                    );
+                }
+                let folder = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(i18n::tr(lang, "Show Folder")).on_click(move |_, _, cx| {
+                        let _ =
+                            folder.update(cx, |view, cx| view.show_plugin_folder(index, cx));
+                    }),
+                );
+                let remove = weak.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(i18n::tr(lang, "Remove…"))
+                        .disabled(last || updating)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                remove.update(cx, |view, cx| view.ask_remove_plugin(index, cx));
+                        }),
+                )
+            })
+            .into_any_element(),
+    );
 
     let mut body: Vec<AnyElement> = Vec::new();
     let permissions = source.permissions();

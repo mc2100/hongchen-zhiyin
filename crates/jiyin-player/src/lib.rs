@@ -139,6 +139,14 @@ impl Player {
         }
     }
 
+    /// Has the player stop finding the source `id`, as when a plugin is
+    /// removed.
+    pub fn unregister(&self, id: &str) {
+        if let Some(registry) = &self.registry {
+            registry.write().unwrap().remove(id);
+        }
+    }
+
     /// What to draw now.
     pub fn snapshot(&self) -> Snapshot {
         self.shared.read().unwrap().clone()
