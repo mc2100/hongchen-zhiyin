@@ -12,6 +12,7 @@
 
 mod download;
 mod engine;
+mod fade;
 mod queue;
 
 pub use download::{download_song, Cache};

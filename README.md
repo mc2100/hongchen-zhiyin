@@ -520,3 +520,8 @@ derivative work and is distributed under the same license.
   after a cover lands, those asked for longest ago are dropped once the folder takes more
   than 128 MB, keeping the most recent ones; the record's label and rows are fetched at
   smaller sizes, and the artwork folder is set from the app's data directory — done.
+
+- M100: pausing and resuming fade the music out and in as `fade.go` does:
+  pause ramps the level down over 180 ms before pausing the output, resume ramps it
+  back up over 260 ms, and a session picked up from its middle fades in from silence;
+  the listener's volume and the track's gain ride on the faded level — done.

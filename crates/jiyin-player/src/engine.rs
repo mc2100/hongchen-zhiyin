@@ -4,6 +4,7 @@
 //! crossfades, which come with the audio effects in M6.
 
 use crate::download::{Cache, Download};
+use crate::fade::{Fader, FADE_IN, FADE_OUT};
 use crate::queue::{Queue, Repeat};
 use crate::{Feed, PlaybackFailure, Snapshot, Sources};
 use jiyin_core::{
@@ -179,6 +180,11 @@ pub(crate) struct Engine {
     error: String,
     volume: f32,
     gain: f32,
+    fade: Fader,
+    /// A pause faded out: stop the output once the fade ends.
+    fade_stops: bool,
+    /// A seek playing paused and is on its way: position is where it goes.
+    seeking: bool,
     stream: Option<Stream>,
     pending: Duration,
     lyrics: Option<Arc<Vec<Line>>>,
@@ -233,6 +239,9 @@ impl Engine {
             error: String::new(),
             volume: 0.8,
             gain: 1.0,
+            fade: Fader::default(),
+            fade_stops: false,
+            seeking: false,
             stream: None,
             pending: Duration::ZERO,
             lyrics: None,
@@ -265,7 +274,12 @@ impl Engine {
     pub(crate) fn run(mut self, rx: Receiver<Command>) {
         self.sync();
         loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
+            let wait = if self.fade.fading() {
+                Duration::from_millis(8)
+            } else {
+                Duration::from_millis(100)
+            };
+            match rx.recv_timeout(wait) {
                 Ok(command) => self.handle(command),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -459,20 +473,30 @@ impl Engine {
                 if self.out.is_none() && !self.open_sink() {
                     return;
                 }
-                let Some(out) = &self.out else { return };
                 self.gain = norm_gain(&loaded.stream);
                 self.stream = Some(loaded.stream);
                 self.mode = Mode::Local;
-                out.append(loaded.decoder);
+                // From its middle, as a session picked up again, it fades in.
+                let from_middle = self.pending > Duration::ZERO;
+                self.fade.attach(if from_middle { 0.0 } else { 1.0 });
+                self.fade_stops = false;
+                if let Some(out) = &self.out {
+                    out.append(loaded.decoder);
+                }
                 self.apply_gain();
-                if self.pending > Duration::ZERO {
+                if from_middle {
                     let pending = std::mem::take(&mut self.pending);
-                    let _ = out.try_seek(pending);
+                    if let Some(out) = &self.out {
+                        let _ = out.try_seek(pending);
+                    }
                 }
                 if self.playing {
-                    out.play();
+                    if let Some(out) = &self.out {
+                        out.play();
+                    }
+                    self.fade.fade(1.0, FADE_IN);
                     self.record();
-                } else {
+                } else if let Some(out) = &self.out {
                     out.pause();
                 }
                 self.sync();
@@ -502,6 +526,8 @@ impl Engine {
             out.stop();
         }
         self.mode = Mode::Idle;
+        self.fade.attach(1.0);
+        self.fade_stops = false;
     }
 
     fn source_of(&self, track: &Track) -> Option<Arc<dyn Source>> {
@@ -758,17 +784,30 @@ impl Engine {
             }
             return;
         }
-        self.playing = !self.playing;
-        if let Some(out) = &self.out {
-            if self.playing {
+        if self.playing {
+            self.playing = false;
+            self.fade.fade(0.0, FADE_OUT);
+            self.fade_stops = true;
+            self.sync();
+            return;
+        }
+        self.playing = true;
+        self.record();
+        let paused = self.out.as_ref().map(|out| out.is_paused()).unwrap_or(false);
+        if !self.seeking && paused {
+            let position = self.position();
+            let duration = self.duration();
+            if duration > Duration::ZERO && position + Duration::from_secs(1) >= duration {
+                if let Some(out) = &self.out {
+                    let _ = out.try_seek(Duration::ZERO);
+                }
+            }
+            if let Some(out) = &self.out {
                 out.play();
-            } else {
-                out.pause();
             }
         }
-        if self.playing {
-            self.record();
-        }
+        self.fade.fade(1.0, FADE_IN);
+        self.fade_stops = false;
         self.sync();
     }
 
@@ -832,13 +871,18 @@ impl Engine {
         self.sync();
     }
 
-    fn apply_gain(&self) {
+    fn apply_gain(&mut self) {
+        let mut gain = self.volume * self.volume;
+        if self.normalize {
+            gain *= self.gain;
+        }
+        self.fade.set_gain(gain);
+        self.apply_volume();
+    }
+
+    fn apply_volume(&self) {
         if let Some(out) = &self.out {
-            let mut gain = self.volume * self.volume;
-            if self.normalize {
-                gain *= self.gain;
-            }
-            out.set_volume(gain);
+            out.set_volume(self.fade.volume());
         }
     }
 
@@ -902,6 +946,15 @@ impl Engine {
     }
 
     fn tick(&mut self) {
+        self.apply_volume();
+        if self.fade_stops && self.fade.silent() {
+            self.fade_stops = false;
+            if !self.playing {
+                if let Some(out) = &self.out {
+                    out.pause();
+                }
+            }
+        }
         match self.mode {
             Mode::Local => {
                 if self.playing && !self.loading {
