@@ -96,7 +96,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                         .justify_center()
                         .gap_1()
                         .child(transport(&snapshot, view))
-                        .child(progress(&snapshot, &theme, cx)),
+                        .child(progress(&snapshot, &theme, view.settings.smoke, cx)),
                 )
                 .child(right_controls(&snapshot, view, &theme, cx)),
         )
@@ -311,6 +311,7 @@ fn track_info(
 pub(crate) fn progress(
     snapshot: &Snapshot,
     theme: &Theme,
+    smoke: bool,
     cx: &mut Context<AppView>,
 ) -> Div {
     progress_bars(
@@ -319,8 +320,85 @@ pub(crate) fn progress(
         theme.muted,
         theme.primary,
         theme.muted_foreground,
+        smoke,
         cx,
     )
+}
+
+/// Whether a progress bar trails smoke now, as `smoking` in `ui_player.go`
+/// asks: the smoke experiment is on and music plays.
+pub(crate) fn smoking(smoke: bool, snapshot: &Snapshot) -> bool {
+    smoke && snapshot.playing && !snapshot.loading
+}
+
+/// Smoke trailing from a playhead at `(head_x, cy)` as the song has played
+/// for `phase` seconds, as `drawSmoke` in `ui_player.go` draws it: wisps shed
+/// one after another, each drifting back along the bar and rising, growing
+/// and fading over its life, thicker as the music swells. Where a wisp is
+/// follows from the song's position alone, so nothing is kept between frames.
+fn draw_smoke(window: &mut Window, head_x: f32, cy: f32, phase: f32, color: Hsla) {
+    const LIFE: f32 = 1.4;
+    const WISPS: i32 = 24;
+    let loud = 0.35 + 0.3 * (phase * 2.1).sin().abs();
+    let interval = LIFE / WISPS as f32;
+    let first = (phase / interval).floor() as i32;
+    for j in 0..WISPS {
+        let k = first - j;
+        let age = phase - k as f32 * interval;
+        if !(0. ..=LIFE).contains(&age) {
+            continue;
+        }
+        let r = |o: f32| smoke_random(k as f32, o);
+        // Quiet music sheds fewer of them.
+        if r(5.) > 0.6 + 0.4 * loud {
+            continue;
+        }
+        let f = age / LIFE;
+        let wx = head_x - age * (12. + 22. * r(1.));
+        let wy = cy - age * (12. + 18. * r(2.))
+            + ((age * (2.5 + 2. * r(3.)) + r(4.) * std::f32::consts::TAU).sin()) * 6. * f;
+        let size = 3. + f * (12. + 10. * r(4.));
+        let alpha = 0.5 * (1. - f).powf(1.4) * (0.75 + 0.5 * loud);
+        if alpha < 0.01 {
+            continue;
+        }
+        // A soft puff without a blur: see-through discs stacked at its heart.
+        for (scale, gain) in [(1.0, 0.42), (0.66, 0.62), (0.36, 0.82)] {
+            crate::now_playing::fill_circle(
+                window,
+                wx,
+                wy,
+                size * scale,
+                Hsla {
+                    a: alpha * gain,
+                    ..color
+                },
+            );
+        }
+    }
+    // The glow of the playhead, swelling with the song, and its core.
+    let bass = loud * 0.6;
+    let glow = 9. + 8. * bass;
+    crate::now_playing::fill_circle(window, head_x, cy, glow, Hsla { a: 0.10, ..color });
+    crate::now_playing::fill_circle(window, head_x, cy, glow * 0.62, Hsla { a: 0.20, ..color });
+    let core = 3.2 * (1. + 0.25 * bass);
+    crate::now_playing::fill_circle(
+        window,
+        head_x,
+        cy,
+        core,
+        Hsla {
+            a: 0.95,
+            ..color
+        },
+    );
+}
+
+/// A wisp's own number from its index `k` and what it is drawn for, as
+/// `lineRandom` in `ui_player.go` gives every wisp its drift, curl and size.
+fn smoke_random(k: f32, o: f32) -> f32 {
+    let x = (k + 1.) * 12.9898 + o * 78.233;
+    ((x.sin() * 43758.5453).fract()).abs()
 }
 
 /// A seek bar alone, as Now Playing draws it under the cover: no clock beside
@@ -330,14 +408,27 @@ pub(crate) fn scrubber_on_dark(
     height: f32,
     track_colour: Hsla,
     fill_colour: Hsla,
+    smoke: bool,
     cx: &mut Context<AppView>,
 ) -> Stateful<Div> {
+    let smoking = smoking(smoke, snapshot);
+    let phase = snapshot.position.as_secs_f32();
     let total = snapshot.duration.as_millis() as i64;
     let position = (snapshot.position.as_millis() as i64).min(total);
     let ratio = if total > 0 {
         position as f32 / total as f32
     } else {
         0.0
+    };
+    let fill = div().h_full().rounded_full().w(relative(ratio));
+    let fill = if smoking {
+        fill.bg(linear_gradient(
+            90.,
+            linear_color_stop(Hsla { a: 0.3, ..fill_colour }, 0.),
+            linear_color_stop(fill_colour, 1.),
+        ))
+    } else {
+        fill.bg(fill_colour)
     };
     let duration = snapshot.duration;
     let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
@@ -376,13 +467,7 @@ pub(crate) fn scrubber_on_dark(
                 .rounded_full()
                 .bg(track_colour)
                 .group_hover(group.clone(), |bar| bar.h(px(6.)))
-                .child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(fill_colour)
-                        .w(relative(ratio)),
-                ),
+                .child(fill),
         )
         .child(
             div()
@@ -401,6 +486,28 @@ pub(crate) fn scrubber_on_dark(
                 ])
                 .group_hover(group, |knob| knob.opacity(1.)),
         )
+        .when(smoking, |bar| {
+            bar.child(
+                canvas(
+                    |_, _, _| {},
+                    move |area, _, window, _| {
+                        let w = f32::from(area.size.width);
+                        let h = f32::from(area.size.height);
+                        draw_smoke(
+                            window,
+                            f32::from(area.origin.x) + w * ratio,
+                            f32::from(area.origin.y) + h / 2.,
+                            phase,
+                            fill_colour,
+                        );
+                    },
+                )
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full(),
+            )
+        })
         .child(
             canvas(
                 move |area, _, _| paint_bounds.set(Some(area)),
@@ -419,14 +526,27 @@ fn progress_bars(
     track_colour: Hsla,
     fill_colour: Hsla,
     text_colour: Hsla,
+    smoke: bool,
     cx: &mut Context<AppView>,
 ) -> Div {
+    let smoking = smoking(smoke, snapshot);
+    let phase = snapshot.position.as_secs_f32();
     let total = snapshot.duration.as_millis() as i64;
     let position = (snapshot.position.as_millis() as i64).min(total);
     let ratio = if total > 0 {
         position as f32 / total as f32
     } else {
         0.0
+    };
+    let fill = div().h_full().rounded_full().w(relative(ratio));
+    let fill = if smoking {
+        fill.bg(linear_gradient(
+            90.,
+            linear_color_stop(Hsla { a: 0.3, ..fill_colour }, 0.),
+            linear_color_stop(fill_colour, 1.),
+        ))
+    } else {
+        fill.bg(fill_colour)
     };
     let duration = snapshot.duration;
     let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
@@ -478,13 +598,7 @@ fn progress_bars(
                         .rounded_full()
                         .bg(track_colour)
                         .group_hover(group.clone(), |bar| bar.h(px(6.)))
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(fill_colour)
-                                .w(relative(ratio)),
-                        ),
+                        .child(fill),
                 )
                 .child(
                     div()
@@ -503,6 +617,28 @@ fn progress_bars(
                         ])
                         .group_hover(group, |knob| knob.opacity(1.)),
                 )
+                .when(smoking, |bar| {
+                    bar.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |area, _, window, _| {
+                                let w = f32::from(area.size.width);
+                                let h = f32::from(area.size.height);
+                                draw_smoke(
+                                    window,
+                                    f32::from(area.origin.x) + w * ratio,
+                                    f32::from(area.origin.y) + h / 2.,
+                                    phase,
+                                    fill_colour,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .size_full(),
+                    )
+                })
                 .child(
                     canvas(
                         move |area, _, _| paint_bounds.set(Some(area)),

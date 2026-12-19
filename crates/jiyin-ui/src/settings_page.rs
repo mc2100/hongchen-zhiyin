@@ -89,6 +89,20 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
         ));
     }
     {
+        let on = view.settings.smoke;
+        children.push(section(
+            view.t("Smoke on the Progress Bar"),
+            view.t("The progress bar turns into a light trailing smoke, moving with the music. Uses a little more power."),
+            Button::new("smoke")
+                .label(if on { view.t("On") } else { view.t("Off") })
+                .when(on, |button| button.primary())
+                .when(!on, |button| button.ghost())
+                .on_click(cx.listener(move |view, _, _, cx| view.set_smoke(!on, cx)))
+                .into_any_element(),
+            theme,
+        ));
+    }
+    {
         let on = view.settings.fog_backdrop;
         children.push(section(
             view.t("Fog Backdrop"),

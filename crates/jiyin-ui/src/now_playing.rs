@@ -413,7 +413,7 @@ fn body(
                     )
                 })),
         )
-        .child(scrubber(snapshot, 16., accent, cx))
+        .child(scrubber(snapshot, 16., accent, view.settings.smoke, cx))
         .child(
             h_flex()
                 .w_full()
@@ -933,6 +933,7 @@ fn scrubber(
     snapshot: &Snapshot,
     height: f32,
     accent: Hsla,
+    smoke: bool,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     // The played part brightens towards the playhead's color.
@@ -940,7 +941,15 @@ fn scrubber(
         a: 0.9,
         ..accent
     };
-    player_bar::scrubber_on_dark(snapshot, height, white(0.18), fill, cx).into_any_element()
+    player_bar::scrubber_on_dark(
+        snapshot,
+        height,
+        white(0.18),
+        fill,
+        player_bar::smoking(smoke, snapshot),
+        cx,
+    )
+    .into_any_element()
 }
 
 /// The transport: what plays before and after, and how it repeats.
@@ -2563,7 +2572,13 @@ fn stage_bar(
         .px(px(48.))
         .pb(px(28.))
         .gap(px(10.))
-        .child(scrubber(snapshot, 14., lighten(theme.primary, 0.35), cx))
+        .child(scrubber(
+            snapshot,
+            14.,
+            lighten(theme.primary, 0.35),
+            view.settings.smoke,
+            cx,
+        ))
         .child(
             h_flex()
                 .w_full()
@@ -2698,7 +2713,7 @@ fn wall(
         .pt(px(NP_TABS_HEIGHT))
         .child(wall_song(view, snapshot, theme, lang, song_height, cx))
         .child(grid)
-        .child(wall_bar(snapshot, player, theme, cx))
+        .child(wall_bar(snapshot, player, theme, view.settings.smoke, cx))
         .into_any_element()
 }
 
@@ -2904,6 +2919,7 @@ fn wall_bar(
     snapshot: &Snapshot,
     player: &Player,
     theme: &Theme,
+    smoke: bool,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let accent = lighten(theme.primary, 0.35);
@@ -2914,7 +2930,7 @@ fn wall_bar(
         .px(px(48.))
         .pb(px(24.))
         .gap(px(10.))
-        .child(scrubber(snapshot, 14., accent, cx))
+        .child(scrubber(snapshot, 14., accent, smoke, cx))
         .child(
             h_flex()
                 .w_full()

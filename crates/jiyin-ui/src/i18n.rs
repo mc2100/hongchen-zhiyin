@@ -111,6 +111,10 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Dark" => "深色",
         "Experiments" => "实验性功能",
         "Fog Backdrop" => "烟雾背景",
+        "Smoke on the Progress Bar" => "进度条烟雾特效",
+        "The progress bar turns into a light trailing smoke, moving with the music. Uses a little more power." => {
+            "播放时进度条化作拖着烟雾的光点，随音乐起伏；会多用一些电量"
+        }
         "Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power." => {
             "播放页的背景化作封面色调的烟雾，缓缓升起，随低音起伏；仍在打磨，会多用一些电量"
         }

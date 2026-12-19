@@ -311,3 +311,10 @@ derivative work and is distributed under the same license.
   settings window or the settings page; while on and a song is playing, Now Playing's dark room becomes
   fog in its cover's colors, with soft blobs of the cover's glow drifting up and fading as the song
   goes, redrawn with the playing song — done.
+
+- M64: smoke on the progress bars, the other experiment in `ui_settings.go` and `ui_player.go`: kept in
+  `settings.json` as `smoke`, with a row on the Experiments page and the settings page; while music
+  plays and it is on, the player bar's seek bar, Now Playing's bar, the stage's and the wall's fill
+  becomes a comet streak brightening to a glowing playhead, and wisps of smoke are shed from the
+  playhead in turn, each drifting back along the bar and rising, growing and fading over its life,
+  thicker as the song swells, redrawn as the music moves — done.

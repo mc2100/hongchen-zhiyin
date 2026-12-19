@@ -81,6 +81,7 @@ enum AppSettingKind {
     Normalize,
     Cache,
     ClearCache,
+    Smoke,
     FogBackdrop,
 }
 
@@ -252,15 +253,26 @@ impl SettingsWindow {
                     detail: i18n::tr(lang, "Delete all the songs kept here").to_string(),
                 },
             ],
-            PageKind::Experiments => vec![AppRow {
-                kind: AppSettingKind::FogBackdrop,
-                label: i18n::tr(lang, "Fog Backdrop"),
-                detail: i18n::tr(
-                    lang,
-                    "Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power.",
-                )
-                .to_string(),
-            }],
+            PageKind::Experiments => vec![
+                AppRow {
+                    kind: AppSettingKind::Smoke,
+                    label: i18n::tr(lang, "Smoke on the Progress Bar"),
+                    detail: i18n::tr(
+                        lang,
+                        "The progress bar turns into a light trailing smoke, moving with the music. Uses a little more power.",
+                    )
+                    .to_string(),
+                },
+                AppRow {
+                    kind: AppSettingKind::FogBackdrop,
+                    label: i18n::tr(lang, "Fog Backdrop"),
+                    detail: i18n::tr(
+                        lang,
+                        "Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power.",
+                    )
+                    .to_string(),
+                },
+            ],
             PageKind::Source(_) => Vec::new(),
         }
     }
@@ -504,7 +516,7 @@ impl SettingsWindow {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (appearance, language, player_style, quality, hot, normalize, cache, used, fog) = {
+        let (appearance, language, player_style, quality, hot, normalize, cache, used, smoke, fog) = {
             let app = self.app.read(cx);
             (
                 app.settings.appearance,
@@ -515,6 +527,7 @@ impl SettingsWindow {
                 app.settings.normalize,
                 app.settings.cache_mb,
                 app.cache_used.unwrap_or(0) > 0,
+                app.settings.smoke,
                 app.settings.fog_backdrop,
             )
         };
@@ -614,6 +627,17 @@ impl SettingsWindow {
                     .disabled(!used)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         app.update(cx, |view, cx| view.clear_cache(cx));
+                    }))
+                    .into_any_element()
+            }
+            AppSettingKind::Smoke => {
+                let app = self.app.clone();
+                Button::new("settings-smoke")
+                    .label(i18n::tr(lang, if smoke { "On" } else { "Off" }))
+                    .when(smoke, |button| button.primary())
+                    .when(!smoke, |button| button.ghost())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| view.set_smoke(!smoke, cx));
                     }))
                     .into_any_element()
             }

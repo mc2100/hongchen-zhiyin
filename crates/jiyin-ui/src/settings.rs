@@ -304,6 +304,10 @@ pub struct Settings {
         skip_serializing_if = "PlayerStyle::is_cover"
     )]
     pub player_style: PlayerStyle,
+    /// Whether the progress bars trail smoke like a comet while music plays,
+    /// as `settings.Smoke` in `settings.go` keeps it.
+    #[serde(rename = "smoke", default)]
+    pub smoke: bool,
     /// Whether Now Playing's backdrop turns into fog in the cover's colors,
     /// as `settings.Fog` in `settings.go` keeps it.
     #[serde(rename = "fog", default)]
@@ -327,6 +331,7 @@ impl Default for Settings {
             stage_style: StageStyle::Flow,
             stage_sparks: false,
             player_style: PlayerStyle::Cover,
+            smoke: false,
             fog_backdrop: false,
             path: None,
         }
@@ -580,5 +585,11 @@ mod tests {
         assert!(fog.fog_backdrop);
         let json = serde_json::to_string(&fog).expect("settings");
         assert!(json.contains(r#""fog":true"#));
+        // The smoke on the progress bar is off until asked for, as MyGo keeps it.
+        assert!(!Settings::default().smoke);
+        let smoke: Settings = serde_json::from_str(r#"{"smoke":true}"#).expect("settings");
+        assert!(smoke.smoke);
+        let json = serde_json::to_string(&smoke).expect("settings");
+        assert!(json.contains(r#""smoke":true"#));
     }
 }
