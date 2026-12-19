@@ -117,3 +117,7 @@ derivative work and is distributed under the same license.
   song there; on a song's row in an editable playlist's page the menu also takes it out of the
   playlist and moves it up or down where it isn't already at that end, each shown at once and
   put back if the source refuses — done.
+- M30: the toast — Play Next, Add to Queue, adding a song to a playlist, following or unfollowing
+  an artist, and what failed of liking, saving an album, editing a playlist's songs say what they
+  did in a pill over the bottom of the window, in the app's inverted colours, which puts itself
+  away after a moment — done.

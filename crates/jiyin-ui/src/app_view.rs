@@ -129,6 +129,10 @@ pub struct AppView {
     /// The settings window, once it is opened, to bring it back rather than
     /// open another.
     settings_window: Option<AnyWindowHandle>,
+    /// What the app says once over everything, and which saying it is, so an
+    /// older one doesn't put away a newer.
+    toast: Option<String>,
+    toast_id: u64,
 }
 
 impl AppView {
@@ -307,6 +311,8 @@ impl AppView {
             _setting_inputs: setting_subscriptions,
             settings_error: String::new(),
             settings_window: None,
+            toast: None,
+            toast_id: 0,
         };
         view.apply_appearance(window, cx);
         view.load(cx);
@@ -383,6 +389,32 @@ impl AppView {
     /// A word of the app's own, in the language it speaks now.
     pub(crate) fn t(&self, key: &'static str) -> &'static str {
         i18n::tr(self.lang, key)
+    }
+
+    /// Says `message` once over everything, then puts it away after a while,
+    /// as MyGo's toast does.
+    pub(crate) fn toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        let message = message.into();
+        if message.is_empty() {
+            return;
+        }
+        self.toast_id += 1;
+        let id = self.toast_id;
+        self.toast = Some(message);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2200))
+                .await;
+            this.update(cx, |view, cx| {
+                if view.toast_id == id {
+                    view.toast = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Which source a song came from, by the source's own ID on it.
@@ -463,7 +495,8 @@ impl AppView {
                         id,
                         error.reason_text()
                     );
-                    cx.notify();
+                    let message = view.t("That didn't work. Try again later.");
+                    view.toast(message, cx);
                 }
             })
             .ok();
@@ -503,7 +536,8 @@ impl AppView {
                             page.album.saved = !saved;
                         }
                     }
-                    cx.notify();
+                    let message = view.t("That didn't work. Try again later.");
+                    view.toast(message, cx);
                 }
             })
             .ok();
@@ -543,7 +577,15 @@ impl AppView {
                             page.artist.following = !following;
                         }
                     }
-                    cx.notify();
+                    let message = view.t("That didn't work. Try again later.");
+                    view.toast(message, cx);
+                } else {
+                    let message = if following {
+                        view.t("Following")
+                    } else {
+                        view.t("Unfollowed")
+                    };
+                    view.toast(message, cx);
                 }
             })
             .ok();
@@ -581,9 +623,14 @@ impl AppView {
                 .await;
             this.update(cx, |view, cx| {
                 if result.is_ok() {
+                    let message = view.t("Added to the playlist");
+                    view.toast(message, cx);
                     view.load_playlists(cx);
+                } else {
+                    let message = view.t("Couldn't add it to the playlist. Try again later.");
+                    view.toast(message, cx);
+                    cx.notify();
                 }
-                cx.notify();
             })
             .ok();
         })
@@ -635,13 +682,15 @@ impl AppView {
                                 page.tracks = before;
                             }
                         }
+                        let message = view.t("Couldn't remove it from the playlist. Try again later.");
+                        view.toast(message, cx);
                     }
+                    cx.notify();
                 } else {
                     // The songs listed are right: only the sidebar's covers
                     // may have changed.
                     view.load_playlists(cx);
                 }
-                cx.notify();
             })
             .ok();
         })
@@ -705,7 +754,8 @@ impl AppView {
                             page.tracks = before;
                         }
                     }
-                    cx.notify();
+                    let message = view.t("Couldn't move the song. Try again later.");
+                    view.toast(message, cx);
                 }
             })
             .ok();
@@ -1545,7 +1595,7 @@ fn shade(color: Hsla, factor: f32) -> Hsla {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        v_flex()
+        let root = v_flex()
             .relative()
             .size_full()
             .bg(theme.background)
@@ -1575,7 +1625,35 @@ impl Render for AppView {
             )
             .when(self.now_playing, |root| {
                 root.child(now_playing::render(self, window, cx))
-            })
+            });
+        if let Some(message) = self.toast.clone() {
+            root.child(
+                div()
+                    .id("toast")
+                    .absolute()
+                    .bottom(px(crate::PLAYER_BAR_HEIGHT + 18.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .max_w(px(620.))
+                            .px(px(16.))
+                            .py(px(9.))
+                            .rounded_full()
+                            .bg(theme.foreground)
+                            .text_color(theme.background)
+                            .text_size(px(13.))
+                            .font_semibold()
+                            .shadow_lg()
+                            .child(message),
+                    ),
+            )
+            .into_any_element()
+        } else {
+            root.into_any_element()
+        }
     }
 }
 

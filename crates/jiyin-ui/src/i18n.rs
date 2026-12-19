@@ -80,6 +80,14 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Remove from Playlist" => "从歌单中移除",
         "Move Up" => "上移",
         "Move Down" => "下移",
+        "Playing next" => "将在下一首播放",
+        "Added to the queue" => "已添加到播放队列",
+        "Added to the playlist" => "已添加到歌单",
+        "Couldn't add it to the playlist. Try again later." => "添加失败，请稍后再试",
+        "Couldn't remove it from the playlist. Try again later." => "移除失败，请稍后再试",
+        "Couldn't move the song. Try again later." => "移动失败，请稍后再试",
+        "Unfollowed" => "已取消关注",
+        "That didn't work. Try again later." => "操作失败，请稍后再试",
         _ => key,
     }
 }

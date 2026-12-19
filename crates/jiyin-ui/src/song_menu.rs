@@ -114,19 +114,24 @@ impl SongMenu {
             if queue {
                 let next_player = player.clone();
                 let next_track = track.clone();
+                let next_view = view.clone();
+                let next_message = i18n::tr(lang, "Playing next");
                 menu = menu.item(
-                    PopupMenuItem::new(i18n::tr(lang, "Play Next")).on_click(move |_, _, _| {
+                    PopupMenuItem::new(next_message).on_click(move |_, _, cx| {
                         next_player.play_next(vec![next_track.clone()]);
+                        let _ = next_view.update(cx, |view, cx| view.toast(next_message, cx));
                     }),
                 );
                 let queue_player = player.clone();
                 let queue_track = track.clone();
+                let queue_view = view.clone();
+                let queue_message = i18n::tr(lang, "Add to Queue");
+                let toast_message = i18n::tr(lang, "Added to the queue");
                 menu = menu.item(
-                    PopupMenuItem::new(i18n::tr(lang, "Add to Queue")).on_click(
-                        move |_, _, _| {
-                            queue_player.enqueue(vec![queue_track.clone()]);
-                        },
-                    ),
+                    PopupMenuItem::new(queue_message).on_click(move |_, _, cx| {
+                        queue_player.enqueue(vec![queue_track.clone()]);
+                        let _ = queue_view.update(cx, |view, cx| view.toast(toast_message, cx));
+                    }),
                 );
                 menu = menu.separator();
             }
