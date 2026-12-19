@@ -725,6 +725,7 @@ impl Source for Local {
         let kind = scan::file_type(path);
         let quality = match kind {
             "flac" | "wav" => "lossless",
+            "m4a" if scan::m4a_lossless(path) => "lossless",
             _ => "high",
         };
         Ok(Stream {

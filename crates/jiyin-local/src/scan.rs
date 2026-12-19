@@ -7,12 +7,12 @@ use crate::catalog::Entry;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// Changes when what is kept of a file does, so all are read again.
-pub const INDEX_VERSION: u32 = 2;
+pub const INDEX_VERSION: u32 = 3;
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct IndexFile {
@@ -246,7 +246,7 @@ pub fn read_tags(path: &Path) -> Option<Tags> {
     };
     let text = |value: Option<std::borrow::Cow<'_, str>>| {
         value
-            .map(|v| v.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string())
+            .map(|v| clean_tag(&v))
             .unwrap_or_default()
     };
     tags.title = text(tag.title());
@@ -254,9 +254,8 @@ pub fn read_tags(path: &Path) -> Option<Tags> {
     tags.album = text(tag.album());
     tags.album_artist = tag
         .get_string(&ItemKey::AlbumArtist)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+        .map(clean_tag)
+        .unwrap_or_default();
     tags.track = tag.track().unwrap_or(0) as i64;
     tags.disc = tag
         .get_string(&ItemKey::DiscNumber)
@@ -281,10 +280,150 @@ pub fn read_tags(path: &Path) -> Option<Tags> {
         .unwrap_or(0.0);
     tags.lyrics = tag
         .get_string(&ItemKey::Lyrics)
-        .map(|s| s.to_string())
+        .map(decode_legacy)
         .unwrap_or_default();
     tags.picture = tag.pictures().first().map(|pic| pic.data().to_vec());
     Some(tags)
+}
+
+/// A tag's text, decoded and trimmed of what pads it, as `cleanTag` in MyGo's
+/// `scan.go` reads it.
+fn clean_tag(text: &str) -> String {
+    decode_legacy(text)
+        .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+        .to_string()
+}
+
+/// Undoes text a tag library read in the wrong encoding, as `decodeLegacy` in
+/// MyGo's `scan.go` does. ID3 has no way to say GBK, so Chinese taggers wrote
+/// it where ISO-8859-1 belongs, and the library hands it back a rune a byte;
+/// some taggers wrote UTF-8 there too. A byte that's ASCII after a high one is
+/// taken for Latin-1, for "Motörhead" not to turn Chinese: GB2312, which
+/// nearly every such tag keeps to, has both bytes high.
+pub fn decode_legacy(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut high = false;
+    for ch in text.chars() {
+        if ch as u32 > 0xFF {
+            return text.to_string();
+        }
+        if ch as u32 >= 0x80 {
+            high = true;
+        }
+        bytes.push(ch as u8);
+    }
+    if !high {
+        return text.to_string();
+    }
+    if let Ok(utf8) = std::str::from_utf8(&bytes) {
+        return utf8.to_string();
+    }
+    if gbk_pairs(&bytes) {
+        let (decoded, _, had_errors) = encoding_rs::GBK.decode(&bytes);
+        if !had_errors && !decoded.contains('\u{fffd}') && !decoded.is_empty() {
+            return decoded.into_owned();
+        }
+    }
+    // Latin-1 after all.
+    bytes.iter().map(|&b| b as char).collect()
+}
+
+/// Tells whether every high byte of `bytes` is in a pair of two, as
+/// `gbkPairs` in MyGo's `scan.go` does.
+fn gbk_pairs(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] < 0x80 {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == 0x80
+            || bytes[i] == 0xFF
+            || i + 1 == bytes.len()
+            || bytes[i + 1] < 0x80
+            || bytes[i + 1] == 0xFF
+        {
+            return false;
+        }
+        i += 2;
+    }
+    true
+}
+
+/// Reads a box of an MP4, at `at`, within `end`, called `want`, answering
+/// where its body starts and ends, as `mp4` walks a file's boxes.
+fn mp4_child(file: &mut fs::File, mut at: u64, end: u64, want: &[u8; 4]) -> Option<(u64, u64)> {
+    while at + 8 <= end {
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let mut head = [0u8; 8];
+        file.read_exact(&mut head).ok()?;
+        let mut size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
+        let kind = [head[4], head[5], head[6], head[7]];
+        let mut header = 8u64;
+        if size == 1 {
+            let mut large = [0u8; 8];
+            file.read_exact(&mut large).ok()?;
+            size = u64::from_be_bytes(large);
+            header = 16;
+        } else if size == 0 {
+            size = end - at;
+        }
+        if size < header || at + size > end {
+            return None;
+        }
+        if &kind == want {
+            return Some((at + header, at + size));
+        }
+        at += size;
+    }
+    None
+}
+
+/// Says whether an `.m4a`'s sound track is ALAC or FLAC, which are lossless,
+/// as `m4aTrack` and `lossless` in MyGo's `formats.go` say it.
+pub fn m4a_lossless(path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(size) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    let Some((mut moov, moov_end)) = mp4_child(&mut file, 0, size, b"moov") else {
+        return false;
+    };
+    while let Some((trak, trak_end)) = mp4_child(&mut file, moov, moov_end, b"trak") {
+        moov = trak_end;
+        let Some((mdia, mdia_end)) = mp4_child(&mut file, trak, trak_end, b"mdia") else {
+            continue;
+        };
+        let Some((hdlr, _)) = mp4_child(&mut file, mdia, mdia_end, b"hdlr") else {
+            continue;
+        };
+        let mut handler = [0u8; 4];
+        if file.seek(SeekFrom::Start(hdlr + 8)).is_err()
+            || file.read_exact(&mut handler).is_err()
+            || &handler != b"soun"
+        {
+            continue;
+        }
+        let Some((minf, minf_end)) = mp4_child(&mut file, mdia, mdia_end, b"minf") else {
+            return false;
+        };
+        let Some((stbl, stbl_end)) = mp4_child(&mut file, minf, minf_end, b"stbl") else {
+            return false;
+        };
+        let Some((stsd, _)) = mp4_child(&mut file, stbl, stbl_end, b"stsd") else {
+            return false;
+        };
+        // The sample description's count, then its first entry: size and codec.
+        let mut entry = [0u8; 8];
+        if file.seek(SeekFrom::Start(stsd + 8)).is_err() || file.read_exact(&mut entry).is_err() {
+            return false;
+        }
+        let codec = [entry[4], entry[5], entry[6], entry[7]];
+        return &codec == b"alac" || &codec == b"fLaC";
+    }
+    false
 }
 
 /// Reads the number of "-6.5 dB".
@@ -455,5 +594,57 @@ mod tests {
         assert_eq!(sidecar_rank("cover.jpg"), Some(0));
         assert_eq!(sidecar_rank("folder.png"), Some(5));
         assert_eq!(sidecar_rank("other.jpg"), None);
+    }
+
+    #[test]
+    fn legacy_tags_read_as_what_was_written() {
+        // GBK read as Latin-1, a rune a byte, comes back as Chinese.
+        assert_eq!(decode_legacy("\u{d5}\u{d4}\u{c0}\u{d7}"), "赵雷");
+        // UTF-8 read as Latin-1 comes back as itself.
+        assert_eq!(decode_legacy("\u{e4}\u{bd}\u{a0}"), "你");
+        // Latin-1 with an ASCII byte after a high one is no Chinese.
+        assert_eq!(decode_legacy("Mot\u{f6}rhead"), "Motörhead");
+        // Text already whole stays as it is.
+        assert_eq!(decode_legacy("周杰伦"), "周杰伦");
+        assert_eq!(decode_legacy("Plain"), "Plain");
+        assert_eq!(clean_tag("  赵雷 \0"), "赵雷");
+    }
+
+    #[test]
+    fn m4a_tells_alac_and_flac_from_aac() {
+        fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        }
+        fn m4a(codec: &[u8; 4]) -> Vec<u8> {
+            let mut hdlr = vec![0u8; 8];
+            hdlr.extend_from_slice(b"soun");
+            hdlr.extend_from_slice(&[0u8; 12]);
+            let mut stsd = vec![0u8; 4];
+            stsd.extend_from_slice(&1u32.to_be_bytes());
+            stsd.extend_from_slice(&(16u32).to_be_bytes());
+            stsd.extend_from_slice(codec);
+            stsd.extend_from_slice(&[0u8; 4]);
+            let mdia = atom(
+                b"mdia",
+                &[
+                    atom(b"hdlr", &hdlr),
+                    atom(b"minf", &atom(b"stbl", &atom(b"stsd", &stsd))),
+                ]
+                .concat(),
+            );
+            atom(b"moov", &atom(b"trak", &mdia))
+        }
+        for (codec, lossless) in [(b"alac", true), (b"fLaC", true), (b"mp4a", false)] {
+            let path = std::env::temp_dir().join(format!(
+                "jiyin-scan-{}-{codec:?}.m4a",
+                std::process::id()
+            ));
+            std::fs::write(&path, m4a(codec)).unwrap();
+            assert_eq!(m4a_lossless(&path), lossless, "codec {codec:?}");
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }

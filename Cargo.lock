@@ -3331,6 +3331,7 @@ dependencies = [
 name = "jiyin-local"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "jiyin-core",
  "jiyin-platform",
  "lofty",

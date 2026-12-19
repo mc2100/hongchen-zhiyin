@@ -16,3 +16,4 @@ walkdir.workspace = true
 lofty.workspace = true
 regex.workspace = true
 sha2 = "0.10"
+encoding_rs = "0.8"

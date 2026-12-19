@@ -477,3 +477,9 @@ derivative work and is distributed under the same license.
 - M93: removing a plugin moves its folder to the desktop's Trash, recoverable, as `removePlugin`
   in `plugin_install.go` does with `trashItem`, rather than deleting it for good while the dialog
   promised the Trash: on Windows through the shell's `SHFileOperationW` with undo allowed — done.
+
+- M94: old tags in the wrong encoding read as Chinese again, and an `.m4a` with ALAC or FLAC
+  says it is lossless, as `decodeLegacy` in `scan.go` and `m4aTrack`/`lossless` in `formats.go`
+  do: GBK or UTF-8 written where ISO-8859-1 belongs comes back whole in titles, artists, albums
+  and lyrics while real Latin-1 stays as it is, and the library index reads once more to pick it
+  up; an m4a's sound track is read for its codec so ALAC and FLAC request lossless quality — done.
