@@ -205,3 +205,101 @@ fn tracks(
     }
     v_flex().children(rows).into_any_element()
 }
+
+/// A bone on the dark Now Playing view, in a band of white as `npShimmer` in
+/// `ui_now_playing.go` draws.
+fn np_bone(width: f32, height: f32, radius: f32) -> AnyElement {
+    div()
+        .w(px(width.max(0.)))
+        .h(px(height.max(0.)))
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .bg(Hsla::from(Rgba {
+            r: 1.,
+            g: 1.,
+            b: 1.,
+            a: 0.1,
+        }))
+        .into_any_element()
+}
+
+/// A bone on the dark Now Playing view, as wide as a part of its room.
+fn np_bone_part(factor: f32, height: f32, radius: f32) -> AnyElement {
+    div()
+        .w(relative(factor.clamp(0., 1.)))
+        .h(px(height.max(0.)))
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .bg(Hsla::from(Rgba {
+            r: 1.,
+            g: 1.,
+            b: 1.,
+            a: 0.1,
+        }))
+        .into_any_element()
+}
+
+/// `count` of a comment's rows while the comments load, as `commentSkeleton`
+/// in `ui_skeleton.go` builds them: the avatar, the name, a line or two of
+/// what was said, and the time under it.
+pub(crate) fn comments(count: usize) -> Vec<AnyElement> {
+    (0..count)
+        .map(|index| {
+            let mut lines = v_flex()
+                .w_full()
+                .gap(px(4.))
+                .child(np_bone_part(0.94, 22., 4.));
+            if index % 3 != 2 {
+                lines = lines.child(np_bone_part(bone_width(index + 2) / 100., 22., 4.));
+            }
+            h_flex()
+                .p(px(12.))
+                .gap(px(12.))
+                .items_start()
+                .child(np_bone(34., 34., 17.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .child(np_bone(60. + bone_width(index) * 1.3, 16., 4.))
+                        .child(lines)
+                        .child(np_bone(96., 14., 4.)),
+                )
+                .into_any_element()
+        })
+        .collect()
+}
+
+/// The lines of the lyrics pane while the lyrics load, as `lyricsSkeleton` in
+/// `ui_skeleton.go` builds them: seven lines of the size the lyrics are.
+pub(crate) fn lyrics() -> AnyElement {
+    v_flex()
+        .gap(px(6.))
+        .pr(px(8.))
+        .children((0..7).map(|index| {
+            div()
+                .p(px(10.))
+                .px(px(12.))
+                .child(np_bone_part(bone_width(index + 1) * 0.9 / 100., 23., 5.))
+        }))
+        .into_any_element()
+}
+
+/// The stage's words while the lyrics load, as `stageSkeleton` in
+/// `ui_skeleton.go` builds them: a few blocks in a wrapped row, each a
+/// different length, of the size of the words.
+pub(crate) fn stage_skeleton(font: f32, width: f32) -> AnyElement {
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .justify_center()
+        .items_center()
+        .gap(px(font * 0.35))
+        .px(px(width * 0.1))
+        .children(
+            [2.2, 1.3, 3.1, 1.8]
+                .map(|length| np_bone(font * length, font * 0.85, font * 0.22)),
+        )
+        .into_any_element()
+}

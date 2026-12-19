@@ -241,3 +241,9 @@ derivative work and is distributed under the same license.
   its guide bar and its own size, alternating sides; and Tilt (倾诉), the line broken into one to
   four large parts, one leaning italic in the accent, a short tail larger, as `partitaLine` and
   `tiltLine` set them — done.
+- M53: Now Playing skeletons — while the comments load, the Comments pane stands in with six
+  comment rows of blocks (avatar, name, what was said, the time), and rows further down show two
+  more while the next page is on its way as `commentSkeleton` in `ui_skeleton.go` draws them;
+  while a song's lyrics load, the Lyrics pane shows seven lines of blocks the size of its words
+  (`lyricsSkeleton`) and the Stage shows four wrapped blocks of word size (`stageSkeleton`) in
+  place of the message — done.

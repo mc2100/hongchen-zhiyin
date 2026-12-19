@@ -830,17 +830,7 @@ fn comments_pane(
             .map(|comment| comment_row(comment, theme, lang, now_ms, can_like, cx))
             .collect();
         if loading {
-            rows.push(
-                div()
-                    .h(px(48.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.5))
-                    .text_color(white(0.45))
-                    .child(i18n::tr(lang, "Loading…"))
-                    .into_any_element(),
-            );
+            rows.extend(crate::skeleton::comments(2));
         } else if !err.is_empty() {
             rows.push(
                 h_flex()
@@ -909,17 +899,15 @@ fn comments_pane(
     } else if loading || (!loaded && err.is_empty()) {
         column = column.child(
             v_flex()
+                .id("np-comments-loading")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .text_color(white(0.5))
-                        .child(i18n::tr(lang, "Loading…")),
-                ),
+                .pt(px(4.))
+                .pr(px(8.))
+                .pb(px(48.))
+                .overflow_y_scrollbar()
+                .children(crate::skeleton::comments(6)),
         );
     } else if !err.is_empty() {
         column = column.child(
@@ -1221,6 +1209,10 @@ fn lyrics_pane(
             .child(quiet_card(&comment, lang, 22., 640., cx))
             .into_any_element();
     }
+    // While the lyrics are on their way, the lines stand in as blocks.
+    if snapshot.track.is_some() && !snapshot.lyrics_loaded {
+        return crate::skeleton::lyrics();
+    }
     let Some(lines) = snapshot.lyrics.clone() else {
         return message(i18n::tr(lang, "Lyrics will show here."));
     };
@@ -1506,6 +1498,14 @@ fn stage_words(
     accent: Hsla,
 ) -> Div {
     let area = v_flex().flex_1().min_h_0().w_full();
+    // While the lyrics are on their way, blocks stand in for the words.
+    if snapshot.track.is_some() && !snapshot.lyrics_loaded {
+        let font = (width * 0.045).clamp(36., 64.);
+        return area
+            .items_center()
+            .justify_center()
+            .child(crate::skeleton::stage_skeleton(font, width));
+    }
     let lines = snapshot.lyrics.as_ref().filter(|lines| !lines.is_empty());
     let Some(lines) = lines else {
         let loaded = snapshot.lyrics_loaded;
