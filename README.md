@@ -168,3 +168,11 @@ derivative work and is distributed under the same license.
   typing; with Cmd or Ctrl, F searches, , opens the settings, D likes or unlikes the song playing
   with a toast, L opens or closes Now Playing, 1–4 choose its panes, N makes a playlist, Left and
   Right change what plays, and [ and ] go back and forward — done.
+- M41: the account at the foot of the sidebar — a source with an account shows who is signed in once
+  it says so (a shimmer while it hasn't), or Sign in to <source> where it can sign in, and clicking
+  that opens MyGo's sign-in dialog: the plugin's prompt text and QR code show while it waits, Sign In
+  calls the source off the UI thread, Cancel puts the dialog away while a sign-in that finishes
+  still counts, and a refused sign-in says why and keeps the dialog open; once signed in, the row
+  opens the listener's own page when the source has one, the settings, and Sign Out, which signs
+  out at once and says if the source refuses; a source that wants a sign-in to see a page prompts
+  once and the page offers a Sign In button back to the dialog — done.

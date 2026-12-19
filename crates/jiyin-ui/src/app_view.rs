@@ -10,8 +10,8 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::{
-    AlbumList, AlbumPage, ArtistPage, Browse, Info, Page, Playlist, SearchKind, SearchResult,
-    Section, Show, ShowPage, Source, Station, Track,
+    Account, AlbumList, AlbumPage, ArtistPage, Browse, Info, Page, Playlist, SearchKind,
+    SearchResult, Section, Show, ShowPage, SignInPrompt, Source, SourceErrorKind, Station, Track,
 };
 use jiyin_player::Player;
 use std::collections::{HashMap, HashSet};
@@ -40,6 +40,20 @@ struct NamingDialog {
 struct DeletingDialog {
     id: String,
     name: String,
+}
+
+/// Signing in to a source, which does it its own way, in the listener's
+/// browser or wherever, which can take minutes.
+#[derive(Clone, Default)]
+struct SignInDialog {
+    source: usize,
+    waiting: bool,
+    /// Once waiting has lasted the settle time, or the source sent a prompt:
+    /// a sign-in that answers at once does not flash its wait.
+    settled: bool,
+    err: String,
+    prompt: SignInPrompt,
+    gen: u64,
 }
 
 /// What a source answered for the page showing.
@@ -179,6 +193,19 @@ pub struct AppView {
     /// older one doesn't put away a newer.
     toast: Option<String>,
     toast_id: u64,
+    /// Who is signed in to each source, what each answered when asked, and
+    /// whether the latest ask is on its way.
+    pub(crate) accounts: Vec<Option<Account>>,
+    pub(crate) account_asked: Vec<bool>,
+    pub(crate) account_busy: Vec<bool>,
+    /// Whether the account menu at the foot of the sidebar is open.
+    pub(crate) account_open: bool,
+    /// A source said it needs the listener to sign in for what was asked.
+    pub(crate) needs_sign_in: Vec<bool>,
+    asked_sign_in: Vec<bool>,
+    /// The sign-in dialog, when it is open, and which try it shows.
+    sign_in: Option<SignInDialog>,
+    sign_in_gen: u64,
     /// The playlist name dialog, when it is open, and the deletion one.
     naming: Option<NamingDialog>,
     deleting: Option<DeletingDialog>,
@@ -387,12 +414,21 @@ impl AppView {
             settings_window: None,
             toast: None,
             toast_id: 0,
+            accounts: vec![None; source_count],
+            account_asked: vec![false; source_count],
+            account_busy: vec![false; source_count],
+            account_open: false,
+            needs_sign_in: vec![false; source_count],
+            asked_sign_in: vec![false; source_count],
+            sign_in: None,
+            sign_in_gen: 0,
             naming: None,
             deleting: None,
             naming_input,
             _naming_subscription: naming_subscription,
         };
         view.apply_appearance(window, cx);
+        view.load_account(cx);
         view.load(cx);
         view.load_playlists(cx);
         view.attach_restored_radio();
@@ -482,6 +518,303 @@ impl AppView {
             })
             .map(|nav| i18n::source_text(self.lang, &nav.title))
             .unwrap_or_else(|| self.t(fallback).to_string())
+    }
+
+    /// The account signed in to the source showing, if the source has one and
+    /// said who.
+    pub(crate) fn account(&self) -> Option<&Account> {
+        self.accounts.get(self.active).and_then(|account| account.as_ref())
+    }
+
+    /// Whether the source showing has accounts and is yet to say who's signed
+    /// in, as `accountUnknown` in `sources.go` answers.
+    pub(crate) fn account_unknown(&self) -> bool {
+        self.sources
+            .get(self.active)
+            .is_some_and(|source| source.can("account"))
+            && !self
+                .account_asked
+                .get(self.active)
+                .copied()
+                .unwrap_or(false)
+    }
+
+    /// Whether the source showing wants a listener and has none.
+    pub(crate) fn signed_out(&self) -> bool {
+        self.sources
+            .get(self.active)
+            .is_some_and(|source| source.can("signIn"))
+            && self.account().is_none()
+            && !self.account_unknown()
+    }
+
+    /// Asks a source who is signed in, as `loadAccount` in `ui_account.go`
+    /// does.
+    pub(crate) fn load_account(&mut self, cx: &mut Context<Self>) {
+        let index = self.active;
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        if !source.can("account")
+            || self.account_busy.get(index).copied().unwrap_or(false)
+            || self.account_asked.get(index).copied().unwrap_or(false)
+        {
+            return;
+        }
+        if let Some(busy) = self.account_busy.get_mut(index) {
+            *busy = true;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_spawn(async move { source.account() }).await;
+            this.update(cx, |view, cx| {
+                if index >= view.sources.len() {
+                    return;
+                }
+                view.account_busy[index] = false;
+                let first = !view.account_asked[index];
+                view.account_asked[index] = true;
+                match answer {
+                    Ok(account) => {
+                        let had = view.accounts[index].is_some();
+                        let has = account.is_some();
+                        view.accounts[index] = account;
+                        if first && !had && has {
+                            // What it listed as it started was already this
+                            // listener's; hearts asked about before are dropped.
+                            view.liked[index].clear();
+                            view.like_asked[index].clear();
+                        } else if had != has {
+                            view.after_account(index, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "source {}: account: {}",
+                            view.infos[index].id,
+                            error.reason_text()
+                        );
+                        let message = view.t("Couldn't reach this plugin");
+                        view.toast(message, cx);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Loads anew what is personal to who listens to the source `index`, as
+    /// `afterAccount` in `ui_account.go` does.
+    fn after_account(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(asked) = self.account_asked.get_mut(index) {
+            *asked = true;
+        }
+        if let Some(needs) = self.needs_sign_in.get_mut(index) {
+            *needs = false;
+        }
+        if let Some(asked) = self.asked_sign_in.get_mut(index) {
+            *asked = false;
+        }
+        if index < self.liked.len() {
+            self.liked[index].clear();
+            self.like_asked[index].clear();
+        }
+        if index == self.active {
+            self.load_playlists(cx);
+            if self.route != Route::Settings {
+                self.load(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks the listener to sign in to the source `index`, showing the dialog
+    /// it asks in, as `promptSignIn` in `ui_account.go` does.
+    pub(crate) fn prompt_sign_in(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(index) else {
+            return;
+        };
+        if !source.can("signIn") {
+            let name = self.infos[index].name.clone();
+            let message = i18n::not_available(self.lang, &name);
+            self.toast(message, cx);
+            return;
+        }
+        self.account_open = false;
+        self.sign_in_gen += 1;
+        self.sign_in = Some(SignInDialog {
+            source: index,
+            gen: self.sign_in_gen,
+            ..SignInDialog::default()
+        });
+        cx.notify();
+    }
+
+    /// Puts away the sign-in dialog. A sign-in that ends after the listener
+    /// closed it still counts.
+    pub(crate) fn close_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.sign_in = None;
+        cx.notify();
+    }
+
+    /// Signs in to the source the dialog asks about, off the UI thread: it
+    /// waits for the listener at the source, as `startSignIn` in
+    /// `ui_account.go` does.
+    pub(crate) fn start_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.sign_in.clone() else {
+            return;
+        };
+        if dialog.waiting {
+            return;
+        }
+        let index = dialog.source;
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        let gen = dialog.gen;
+        if let Some(current) = &mut self.sign_in {
+            current.waiting = true;
+            current.settled = false;
+            current.err.clear();
+            current.prompt = SignInPrompt::default();
+        }
+        cx.notify();
+        // What the source wants shown arrives from its worker thread: a
+        // channel carries it to the UI, which watches for it as it runs.
+        let (tx, rx) = std::sync::mpsc::channel::<SignInPrompt>();
+        source.on_sign_in_prompt(Box::new(move |prompt| {
+            let _ = tx.send(prompt);
+        }));
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let mut latest = None;
+            while let Ok(prompt) = rx.try_recv() {
+                latest = Some(prompt);
+            }
+            let alive = this.update(cx, |view, cx| {
+                let Some(current) = view.sign_in.as_mut() else {
+                    return false;
+                };
+                if current.gen != gen || !current.waiting {
+                    return false;
+                }
+                if let Some(prompt) = latest {
+                    current.prompt = prompt;
+                    current.settled = true;
+                    current.err.clear();
+                    cx.notify();
+                }
+                true
+            });
+            if !alive.unwrap_or(false) {
+                break;
+            }
+        })
+        .detach();
+        // A sign-in that answers at once does not flash its waiting text.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            this.update(cx, |view, cx| {
+                if let Some(current) = view.sign_in.as_mut() {
+                    if current.gen == gen && current.waiting && !current.settled {
+                        current.settled = true;
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { source.sign_in() })
+                .await;
+            this.update(cx, |view, cx| {
+                let current = view
+                    .sign_in
+                    .as_ref()
+                    .is_some_and(|current| current.gen == gen);
+                if current {
+                    if let Some(dialog) = &mut view.sign_in {
+                        dialog.waiting = false;
+                    }
+                }
+                match result {
+                    Ok(account) => {
+                        if current {
+                            view.sign_in = None;
+                        }
+                        if index < view.accounts.len() {
+                            view.accounts[index] = Some(account);
+                            view.after_account(index, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "source {}: sign in: {}",
+                            view.infos
+                                .get(index)
+                                .map(|info| info.id.as_str())
+                                .unwrap_or("?"),
+                            error.reason_text()
+                        );
+                        if current {
+                            let reason = if error.reason_text().is_empty() {
+                                error.to_string()
+                            } else {
+                                error.reason_text().to_string()
+                            };
+                            if let Some(dialog) = &mut view.sign_in {
+                                dialog.err = reason;
+                            }
+                            cx.notify();
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Signs out of the source showing, at once in the app and then with its
+    /// source, as `signOut` in `ui_account.go` does.
+    pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let index = self.active;
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        self.account_open = false;
+        self.accounts[index] = None;
+        self.after_account(index, cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { source.sign_out() }).await;
+            if let Err(error) = result {
+                eprintln!("source sign out: {}", error.reason_text());
+                this.update(cx, |view, cx| {
+                    let message = view.t("Couldn't sign out");
+                    view.toast(message, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the listener's own page at the source, loaded anew each time, as
+    /// `openMyPage` in `ui_account.go` does.
+    pub(crate) fn open_my_page(&mut self, page: String, cx: &mut Context<Self>) {
+        self.account_open = false;
+        self.now_playing = false;
+        self.go(Route::Browse(page), cx);
     }
 
     /// Tunes the player to the station `station`: at once if it is already
@@ -842,6 +1175,16 @@ impl AppView {
             match key {
                 "space" if !typing => {
                     self.player.toggle_play();
+                    true
+                }
+                "escape"
+                    if self.account_open
+                        && !typing
+                        && self.naming.is_none()
+                        && self.deleting.is_none() =>
+                {
+                    self.account_open = false;
+                    cx.notify();
                     true
                 }
                 "escape"
@@ -1769,6 +2112,8 @@ impl AppView {
         self.forward.clear();
         self.playlists.clear();
         self.station_at = 0;
+        self.account_open = false;
+        self.load_account(cx);
         self.load(cx);
         self.load_playlists(cx);
         cx.notify();
@@ -1779,6 +2124,7 @@ impl AppView {
         if self.route == route {
             return;
         }
+        self.account_open = false;
         self.history.push(std::mem::replace(&mut self.route, route));
         self.forward.clear();
         self.after_navigate(cx);
@@ -1789,11 +2135,13 @@ impl AppView {
         if self.route == route {
             return;
         }
+        self.account_open = false;
         self.route = route;
         self.after_navigate(cx);
     }
 
     fn after_navigate(&mut self, cx: &mut Context<Self>) {
+        self.account_open = false;
         self.artist_tab = 0;
         self.load(cx);
         cx.notify();
@@ -2020,7 +2368,22 @@ impl AppView {
                         // once the page is there to point them out.
                         view.ask_page_likes(cx);
                     }
-                    Err(error) => view.error = error,
+                    Err(error) => {
+                        if error.kind() == SourceErrorKind::SignIn {
+                            if let Some(needs) = view.needs_sign_in.get_mut(view.active) {
+                                *needs = true;
+                            }
+                            if !view.asked_sign_in[view.active] {
+                                view.asked_sign_in[view.active] = true;
+                                let index = view.active;
+                                view.prompt_sign_in(index, cx);
+                            }
+                            let name = view.infos[view.active].name.clone();
+                            view.error = i18n::sign_in_to_see(view.lang, &name);
+                        } else {
+                            view.error = error.reason_text().to_string();
+                        }
+                    }
                 }
                 cx.notify();
             })
@@ -2237,54 +2600,42 @@ impl AppView {
     }
 }
 
-fn load_page(source: &dyn Source, route: &Route) -> Result<PageData, String> {
-    let reason = |error: jiyin_core::SourceError| error.reason_text().to_string();
+fn load_page(
+    source: &dyn Source,
+    route: &Route,
+) -> Result<PageData, jiyin_core::SourceError> {
     match route {
         Route::Home => {
             let page = match source.home() {
                 Ok(page) => page,
-                Err(error)
-                    if error.kind() == jiyin_core::SourceErrorKind::Unsupported =>
-                {
-                    Browse::default()
-                }
-                Err(error) => return Err(reason(error)),
+                Err(error) if error.kind() == SourceErrorKind::Unsupported => Browse::default(),
+                Err(error) => return Err(error),
             };
             Ok(PageData::Browse(home_lists(source, page)))
         }
-        Route::Browse(page) => source.browse(page).map(PageData::Browse).map_err(reason),
-        Route::Liked => source
-            .liked(0)
-            .map(|mut page| {
-                page.more = page.more && !page.tracks.is_empty();
-                PageData::Liked(page)
-            })
-            .map_err(reason),
-        Route::SavedAlbums => source
-            .saved_albums(0)
-            .map(|mut page| {
-                page.more = page.more && !page.albums.is_empty();
-                PageData::SavedAlbums(page)
-            })
-            .map_err(reason),
-        Route::Stations => source.stations().map(PageData::Stations).map_err(reason),
-        Route::Shows => source.shows().map(PageData::Shows).map_err(reason),
-        Route::Show(id) => source
-            .show(id, 0)
-            .map(|mut page| {
-                page.more = page.more && !page.episodes.is_empty();
-                PageData::Show(page)
-            })
-            .map_err(reason),
-        Route::Album(id) => source.album(id).map(PageData::Album).map_err(reason),
-        Route::Artist(id) => source.artist(id).map(PageData::Artist).map_err(reason),
-        Route::Playlist(id) => source.playlist(id).map(PageData::Playlist).map_err(reason),
-        Route::Search { query, kind } => source
-            .search(query, *kind, 0)
-            .map(PageData::Search)
-            .map_err(reason),
+        Route::Browse(page) => source.browse(page).map(PageData::Browse),
+        Route::Liked => source.liked(0).map(|mut page| {
+            page.more = page.more && !page.tracks.is_empty();
+            PageData::Liked(page)
+        }),
+        Route::SavedAlbums => source.saved_albums(0).map(|mut page| {
+            page.more = page.more && !page.albums.is_empty();
+            PageData::SavedAlbums(page)
+        }),
+        Route::Stations => source.stations().map(PageData::Stations),
+        Route::Shows => source.shows().map(PageData::Shows),
+        Route::Show(id) => source.show(id, 0).map(|mut page| {
+            page.more = page.more && !page.episodes.is_empty();
+            PageData::Show(page)
+        }),
+        Route::Album(id) => source.album(id).map(PageData::Album),
+        Route::Artist(id) => source.artist(id).map(PageData::Artist),
+        Route::Playlist(id) => source.playlist(id).map(PageData::Playlist),
+        Route::Search { query, kind } => source.search(query, *kind, 0).map(PageData::Search),
         // Never asked of a source: the settings have no page to fetch.
-        Route::Settings => Err("the settings are not a page of the source".into()),
+        Route::Settings => Err(jiyin_core::SourceError::message(
+            "the settings are not a page of the source",
+        )),
     }
 }
 
@@ -2582,6 +2933,9 @@ impl Render for AppView {
         if self.deleting.is_some() {
             root = root.child(deleting_dialog(self, &theme, cx));
         }
+        if self.sign_in.is_some() {
+            root = root.child(sign_in_dialog(self, &theme, cx));
+        }
         if let Some(message) = self.toast.clone() {
             root = root.child(
                 div()
@@ -2794,6 +3148,189 @@ fn deleting_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> 
         .occlude()
         .child(panel)
         .into_any_element()
+}
+
+/// The dialog saying which source the listener signs in to while it waits for
+/// them there, as `signInDialog` in `ui_account.go` draws it.
+fn sign_in_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let Some(dialog) = view.sign_in.clone() else {
+        return div().into_any_element();
+    };
+    let source_name = view
+        .infos
+        .get(dialog.source)
+        .map(|info| info.name.clone())
+        .unwrap_or_default();
+    let title = i18n::sign_in_to(view.lang, &source_name);
+    let has_prompt = dialog
+        .prompt
+        .text
+        .as_deref()
+        .is_some_and(|text| !text.is_empty())
+        || dialog
+            .prompt
+            .qr
+            .as_deref()
+            .is_some_and(|qr| !qr.is_empty());
+    // Before the settle time, a sign-in with nothing to show yet does not
+    // flash its waiting text.
+    let waiting = dialog.waiting && (dialog.settled || has_prompt);
+    let text = if !dialog.err.is_empty() {
+        dialog.err.clone()
+    } else if waiting && dialog
+        .prompt
+        .text
+        .as_deref()
+        .is_some_and(|text| !text.is_empty())
+    {
+        dialog.prompt.text.clone().unwrap_or_default()
+    } else if waiting {
+        view.t("Waiting for you to finish signing in…").to_string()
+    } else {
+        view.t("You'll finish signing in with the plugin, on a page it opens.")
+            .to_string()
+    };
+    let qr = if waiting && dialog.err.is_empty() {
+        dialog
+            .prompt
+            .qr
+            .as_deref()
+            .filter(|qr| !qr.is_empty())
+            .and_then(qr_matrix)
+    } else {
+        None
+    };
+    let cancel = view.t("Cancel");
+    let submit = view.t("Sign In");
+    let mut children: Vec<AnyElement> = vec![div()
+        .text_size(px(17.))
+        .font_bold()
+        .text_color(theme.foreground)
+        .child(title)
+        .into_any_element()];
+    children.push(
+        div()
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .text_color(theme.muted_foreground)
+            .child(text)
+            .into_any_element(),
+    );
+    if let Some((width, bits)) = qr {
+        let ink = colour(0x141416);
+        let qr_box = canvas(
+            |_, _, _| {},
+            move |area, _, window, _| {
+                let n = width as f32;
+                let total = f32::from(area.size.width).min(f32::from(area.size.height));
+                let pad = 14.0;
+                let cell = (total - 2.0 * pad) / n;
+                let x0 = f32::from(area.origin.x) + (f32::from(area.size.width) - cell * n) / 2.0;
+                let y0 = f32::from(area.origin.y) + (f32::from(area.size.height) - cell * n) / 2.0;
+                for y in 0..width {
+                    for x in 0..width {
+                        if bits[y * width + x] {
+                            let bounds = Bounds::new(
+                                point(px(x0 + x as f32 * cell), px(y0 + y as f32 * cell)),
+                                size(px(cell + 0.3), px(cell + 0.3)),
+                            );
+                            window.paint_quad(fill(bounds, ink));
+                        }
+                    }
+                }
+            },
+        )
+        .size(px(208.));
+        children.push(
+            h_flex()
+                .justify_center()
+                .my(px(2.))
+                .child(
+                    div()
+                        .size(px(208.))
+                        .rounded(px(12.))
+                        .bg(colour(0xffffff))
+                        .child(qr_box),
+                )
+                .into_any_element(),
+        );
+    }
+    children.push(
+        h_flex()
+            .justify_end()
+            .gap(px(10.))
+            .mt(px(8.))
+            .child(dialog_button(
+                "sign-in-cancel",
+                cancel,
+                false,
+                false,
+                theme,
+                cx,
+                |view, cx| view.close_sign_in(cx),
+            ))
+            .when(!waiting, |row| {
+                row.child(dialog_button(
+                    "sign-in-submit",
+                    submit,
+                    true,
+                    false,
+                    theme,
+                    cx,
+                    |view, cx| view.start_sign_in(cx),
+                ))
+            })
+            .into_any_element(),
+    );
+    let panel = v_flex()
+        .id("sign-in")
+        .w(px(360.))
+        .p(px(24.))
+        .gap(px(10.))
+        .rounded(px(18.))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(24.), crate::sidebar::ink(0, 0, 0, 0.4))
+                .blur_radius(px(60.))
+                .spread_radius(px(-12.)),
+        ])
+        .occlude()
+        .capture_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                view.close_sign_in(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .children(children);
+    div()
+        .id("dialog-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(crate::sidebar::ink(0, 0, 0, 0.35))
+        .occlude()
+        .child(panel)
+        .into_any_element()
+}
+
+/// The modules of a QR code, row by row, or nothing where what is to be shown
+/// can't be encoded.
+fn qr_matrix(text: &str) -> Option<(usize, Vec<bool>)> {
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)
+        .ok()?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let bits = colors
+        .into_iter()
+        .map(|color| color == qrcode::types::Color::Dark)
+        .collect();
+    Some((width, bits))
 }
 
 /// A pill button of a dialog, as `pillButton` in `ui_kit.go` draws one:

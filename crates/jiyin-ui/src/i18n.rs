@@ -10,6 +10,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
     }
     match key {
         "Settings" => "设置",
+        "Settings…" => "设置…",
         "General" => "通用",
         "Sources" => "来源",
         "Search" => "搜索",
@@ -130,6 +131,16 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't create the playlist. Try again later." => "创建歌单失败，请稍后再试",
         "Couldn't rename the playlist. Try again later." => "重命名失败，请稍后再试",
         "Couldn't delete the playlist. Try again later." => "删除失败，请稍后再试",
+        "My Page" => "我的主页",
+        "Sign In" => "登录",
+        "Sign Out" => "退出登录",
+        "Couldn't sign out" => "退出登录失败",
+        "Couldn't reach this plugin" => "无法连接这个插件",
+        "You'll finish signing in with the plugin, on a page it opens." => {
+            "你将在插件打开的页面中完成登录。"
+        }
+        "Continue in the window that opened." => "请在打开的窗口中继续。",
+        "Waiting for you to finish signing in…" => "正在等待你完成登录…",
         _ => key,
     }
 }
@@ -171,6 +182,35 @@ pub fn go_to_album(language: Language, name: &str) -> String {
         format!("查看专辑：{name}")
     } else {
         format!("Go to Album: {name}")
+    }
+}
+
+/// The account row's way to sign in, as `Tf("Sign in to %s", name)` writes it.
+pub fn sign_in_to(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("登录 {name}")
+    } else {
+        format!("Sign in to {name}")
+    }
+}
+
+/// What a page says when the source wants the listener to sign in to see it,
+/// as `Tf("Sign in to %s to see this", name)` writes it.
+pub fn sign_in_to_see(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("登录 {name} 后才能查看")
+    } else {
+        format!("Sign in to {name} to see this")
+    }
+}
+
+/// Say a source has nothing to sign in to right now, as
+/// `Tf("%s isn't available right now", name)` writes it.
+pub fn not_available(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("{name} 暂时不可用")
+    } else {
+        format!("{name} isn't available right now")
     }
 }
 

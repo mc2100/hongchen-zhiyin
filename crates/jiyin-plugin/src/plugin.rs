@@ -398,6 +398,10 @@ impl Source for Plugin {
         self.call("account", None)
     }
 
+    fn on_sign_in_prompt(&self, show: Box<dyn Fn(SignInPrompt) + Send + Sync>) {
+        jiyin_core::Prompter::on_sign_in_prompt(self, show);
+    }
+
     fn search(
         &self,
         query: &str,

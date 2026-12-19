@@ -65,6 +65,9 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
+    /// Told what to show while the listener signs in, such as a QR code.
+    fn on_sign_in_prompt(&self, _show: Box<dyn Fn(SignInPrompt) + Send + Sync>) {}
+
     fn search(&self, _query: &str, _kind: SearchKind, _offset: i64) -> SourceResult<SearchResult> {
         Err(SourceError::unsupported("search"))
     }

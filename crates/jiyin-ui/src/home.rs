@@ -1076,5 +1076,24 @@ fn centered(
                     .on_click(cx.listener(|view, _, _, cx| view.retry_page(cx))),
             )
         })
+        .when(
+            view.signed_out()
+                && view
+                    .needs_sign_in
+                    .get(view.active)
+                    .copied()
+                    .unwrap_or(false),
+            |column| {
+                column.child(
+                    Button::new("sign-in-remedy")
+                        .primary()
+                        .label(view.t("Sign In"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            let index = view.active;
+                            view.prompt_sign_in(index, cx);
+                        })),
+                )
+            },
+        )
         .into_any_element()
 }

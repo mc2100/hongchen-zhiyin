@@ -134,13 +134,17 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .child(navigation_list)
         .child(
             v_flex()
+                .relative()
                 .px(px(14.))
                 .pb(px(14.))
                 .pt_2()
                 .gap_1()
                 .border_t_1()
                 .border_color(theme.sidebar_border)
-                .child(settings_row(view, &theme, cx)),
+                .child(account_row(view, &theme, cx))
+                .when(view.account_open && view.account().is_some(), |footer| {
+                    footer.child(account_menu(view, &theme, cx))
+                }),
         )
         .when_some(popup, |root, popup| root.child(popup))
 }
@@ -494,6 +498,259 @@ fn search_row(
         .child(Icon::new(IconName::Search).size(px(17.)))
         .child(div().truncate().child(view.t("Search Results")))
         .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)))
+        .into_any_element()
+}
+
+/// The account row at the foot of the sidebar, as `accountRow` in
+/// `ui_account.go` draws it: who is signed in to the source, with a menu of
+/// their page, the settings and signing out; or a way to sign in; or else the
+/// way to the settings.
+fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let name = view.infos[view.active].name.clone();
+    let can_sign_in = view.sources[view.active].can("signIn");
+    // As tall as what takes its place, and no way to sign in to whoever may be.
+    if view.account_unknown() {
+        return h_flex()
+            .id("account-unknown")
+            .h(px(40.))
+            .w_full()
+            .px(px(8.))
+            .gap(px(10.))
+            .items_center()
+            .child(div().size(px(26.)).flex_shrink_0().rounded_full().bg(theme.muted))
+            .child(div().h(px(12.)).w(px(96.)).rounded(px(6.)).bg(theme.muted))
+            .into_any_element();
+    }
+    if let Some(account) = view.account().cloned() {
+        let open = view.account_open;
+        let accent = theme.sidebar_accent;
+        return h_flex()
+            .id("account")
+            .h(px(40.))
+            .w_full()
+            .px(px(8.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(px(10.))
+            .cursor_pointer()
+            .when(open, |row| row.bg(accent))
+            .hover(move |row| row.bg(accent))
+            .child(avatar(account.image_url.as_deref(), 26., theme))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_semibold()
+                    .text_color(theme.sidebar_foreground)
+                    .child(account.name.clone()),
+            )
+            .child(
+                Icon::new(IconName::ChevronsUpDown)
+                    .size(px(13.))
+                    .text_color(theme.muted_foreground.opacity(0.52)),
+            )
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.account_open = !view.account_open;
+                cx.notify();
+            }))
+            .into_any_element();
+    }
+    if can_sign_in {
+        let label = i18n::sign_in_to(view.lang, &name);
+        let accent = theme.sidebar_accent;
+        return h_flex()
+            .id("account")
+            .h(px(40.))
+            .w_full()
+            .px(px(8.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(px(10.))
+            .cursor_pointer()
+            .hover(move |row| row.bg(accent))
+            .child(
+                div()
+                    .size(px(26.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(theme.secondary_active)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::User)
+                            .size(px(14.))
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            )
+            .on_click(cx.listener(|view, _, _, cx| {
+                let index = view.active;
+                view.prompt_sign_in(index, cx);
+            }))
+            .into_any_element();
+    }
+    settings_row(view, theme, cx)
+}
+
+/// A listener's picture, round, or a face's room where there is none.
+fn avatar(url: Option<&str>, size: f32, theme: &Theme) -> AnyElement {
+    match url.filter(|url| !url.is_empty()) {
+        Some(url) => img(crate::artwork(url))
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded_full()
+            .into_any_element(),
+        None => div()
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(theme.secondary_active)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::User)
+                    .size(px(size * 0.5))
+                    .text_color(theme.muted_foreground),
+            )
+            .into_any_element(),
+    }
+}
+
+/// The menu that drops up from the account row, as `accountMenu` in
+/// `ui_account.go` draws it: the listener's own page, the settings, then
+/// signing out.
+fn account_menu(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let Some(account) = view.account().cloned() else {
+        return div().into_any_element();
+    };
+    let (fill, edge) = popover_colors(theme);
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘,"
+    } else {
+        "Ctrl+,"
+    };
+    let mut items: Vec<AnyElement> = Vec::new();
+    if let Some(page) = account.page.clone().filter(|page| !page.is_empty()) {
+        items.push(account_menu_item(
+            "account-my-page",
+            IconName::User,
+            view.t("My Page"),
+            "",
+            theme,
+            cx,
+            Box::new(move |view, cx| view.open_my_page(page.clone(), cx)),
+        ));
+    }
+    items.push(account_menu_item(
+        "account-settings",
+        IconName::Settings,
+        view.t("Settings…"),
+        shortcut,
+        theme,
+        cx,
+        Box::new(|view, cx| {
+            view.account_open = false;
+            view.open_settings(cx);
+        }),
+    ));
+    items.push(
+        div()
+            .h(px(0.5))
+            .my(px(4.))
+            .mx(px(8.))
+            .bg(edge)
+            .into_any_element(),
+    );
+    items.push(account_menu_item(
+        "account-sign-out",
+        IconName::LogOut,
+        view.t("Sign Out"),
+        "",
+        theme,
+        cx,
+        Box::new(|view, cx| view.sign_out(cx)),
+    ));
+    v_flex()
+        .id("account-menu")
+        .absolute()
+        .left(px(8.))
+        .right(px(8.))
+        .bottom(px(48.))
+        .p(px(5.))
+        .gap(px(1.))
+        .rounded(px(12.))
+        .bg(fill)
+        .border_1()
+        .border_color(edge)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(8.), ink(0, 0, 0, 0.2))
+                .blur_radius(px(24.))
+                .spread_radius(px(-4.)),
+        ])
+        .occlude()
+        .children(items)
+        .into_any_element()
+}
+
+type AccountAction = Box<dyn Fn(&mut AppView, &mut Context<AppView>)>;
+
+/// An item of the account menu: an icon, its label, and the shortcut that
+/// does the same, if any.
+fn account_menu_item(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    shortcut: &'static str,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+    act: AccountAction,
+) -> AnyElement {
+    let hover = theme.secondary_active;
+    let muted = theme.muted_foreground;
+    let faint = theme.muted_foreground.opacity(0.52);
+    let text = theme.foreground;
+    h_flex()
+        .id(id)
+        .h(px(30.))
+        .w_full()
+        .px(px(8.))
+        .gap(px(9.))
+        .items_center()
+        .rounded(px(7.))
+        .cursor_pointer()
+        .hover(move |row| row.bg(hover))
+        .child(Icon::new(icon).size(px(15.)).text_color(muted))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(text)
+                .child(label),
+        )
+        .when(!shortcut.is_empty(), |row| {
+            row.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(faint)
+                    .child(shortcut),
+            )
+        })
+        .on_click(cx.listener(move |view, _, _, cx| act(view, cx)))
         .into_any_element()
 }
 
