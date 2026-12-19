@@ -2,15 +2,15 @@
 //! says of it, and what it lists, as `ui_album.go`, `ui_artist.go` and
 //! `ui_pages.go` draw them.
 
-use crate::home::{album_card, card_rows, clickable, notice, track_list};
+use crate::home::{album_card, card_rows, clickable, like_button, notice, track_list};
 use crate::{i18n, AppView};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use jiyin_core::{Album, AlbumList, AlbumPage, ArtistPage, Page, Playlist, Track};
+use jiyin_core::{Album, AlbumList, AlbumPage, ArtistPage, Page, Playlist, Show, ShowPage, Track};
 
 /// The width of a page's cover and of an artist's round photo.
 const COVER: f32 = 212.0;
@@ -318,6 +318,405 @@ pub fn playlist(
         ));
     }
     v_flex().children(children).into_any_element()
+}
+
+/// Lists the podcasts the listener subscribes to, a card each, as
+/// `showsPage` in `ui_podcast.go` draws them.
+pub fn shows(
+    shows: &[Show],
+    view: &AppView,
+    width: f32,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(
+        div()
+            .px(px(12.))
+            .child(crate::home::heading(
+                Some(view.builtin_title("shows", "Podcasts")),
+                None,
+                theme,
+                view.lang,
+            ))
+            .into_any_element(),
+    );
+    if shows.is_empty() {
+        children.push(
+            div()
+                .px(px(12.))
+                .child(notice(
+                    view.t("Podcasts you subscribe to will show here"),
+                    theme,
+                ))
+                .into_any_element(),
+        );
+    } else {
+        let columns = crate::columns(width, 150.);
+        let size = crate::card_width(width, columns);
+        let cards: Vec<AnyElement> = shows
+            .iter()
+            .map(|show| {
+                clickable(
+                    format!("show-{}", show.id),
+                    crate::Route::Show(show.id.clone()),
+                    crate::home::card(
+                        &show.id,
+                        show.image_url.as_deref(),
+                        &show.name,
+                        show.publisher.as_deref(),
+                        size,
+                        false,
+                        theme,
+                    ),
+                    cx,
+                )
+            })
+            .collect();
+        children.push(card_rows(cards, columns, size));
+    }
+    v_flex().children(children).into_any_element()
+}
+
+/// One podcast: its cover and what it is, with Play and Subscribe beside
+/// them, and its episodes under it, as `showPage` in `ui_podcast.go` draws
+/// them.
+pub fn show(
+    page: &ShowPage,
+    view: &AppView,
+    _width: f32,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let show = &page.show;
+    let artwork = match show
+        .image_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+    {
+        Some(url) => img(crate::artwork(url))
+            .size_full()
+            .rounded(px(14.))
+            .into_any_element(),
+        None => div()
+            .size_full()
+            .rounded(px(14.))
+            .bg(theme.muted)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::Mic)
+                    .size(px(56.))
+                    .text_color(theme.muted_foreground),
+            )
+            .into_any_element(),
+    };
+    let mut about: Vec<AnyElement> = Vec::new();
+    if let Some(publisher) = show
+        .publisher
+        .as_deref()
+        .filter(|publisher| !publisher.is_empty())
+    {
+        let can_browse = view.sources[view.active].can("browse");
+        match show
+            .publisher_page
+            .as_deref()
+            .filter(|page| !page.is_empty() && can_browse)
+        {
+            Some(page) => {
+                let route = crate::Route::Browse(page.to_string());
+                about.push(
+                    div()
+                        .id("show-publisher")
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .text_color(theme.muted_foreground)
+                        .hover(move |line| line.text_color(theme.foreground))
+                        .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)))
+                        .child(publisher.to_string())
+                        .into_any_element(),
+                );
+            }
+            None => about.push(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.muted_foreground)
+                    .child(publisher.to_string())
+                    .into_any_element(),
+            ),
+        }
+        if show.episode_count > 0 {
+            about.push(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.muted_foreground)
+                    .child(" · ")
+                    .into_any_element(),
+            );
+        }
+    }
+    if show.episode_count > 0 {
+        about.push(
+            div()
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child(i18n::episode_count(view.lang, show.episode_count as usize))
+                .into_any_element(),
+        );
+    }
+    let queue = page.episodes.clone();
+    let start = crate::first_playable(&page.episodes);
+    let player = view.player.clone();
+    let play = Button::new("show-play")
+        .primary()
+        .icon(IconName::Play)
+        .label(view.t("Play"))
+        .on_click(move |_, _, _| player.play_queue(queue.clone(), start));
+    let subscribe = view.sources[view.active].can("subscribeShow").then(|| {
+        let subscribed = show.subscribed;
+        let ink = theme.foreground;
+        let hover = theme.muted_foreground.opacity(0.12);
+        pill(
+            "show-subscribe",
+            if subscribed {
+                IconName::Check
+            } else {
+                IconName::Plus
+            },
+            if subscribed {
+                view.t("Subscribed")
+            } else {
+                view.t("Subscribe")
+            },
+            ink,
+            hover,
+            cx,
+            AppView::toggle_subscribe,
+        )
+    });
+    let header = h_flex()
+        .gap(px(28.))
+        .items_end()
+        .pb(px(8.))
+        .child(
+            div()
+                .size(px(COVER))
+                .flex_shrink_0()
+                .rounded(px(14.))
+                .shadow_lg()
+                .child(artwork),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_semibold()
+                        .text_color(theme.primary)
+                        .child(view.t("Podcast")),
+                )
+                .child(
+                    div()
+                        .line_clamp(2)
+                        .line_height(px(36.))
+                        .text_size(px(30.))
+                        .font_bold()
+                        .text_color(theme.foreground)
+                        .child(show.name.clone()),
+                )
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .children(about),
+                )
+                .children(
+                    show.description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|desc| !desc.is_empty())
+                        .map(|desc| {
+                            div()
+                                .mt(px(2.))
+                                .line_clamp(2)
+                                .line_height(px(18.))
+                                .text_size(px(12.5))
+                                .text_color(theme.muted_foreground)
+                                .child(desc.replace('\n', " "))
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .mt(px(10.))
+                        .gap(px(10.))
+                        .items_center()
+                        .child(play)
+                        .children(subscribe),
+                ),
+        )
+        .into_any_element();
+    let mut children: Vec<AnyElement> = vec![header];
+    children.push(
+        div()
+            .px(px(12.))
+            .mt(px(34.))
+            .mb(px(14.))
+            .text_size(px(19.))
+            .font_bold()
+            .text_color(theme.foreground)
+            .child(view.t("Episodes"))
+            .into_any_element(),
+    );
+    if page.episodes.is_empty() {
+        children.push(notice(view.t("No episodes yet"), theme));
+    } else {
+        children.push(episode_list(&page.episodes, show, view, theme, cx));
+    }
+    children.push(paged_foot(
+        "episodes",
+        page.more,
+        view.episodes_loading,
+        &view.episodes_error,
+        view,
+        theme,
+        cx,
+        AppView::load_more_episodes,
+    ));
+    v_flex().children(children).into_any_element()
+}
+
+/// An episode in its podcast's list, which a click plays, as `episodeRow`
+/// in `ui_podcast.go` draws it.
+fn episode_list(
+    episodes: &[Track],
+    show: &Show,
+    view: &AppView,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let playing = view.player.snapshot().track;
+    let rows: Vec<AnyElement> = episodes
+        .iter()
+        .enumerate()
+        .map(|(index, track)| {
+            let current = playing
+                .as_ref()
+                .map(|playing| playing.id == track.id && playing.source == track.source)
+                .unwrap_or(false);
+            let queue = episodes.to_vec();
+            let player = view.player.clone();
+            let group = SharedString::from(format!("episode-{index}"));
+            let cover = track
+                .album
+                .image_url
+                .as_deref()
+                .filter(|url| !url.is_empty())
+                .or_else(|| show.image_url.as_deref().filter(|url| !url.is_empty()));
+            let artwork: AnyElement = match cover {
+                Some(url) => img(crate::artwork(url))
+                    .size(px(40.))
+                    .rounded(px(6.))
+                    .into_any_element(),
+                None => div()
+                    .size(px(40.))
+                    .flex_shrink_0()
+                    .rounded(px(6.))
+                    .bg(theme.muted)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Mic)
+                            .size(px(18.))
+                            .text_color(theme.muted_foreground),
+                    )
+                    .into_any_element(),
+            };
+            let liked = view.is_liked(track);
+            let menu = crate::song_menu::SongMenu::new(track, "", view, cx);
+            h_flex()
+                .id(("episode", index))
+                .group(group.clone())
+                .w_full()
+                .h(px(60.))
+                .px(px(12.))
+                .gap(px(14.))
+                .items_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(current, |row| row.bg(theme.primary.opacity(0.08)))
+                .when(!current, |row| row.hover(move |row| row.bg(theme.muted)))
+                .when(track.unavailable, |row| row.opacity(0.42))
+                .child(artwork)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if current {
+                                    theme.primary
+                                } else {
+                                    theme.foreground
+                                })
+                                .child(track.name.clone()),
+                        )
+                        .children(
+                            track
+                                .published
+                                .clone()
+                                .filter(|date| !date.is_empty())
+                                .map(|date| {
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(theme.muted_foreground)
+                                        .child(date)
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .size(px(32.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(if liked { 1. } else { 0. })
+                        .when(!liked, |cell| {
+                            cell.group_hover(group.clone(), |cell| cell.opacity(1.))
+                        })
+                        .children(like_button(
+                            SharedString::from(format!("episode-like-{index}")),
+                            track,
+                            15.,
+                            theme.muted_foreground,
+                            view,
+                            theme,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .w(px(52.))
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .text_right()
+                        .child(crate::clock(track.duration)),
+                )
+                .on_click(move |_, _, _| player.play_track(queue.clone(), index))
+                .context_menu(menu.open())
+                .into_any_element()
+        })
+        .collect();
+    v_flex().children(rows).into_any_element()
 }
 
 /// Lists the albums the listener saved, a card each, as `savedAlbumsPage` in

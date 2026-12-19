@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::{
     AlbumList, AlbumPage, ArtistPage, Browse, Info, Page, Playlist, SearchKind, SearchResult,
-    Section, Source, Track,
+    Section, Show, ShowPage, Source, Track,
 };
 use jiyin_player::Player;
 use std::collections::{HashMap, HashSet};
@@ -51,6 +51,8 @@ pub(crate) enum PageData {
     Search(SearchResult),
     SavedAlbums(AlbumList),
     Liked(Page),
+    Shows(Vec<Show>),
+    Show(ShowPage),
 }
 
 pub struct AppView {
@@ -135,6 +137,13 @@ pub struct AppView {
     /// the last one did not come.
     pub(crate) liked_loading: bool,
     pub(crate) liked_error: String,
+    /// The next page of a podcast's episodes is on its way, and why the last
+    /// one did not come.
+    pub(crate) episodes_loading: bool,
+    pub(crate) episodes_error: String,
+    /// The podcasts whose subscribing or unsubscribing is on its way, so one
+    /// is not asked for twice at once.
+    subscribing_shows: HashSet<String>,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) mine_collapsed: bool,
@@ -352,6 +361,9 @@ impl AppView {
             saved_albums_error: String::new(),
             liked_loading: false,
             liked_error: String::new(),
+            episodes_loading: false,
+            episodes_error: String::new(),
+            subscribing_shows: HashSet::new(),
             playlists: Vec::new(),
             mine_collapsed: false,
             saved_collapsed: false,
@@ -446,6 +458,69 @@ impl AppView {
     /// A word of the app's own, in the language it speaks now.
     pub(crate) fn t(&self, key: &'static str) -> &'static str {
         i18n::tr(self.lang, key)
+    }
+
+    /// What the source calls one of the app's pages, or else what the app
+    /// does, as `builtinTitle` in `ui_main.go` answers.
+    pub(crate) fn builtin_title(&self, name: &str, fallback: &'static str) -> String {
+        self.infos
+            .get(self.active)
+            .and_then(|info| {
+                info.navigation
+                    .iter()
+                    .find(|nav| nav.builtin.as_deref() == Some(name) && !nav.title.is_empty())
+            })
+            .map(|nav| i18n::source_text(self.lang, &nav.title))
+            .unwrap_or_else(|| self.t(fallback).to_string())
+    }
+
+    /// Subscribes the listener to the podcast its page shows, or unsubscribes
+    /// them, at once in the app and then with its source, going back if it
+    /// refuses, as `toggleSubscribe` in `ui_podcast.go` does.
+    pub(crate) fn toggle_subscribe(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        if !source.can("subscribeShow") {
+            return;
+        }
+        let Some(PageData::Show(page)) = &mut self.page else {
+            return;
+        };
+        let id = page.show.id.clone();
+        if id.is_empty() || !self.subscribing_shows.insert(id.clone()) {
+            return;
+        }
+        let subscribed = !page.show.subscribed;
+        page.show.subscribed = subscribed;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent = id.clone();
+            let result = cx
+                .background_spawn(async move { source.subscribe_show(&sent, subscribed) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.subscribing_shows.remove(&id);
+                if result.is_err() {
+                    if let Some(PageData::Show(page)) = &mut view.page {
+                        if page.show.id == id {
+                            page.show.subscribed = !subscribed;
+                        }
+                    }
+                    let message = view.t("That didn't work. Try again later.");
+                    view.toast(message, cx);
+                } else {
+                    let message = if subscribed {
+                        view.t("Subscribed")
+                    } else {
+                        view.t("Unsubscribed")
+                    };
+                    view.toast(message, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Says `message` once over everything, then puts it away after a while,
@@ -1176,7 +1251,8 @@ impl AppView {
                 Some(PageData::Playlist(page)) => page.tracks.iter().for_each(&mut want),
                 Some(PageData::Search(result)) => result.tracks.iter().for_each(&mut want),
                 Some(PageData::Liked(page)) => page.tracks.iter().for_each(&mut want),
-                Some(PageData::SavedAlbums(_)) | None => {}
+                Some(PageData::Show(page)) => page.episodes.iter().for_each(&mut want),
+                Some(PageData::SavedAlbums(_)) | Some(PageData::Shows(_)) | None => {}
             }
             if let Some(track) = self.player.snapshot().track.as_ref() {
                 want(track);
@@ -1627,6 +1703,8 @@ impl AppView {
         self.saved_albums_error.clear();
         self.liked_loading = false;
         self.liked_error.clear();
+        self.episodes_loading = false;
+        self.episodes_error.clear();
         self.loading = true;
         self.page = None;
         self.error.clear();
@@ -1706,6 +1784,56 @@ impl AppView {
                     Err(error) => {
                         let message = view.t("Couldn't load your liked songs");
                         view.liked_error = format!("{message}: {}", error.reason_text());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks the source for the next page of the episodes the podcast its page
+    /// shows has, as `loadEpisodes` in `ui_podcast.go` does.
+    pub(crate) fn load_more_episodes(&mut self, cx: &mut Context<Self>) {
+        let Route::Show(id) = self.route.clone() else {
+            return;
+        };
+        let Some(PageData::Show(page)) = &self.page else {
+            return;
+        };
+        if !page.more || self.episodes_loading {
+            return;
+        }
+        let offset = page.episodes.len() as i64;
+        let generation = self.generation;
+        self.episodes_loading = true;
+        self.episodes_error.clear();
+        cx.notify();
+        let source = self.sources[self.active].clone();
+        cx.spawn(async move |this, cx| {
+            let sent = id.clone();
+            let answer = cx
+                .background_spawn(async move { source.show(&sent, offset) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.generation != generation {
+                    return;
+                }
+                view.episodes_loading = false;
+                match answer {
+                    Ok(more) => {
+                        // A server can claim more while sending none.
+                        let next = more.more && !more.episodes.is_empty();
+                        if let Some(PageData::Show(page)) = &mut view.page {
+                            page.episodes.extend(more.episodes);
+                            page.more = next;
+                        }
+                        view.ask_page_likes(cx);
+                    }
+                    Err(error) => {
+                        let message = view.t("Couldn't load this podcast");
+                        view.episodes_error = format!("{message}: {}", error.reason_text());
                     }
                 }
                 cx.notify();
@@ -1845,6 +1973,14 @@ fn load_page(source: &dyn Source, route: &Route) -> Result<PageData, String> {
             .map(|mut page| {
                 page.more = page.more && !page.albums.is_empty();
                 PageData::SavedAlbums(page)
+            })
+            .map_err(reason),
+        Route::Shows => source.shows().map(PageData::Shows).map_err(reason),
+        Route::Show(id) => source
+            .show(id, 0)
+            .map(|mut page| {
+                page.more = page.more && !page.episodes.is_empty();
+                PageData::Show(page)
             })
             .map_err(reason),
         Route::Album(id) => source.album(id).map(PageData::Album).map_err(reason),

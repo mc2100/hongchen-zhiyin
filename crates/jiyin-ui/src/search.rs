@@ -179,14 +179,19 @@ pub fn render(
                     .shows
                     .iter()
                     .map(|show| {
-                        card(
-                            &show.id,
-                            show.image_url.as_deref(),
-                            &show.name,
-                            show.publisher.as_deref(),
-                            size,
-                            false,
-                            theme,
+                        clickable(
+                            format!("show-{}", show.id),
+                            Route::Show(show.id.clone()),
+                            card(
+                                &show.id,
+                                show.image_url.as_deref(),
+                                &show.name,
+                                show.publisher.as_deref(),
+                                size,
+                                false,
+                                theme,
+                            ),
+                            cx,
                         )
                     })
                     .collect();

@@ -32,6 +32,13 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Saved Playlists" => "收藏的歌单",
         "Recently Played" => "最近播放",
         "Podcasts" => "播客",
+        "Podcast" => "播客",
+        "Podcasts you subscribe to will show here" => "订阅的播客会显示在这里",
+        "Subscribe" => "订阅",
+        "Subscribed" => "已订阅",
+        "Unsubscribed" => "已取消订阅",
+        "Episodes" => "节目",
+        "No episodes yet" => "暂无节目",
         "Play" => "播放",
         "Shuffle" => "随机播放",
         "See All" => "查看全部",
@@ -61,6 +68,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Albums you save will show here" => "收藏的专辑会显示在这里",
         "Couldn't load your albums" => "专辑加载失败",
         "Couldn't load your liked songs" => "喜欢的音乐加载失败",
+        "Couldn't load this podcast" => "播客加载失败",
         "Save" => "保存",
         "Saved" => "已收藏",
         "Remove from Saved" => "取消收藏",
@@ -172,6 +180,18 @@ pub fn song_count(language: Language, count: usize) -> String {
         "1 song".to_string()
     } else {
         format!("{count} songs")
+    }
+}
+
+/// How many episodes of a podcast, as the language counts them.
+pub fn episode_count(language: Language, count: usize) -> String {
+    if language == Language::Chinese {
+        return format!("{count} 期");
+    }
+    if count == 1 {
+        "1 episode".to_string()
+    } else {
+        format!("{count} episodes")
     }
 }
 

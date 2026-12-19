@@ -61,6 +61,10 @@ pub enum Route {
     Liked,
     /// The albums the listener saved.
     SavedAlbums,
+    /// The podcasts the listener subscribes to.
+    Shows,
+    /// One podcast, by its ID at the source.
+    Show(String),
     /// An album, by its ID at the source.
     Album(String),
     /// An artist, by their ID at the source.

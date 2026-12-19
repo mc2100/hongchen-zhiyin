@@ -199,6 +199,12 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
         Some(PageData::Liked(page)) => {
             children.push(detail::liked(page, view, width, &theme, cx))
         }
+        Some(PageData::Shows(page)) => {
+            children.push(detail::shows(page, view, width, &theme, cx))
+        }
+        Some(PageData::Show(page)) => {
+            children.push(detail::show(page, view, width, &theme, cx))
+        }
         None if view.loading => {
             children.push(centered(view.t("Loading…"), false, view, &theme, cx))
         }
@@ -537,14 +543,19 @@ fn section_view(
             .shows
             .iter()
             .map(|show| {
-                card(
-                    &show.id,
-                    show.image_url.as_deref(),
-                    &show.name,
-                    show.publisher.as_deref(),
-                    size,
-                    false,
-                    theme,
+                clickable(
+                    format!("show-{}", show.id),
+                    Route::Show(show.id.clone()),
+                    card(
+                        &show.id,
+                        show.image_url.as_deref(),
+                        &show.name,
+                        show.publisher.as_deref(),
+                        size,
+                        false,
+                        theme,
+                    ),
+                    cx,
                 )
             })
             .collect();
