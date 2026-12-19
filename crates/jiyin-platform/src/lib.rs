@@ -934,6 +934,17 @@ pub fn tray_with_labels(
     }
 }
 
+/// Gives the icon by the clock its menu anew, in another language, as
+/// `refreshTray` in `tray.go` does.
+pub fn set_tray_labels(labels: TrayLabels) {
+    #[cfg(windows)]
+    {
+        tray::set_labels(labels);
+    }
+    #[cfg(not(windows))]
+    let _ = labels;
+}
+
 /// Leaves the window running but out of sight when it is closed, as a player
 /// does: the tray brings it back, and Quit is how the app really leaves.
 pub fn hide_on_close(window: isize) {
@@ -957,6 +968,8 @@ mod tray {
     use super::{Tray, TrayEvent, TrayLabels};
     use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::Mutex;
 
     pub(super) const WM_CLOSE: u32 = 0x0010;
     const WM_DESTROY: u32 = 0x0002;
@@ -965,6 +978,8 @@ mod tray {
     const WM_RBUTTONUP: u32 = 0x0205;
     /// The message the shell sends the tray window for every click.
     const WM_TRAY: u32 = 0x8001;
+    /// The message the app sends the tray window to give its menu new words.
+    const WM_TRAY_LABELS: u32 = 0x8002;
 
     const NIM_ADD: u32 = 0;
     const NIM_DELETE: u32 = 2;
@@ -1161,6 +1176,24 @@ mod tray {
         });
     }
 
+    /// The tray's window, for giving its menu new words from the app's thread.
+    static WINDOW: AtomicIsize = AtomicIsize::new(0);
+    /// What the menu should say next, left for the tray's thread to take.
+    static NEXT_LABELS: Mutex<Option<TrayLabels>> = Mutex::new(None);
+
+    /// Gives the menu, on its next click, the words of another language, as
+    /// `refreshTray` in `tray.go` gives it a menu anew.
+    pub(super) fn set_labels(labels: TrayLabels) {
+        let window = WINDOW.load(Ordering::Acquire);
+        if window == 0 {
+            return;
+        }
+        if let Ok(mut pending) = NEXT_LABELS.lock() {
+            *pending = Some(labels);
+        }
+        unsafe { PostMessageW(window, WM_TRAY_LABELS, 0, 0) };
+    }
+
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
     }
@@ -1224,6 +1257,9 @@ mod tray {
                 ICON.with(|held| held.set(icon));
                 let mut data = NotifyIconData::new(window, icon);
                 let added = unsafe { Shell_NotifyIconW(NIM_ADD, &mut data) } != 0;
+                if added {
+                    WINDOW.store(window, Ordering::Release);
+                }
                 let _ = ready.send((added, window));
                 if !added {
                     unsafe { DestroyWindow(window) };
@@ -1281,7 +1317,16 @@ mod tray {
                 }
                 0
             }
+            WM_TRAY_LABELS => {
+                if let Ok(mut pending) = NEXT_LABELS.lock() {
+                    if let Some(labels) = pending.take() {
+                        LABELS.with(|slot| *slot.borrow_mut() = labels);
+                    }
+                }
+                0
+            }
             WM_CLOSE => {
+                WINDOW.store(0, Ordering::Release);
                 let mut data = NotifyIconData::new(window, 0);
                 unsafe { Shell_NotifyIconW(NIM_DELETE, &mut data) };
                 let icon = ICON.with(|held| held.replace(0));

@@ -253,3 +253,8 @@ derivative work and is distributed under the same license.
   under its page's name in the page's own control, with the title becoming Search Results, no nav
   item selected, a No settings found note when nothing matches, and choosing a page clears the
   search; a test checks the matching — done.
+- M55: the tray's menu follows the language — choosing another language in the settings gives the
+  tray icon its menu anew in that language, as `refreshTray` in `tray.go` does: the platform's
+  tray gains `set_tray_labels`, which leaves the new words for the tray's thread and wakes its
+  window with a message, so the next right click reads Open jiyin / 打开jiyin, Play/Pause, Next,
+  Previous, Like/Unlike, Settings… and Quit jiyin in the language chosen — done.

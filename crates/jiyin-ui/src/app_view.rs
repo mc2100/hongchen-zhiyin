@@ -116,6 +116,9 @@ pub struct AppView {
     /// Which ask is the latest, for an older answer not to land.
     pub(crate) generation: u64,
     _ticker: Task<()>,
+    /// Where the app keeps what it was told, such as the tray's menu in the
+    /// language chosen.
+    data_dir: PathBuf,
     /// Where playback is kept, and the text last kept there.
     session_path: PathBuf,
     saved_session: String,
@@ -452,6 +455,7 @@ impl AppView {
             search_error: String::new(),
             generation: 0,
             _ticker: ticker,
+            data_dir,
             session_path,
             saved_session,
             _session_saver: saver,
@@ -2630,6 +2634,9 @@ impl AppView {
         self.settings.language = language;
         self.settings.save();
         self.lang = language.resolved(self.system_language);
+        // The tray's menu speaks the language too, as `refreshTray` in
+        // `tray.go` gives it a menu anew.
+        jiyin_platform::set_tray_labels(crate::tray_labels(&self.data_dir, self.system_language));
         // The field is written in the language too: it is made again, keeping
         // what was typed.
         let value = self.search.read(cx).value().to_string();
