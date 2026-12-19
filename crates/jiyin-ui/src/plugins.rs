@@ -8,6 +8,7 @@ use crate::{i18n, AppView};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -30,6 +31,7 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
         )))
         .child(plugins_tab(view, "Installed", false, theme, cx))
         .child(plugins_tab(view, "Community", true, theme, cx))
+        .child(install_menu(view, cx))
         .into_any_element()];
     if view.plugins_community {
         children.push(community(view, theme, cx));
@@ -83,6 +85,51 @@ fn plugins_tab(
                 .text_size(px(13.))
                 .font_medium()
                 .child(view.t(label)),
+        )
+        .into_any_element()
+}
+
+/// The + by the Plugins page's heading: the ways to install one, as
+/// `installMenu` in `plugin_install.go` draws it.
+fn install_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let lang = view.lang;
+    let busy = view.plugin_installing.is_some();
+    let weak = cx.entity().downgrade();
+    let label = view.t("Install a Plugin");
+    Button::new("install-menu")
+        .ghost()
+        .icon(Icon::new(IconName::Plus).size(px(16.)))
+        .tooltip(label)
+        .accessibility_label(label)
+        .dropdown_menu_with_anchor(
+            Anchor::BottomRight,
+            move |mut menu, _, _| {
+                let github = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(i18n::tr(lang, "From GitHub…"))
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            let _ = github.update(cx, |view, cx| view.open_plugin_dialog(cx));
+                        }),
+                );
+                let folder = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(i18n::tr(lang, "From a Folder…"))
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            let _ = folder
+                                .update(cx, |view, cx| view.install_plugin_from_folder(cx));
+                        }),
+                );
+                let show = weak.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(i18n::tr(lang, "Show Plugins Folder")).on_click(
+                        move |_, _, cx| {
+                            let _ = show.update(cx, |view, cx| view.show_plugins_folder(cx));
+                        },
+                    ),
+                )
+            },
         )
         .into_any_element()
 }

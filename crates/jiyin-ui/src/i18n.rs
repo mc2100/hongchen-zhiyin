@@ -259,6 +259,10 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
             "带有插件的仓库，填写 owner/repo 或它在 GitHub 上的地址"
         },
         "owner/repo or URL" => "owner/repo 或链接",
+        "Install a Plugin" => "安装插件",
+        "From GitHub…" => "从 GitHub…",
+        "From a Folder…" => "从文件夹…",
+        "Show Plugins Folder" => "显示插件文件夹",
         _ => key,
     }
 }

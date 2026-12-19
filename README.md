@@ -339,3 +339,9 @@ derivative work and is distributed under the same license.
   loading skeletons, what went wrong with Retry, Load more, and Install on each card — which downloads
   and installs the plugin in the background and takes it in without reopening the app: its source
   joins the app and the player, its settings get their fields, and cards show Installed for it — done.
+
+- M69: installing a plugin from the Plugins page's + menu, as `installMenu` and `installDialog` in
+  `plugin_install.go` draw them: From GitHub… opens a dialog asking for a repository as owner/repo or
+  its address, downloading and installing it in the background with its progress and what went wrong
+  shown there, closing itself when it lands; From a Folder… asks for a plugin's folder with the
+  desktop's picker and installs it the same way; Show Plugins Folder opens where plugins are kept — done.

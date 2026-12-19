@@ -290,6 +290,12 @@ pub struct AppView {
     /// Plugins just installed, taken in on the next draw when a window is at
     /// hand to make their fields.
     pending_plugins: Vec<String>,
+    /// The dialog asking for a GitHub repository to install a plugin from,
+    /// and the field it is typed in, as `installDialog` in
+    /// `plugin_install.go` draws it.
+    plugin_dialog_open: bool,
+    plugin_repo: Entity<InputState>,
+    _plugin_repo: Subscription,
     /// The playlist name dialog, when it is open, and the deletion one.
     naming: Option<NamingDialog>,
     deleting: Option<DeletingDialog>,
@@ -388,6 +394,18 @@ impl AppView {
             |view, _, event, _, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => view.load_community(true, cx),
+                _ => {}
+            },
+        );
+        let plugin_repo = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(lang, "owner/repo or URL"))
+        });
+        let plugin_repo_subscription = cx.subscribe_in(
+            &plugin_repo,
+            window,
+            |view, _, event, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => view.submit_plugin_repo(cx),
                 _ => {}
             },
         );
@@ -664,6 +682,9 @@ impl AppView {
             plugin_installing: None,
             plugin_install_error: String::new(),
             pending_plugins: Vec::new(),
+            plugin_dialog_open: false,
+            plugin_repo,
+            _plugin_repo: plugin_repo_subscription,
         };
         view.apply_appearance(window, cx);
         view.measure_cache(cx);
@@ -3302,6 +3323,8 @@ impl AppView {
                 match result {
                     Ok(installed) => {
                         view.pending_plugins.push(installed.manifest.id().to_string());
+                        view.plugin_dialog_open = false;
+                        view.plugin_install_error.clear();
                         let message =
                             format!("{}: {}", view.t("Installed"), installed.manifest.info.name);
                         view.toast(message, cx);
@@ -3315,6 +3338,93 @@ impl AppView {
             .ok();
         })
         .detach();
+    }
+
+    /// Opens the dialog that asks for a GitHub repository to install a plugin
+    /// from, as `askForRepo` in `plugin_install.go` does.
+    pub(crate) fn open_plugin_dialog(&mut self, cx: &mut Context<Self>) {
+        self.plugin_dialog_open = true;
+        self.plugin_install_error.clear();
+        cx.notify();
+    }
+
+    /// Puts the dialog asking for a repository away, letting an install on
+    /// its way finish.
+    pub(crate) fn close_plugin_dialog(&mut self, cx: &mut Context<Self>) {
+        self.plugin_dialog_open = false;
+        if self.plugin_installing.is_none() {
+            self.plugin_install_error.clear();
+        }
+        cx.notify();
+    }
+
+    /// Installs the plugin at the repository typed in the dialog.
+    pub(crate) fn submit_plugin_repo(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_installing.is_some() {
+            return;
+        }
+        let repo = self.plugin_repo.read(cx).value().trim().to_string();
+        if repo.is_empty() {
+            return;
+        }
+        self.install_plugin(&repo, cx);
+    }
+
+    /// Asks for a plugin's folder with the desktop's picker and installs it
+    /// from there, off the UI thread, as `installFromDisk` in
+    /// `plugin_install.go` does.
+    pub(crate) fn install_plugin_from_folder(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_installing.is_some() {
+            return;
+        }
+        self.plugin_installing = Some(String::new());
+        self.plugin_install_error.clear();
+        cx.notify();
+        let plugins_dir = self.data_dir.join("plugins");
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_spawn(async {
+                    jiyin_platform::pick_folder("Choose a plugin folder")
+                })
+                .await;
+            let Some(path) = picked else {
+                this.update(cx, |view, cx| {
+                    view.plugin_installing = None;
+                    cx.notify();
+                })
+                .ok();
+                return;
+            };
+            let result = cx
+                .background_spawn(async move {
+                    jiyin_plugin::install_dir(std::path::Path::new(&path), &plugins_dir)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.plugin_installing = None;
+                match result {
+                    Ok(installed) => {
+                        view.pending_plugins.push(installed.manifest.id().to_string());
+                        let message =
+                            format!("{}: {}", view.t("Installed"), installed.manifest.info.name);
+                        view.toast(message, cx);
+                    }
+                    Err(error) => {
+                        view.plugin_install_error = error.to_string();
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens the folder plugins are installed in.
+    pub(crate) fn show_plugins_folder(&mut self, _cx: &mut Context<Self>) {
+        let folder = self.data_dir.join("plugins");
+        let _ = std::fs::create_dir_all(&folder);
+        let _ = jiyin_platform::reveal(&folder);
     }
 
     /// Takes a plugin just installed in: its source joins the app and the
@@ -4297,6 +4407,9 @@ impl Render for AppView {
         if self.naming.is_some() {
             root = root.child(naming_dialog(self, &theme, cx));
         }
+        if self.plugin_dialog_open {
+            root = root.child(plugin_install_dialog(self, &theme, cx));
+        }
         if self.deleting.is_some() {
             root = root.child(deleting_dialog(self, &theme, cx));
         }
@@ -4430,6 +4543,100 @@ fn naming_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> An
         .bg(crate::sidebar::ink(0, 0, 0, 0.35))
         .occlude()
         .child(panel)
+        .into_any_element()
+}
+
+/// The dialog asking for a GitHub repository to install a plugin from, as
+/// `installDialog` in `plugin_install.go` draws it.
+fn plugin_install_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let title = view.t("Install from GitHub");
+    let description =
+        view.t("A repository with a plugin, as owner/repo or its address on GitHub");
+    let cancel = view.t("Cancel");
+    let busy = view.plugin_installing.is_some();
+    let repo = view.plugin_repo.read(cx).value().trim().to_string();
+    let disabled = busy || repo.is_empty();
+    let action = if busy {
+        view.t("Downloading…")
+    } else {
+        view.t("Install")
+    };
+    let mut panel = v_flex()
+        .id("plugin-install")
+        .w(px(380.))
+        .p(px(24.))
+        .gap(px(10.))
+        .rounded(px(18.))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(24.), crate::sidebar::ink(0, 0, 0, 0.4))
+                .blur_radius(px(60.))
+                .spread_radius(px(-12.)),
+        ])
+        .occlude()
+        .capture_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                view.close_plugin_dialog(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_bold()
+                .text_color(theme.foreground)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child(description),
+        )
+        .child(Input::new(&view.plugin_repo).w_full().text_size(px(14.)));
+    if busy {
+        panel = panel.child(
+            div()
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child(view.t("Downloading…")),
+        );
+    }
+    if !view.plugin_install_error.is_empty() {
+        panel = panel.child(
+            div()
+                .text_size(px(13.))
+                .text_color(theme.danger)
+                .child(view.plugin_install_error.clone()),
+        );
+    }
+    panel
+        .child(
+            h_flex()
+                .justify_end()
+                .gap(px(10.))
+                .mt(px(8.))
+                .child(dialog_button(
+                    "plugin-install-cancel",
+                    cancel,
+                    false,
+                    false,
+                    theme,
+                    cx,
+                    |view, cx| view.close_plugin_dialog(cx),
+                ))
+                .child(dialog_button(
+                    "plugin-install-submit",
+                    action,
+                    true,
+                    disabled,
+                    theme,
+                    cx,
+                    |view, cx| view.submit_plugin_repo(cx),
+                )),
+        )
         .into_any_element()
 }
 

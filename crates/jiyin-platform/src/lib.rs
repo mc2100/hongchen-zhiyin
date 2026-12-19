@@ -154,6 +154,17 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 /// Answers none if they close it, or if the desktop has none to show.
 #[cfg(windows)]
 pub fn pick_folders() -> Vec<String> {
+    pick_paths("Add music folders", true, true)
+}
+
+/// Asks the listener for one folder, as picking a plugin's folder does.
+#[cfg(windows)]
+pub fn pick_folder(title: &str) -> Option<String> {
+    pick_paths(title, true, false).into_iter().next()
+}
+
+#[cfg(windows)]
+fn pick_paths(title: &str, folders: bool, multiple: bool) -> Vec<String> {
     use windows::core::HSTRING;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -171,11 +182,15 @@ pub fn pick_folders() -> Vec<String> {
         let chosen = (|| -> windows::core::Result<Vec<String>> {
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            let options = dialog.GetOptions()?;
-            dialog.SetOptions(
-                options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT,
-            )?;
-            dialog.SetTitle(&HSTRING::from("Add music folders"))?;
+            let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
+            if folders {
+                options |= FOS_PICKFOLDERS;
+            }
+            if multiple {
+                options |= FOS_ALLOWMULTISELECT;
+            }
+            dialog.SetOptions(options)?;
+            dialog.SetTitle(&HSTRING::from(title))?;
             if dialog.Show(None).is_err() {
                 // Closing the picker is not a failure, only nothing chosen.
                 return Ok(Vec::new());
@@ -202,6 +217,11 @@ pub fn pick_folders() -> Vec<String> {
 #[cfg(not(windows))]
 pub fn pick_folders() -> Vec<String> {
     Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn pick_folder(_title: &str) -> Option<String> {
+    None
 }
 
 /// The local time, as the desktop's clock shows it.
