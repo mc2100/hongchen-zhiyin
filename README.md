@@ -411,3 +411,8 @@ derivative work and is distributed under the same license.
   the station keeps failing, a sign-in it wants asks for it once, a setting it needs marks the
   plugin and opens the Plugins page, and anything else says the station didn't answer instead of
   only that it can't play — done.
+
+- M82: one way actions a source refuses fail, as `actionFailed` in `sources.go` does: signing out,
+  downloading a song and changing whether a plugin may start programs no longer just say they
+  couldn't, but ask for a sign-in or the setting the source wants, marking the plugin and opening
+  the Plugins page, or say the change didn't work when nothing else helps — done.

@@ -1354,6 +1354,36 @@ impl AppView {
         .detach();
     }
 
+    /// Says an action a source refused failed, taking the listener where it
+    /// can be fixed when it wants a sign-in or a setting, as `actionFailed` in
+    /// `sources.go` does.
+    fn action_failed(
+        &mut self,
+        index: usize,
+        error: SourceError,
+        message: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        match error.kind() {
+            SourceErrorKind::SignIn => self.prompt_sign_in(index, cx),
+            SourceErrorKind::Setup => {
+                if let Some(needs) = self.needs_setup.get_mut(index) {
+                    *needs = true;
+                }
+                if let Some(reason) = self.setup_reason.get_mut(index) {
+                    *reason = error.reason_text().to_string();
+                }
+                if self.route != Route::Plugins {
+                    self.go(Route::Plugins, cx);
+                }
+            }
+            _ => {
+                let message = self.t(message);
+                self.toast(message, cx);
+            }
+        }
+    }
+
     /// Signs out of the source showing, at once in the app and then with its
     /// source, as `signOut` in `ui_account.go` does.
     pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -1377,8 +1407,7 @@ impl AppView {
             if let Err(error) = result {
                 eprintln!("source sign out: {}", error.reason_text());
                 this.update(cx, |view, cx| {
-                    let message = view.t("Couldn't sign out");
-                    view.toast(message, cx);
+                    view.action_failed(index, error, "Couldn't sign out", cx);
                 })
                 .ok();
             }
@@ -2080,14 +2109,7 @@ impl AppView {
     /// it needs set up in, or the words for it, as `actionFailed` in
     /// `sources.go` does.
     fn download_failed(&mut self, index: usize, error: SourceError, cx: &mut Context<Self>) {
-        match error.kind() {
-            SourceErrorKind::SignIn => self.prompt_sign_in(index, cx),
-            SourceErrorKind::Setup => self.open_settings(cx),
-            _ => {
-                let message = self.t("Couldn't download this song");
-                self.toast(message, cx);
-            }
-        }
+        self.action_failed(index, error, "Couldn't download this song", cx);
     }
 
     /// Finds how much the song cache takes, off the UI thread, for the
@@ -4151,7 +4173,7 @@ impl AppView {
                 .await;
             this.update(cx, |view, cx| {
                 if let Err(error) = result {
-                    view.error = error.reason_text().to_string();
+                    view.action_failed(index, error, "Couldn't change that", cx);
                 }
                 if index == view.active && !matches!(view.route, Route::Settings | Route::Plugins) {
                     view.load(cx);
