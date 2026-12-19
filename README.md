@@ -383,3 +383,8 @@ derivative work and is distributed under the same license.
   `ui_nowplaying.go` does it: opening slides it up from below the window over about a third of a
   second and closing slides it back down, and dragging it down with the pointer follows the pull,
   let go of far enough or fast enough it closes the rest of the way, else it springs back — done.
+
+- M77: the Grow From the Cover experiment, as the setting in `ui_settings.go` and `nowPlayingLayer` in
+  `ui_nowplaying.go` have it: off by default, it opens Now Playing as a rounded clip growing out of the
+  player bar's cover to take the window and shrinking back into it as it closes, darkening and
+  darkening and rounding more as it is pulled down, rather than sliding up from the bottom — done.

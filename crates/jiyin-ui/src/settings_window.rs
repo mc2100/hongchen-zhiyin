@@ -83,6 +83,7 @@ enum AppSettingKind {
     ClearCache,
     Smoke,
     FogBackdrop,
+    GrowFromCover,
 }
 
 /// One of the app's own settings: what it is, what it means, and the words a
@@ -269,6 +270,15 @@ impl SettingsWindow {
                     detail: i18n::tr(
                         lang,
                         "Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power.",
+                    )
+                    .to_string(),
+                },
+                AppRow {
+                    kind: AppSettingKind::GrowFromCover,
+                    label: i18n::tr(lang, "Grow From the Cover"),
+                    detail: i18n::tr(
+                        lang,
+                        "Now Playing opens out of the cover in the player bar and shrinks back into it, rather than sliding up from the bottom",
                     )
                     .to_string(),
                 },
@@ -516,7 +526,7 @@ impl SettingsWindow {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (appearance, language, player_style, quality, hot, normalize, cache, used, smoke, fog) = {
+        let (appearance, language, player_style, quality, hot, normalize, cache, used, smoke, fog, grow) = {
             let app = self.app.read(cx);
             (
                 app.settings.appearance,
@@ -529,6 +539,7 @@ impl SettingsWindow {
                 app.cache_used.unwrap_or(0) > 0,
                 app.settings.smoke,
                 app.settings.fog_backdrop,
+                app.settings.grow_from_cover,
             )
         };
         match kind {
@@ -649,6 +660,17 @@ impl SettingsWindow {
                     .when(!fog, |button| button.ghost())
                     .on_click(cx.listener(move |_, _, _, cx| {
                         app.update(cx, |view, cx| view.set_fog_backdrop(!fog, cx));
+                    }))
+                    .into_any_element()
+            }
+            AppSettingKind::GrowFromCover => {
+                let app = self.app.clone();
+                Button::new("settings-grow-from-cover")
+                    .label(i18n::tr(lang, if grow { "On" } else { "Off" }))
+                    .when(grow, |button| button.primary())
+                    .when(!grow, |button| button.ghost())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| view.set_grow_from_cover(!grow, cx));
                     }))
                     .into_any_element()
             }

@@ -272,6 +272,10 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Checking for updates…" => "正在检查更新…",
         "Couldn't check for updates" => "无法检查更新",
         "Updating…" => "正在更新…",
+        "Grow From the Cover" => "从封面展开",
+        "Now Playing opens out of the cover in the player bar and shrinks back into it, rather than sliding up from the bottom" => {
+            "播放页从播放条的封面展开，关闭时缩回封面，而不是从底部滑上来"
+        }
         "Its folder moves to the Trash. Its settings stay, in case you install it again." => {
             "它的文件夹会移到废纸篓。它的设置会保留，以便再次安装时使用。"
         }

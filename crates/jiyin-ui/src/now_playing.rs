@@ -355,14 +355,36 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
     };
 
     // It slides up from below the window as it opens and back down as it
-    // closes; pulled down, it follows the pointer, as `nowPlayingLayer` in
-    // `ui_nowplaying.go` has it.
-    let layer_top = (1.0 - view.now_t.clamp(0.0, 1.0)) * height + view.now_pull;
+    // closes; growing from the cover, it opens out of the cover in the
+    // player bar instead; pulled down, it follows the pointer, as
+    // `nowPlayingLayer` in `ui_nowplaying.go` has it.
+    let t = view.now_t.clamp(0.0, 1.0);
+    let grow = view.settings.grow_from_cover;
+    let (left, top, w, h, radius) = if grow {
+        let from_x = crate::SIDEBAR_WIDTH + 16.;
+        let from_y = height - (crate::PLAYER_BAR_HEIGHT + 48.) / 2.;
+        let from_size = 48.;
+        let k = 1.0 - t;
+        let pulled = (view.now_pull / 120.).clamp(0.0, 1.0);
+        (
+            from_x * k,
+            from_y * k + view.now_pull,
+            width + (from_size - width) * k,
+            height + (from_size - height) * k,
+            10. * k + 28. * pulled,
+        )
+    } else {
+        (0., (1.0 - t) * height + view.now_pull, width, height, 0.)
+    };
+    let (inner_left, inner_top) = if grow { (-left, -top) } else { (0., 0.) };
     div()
         .absolute()
-        .top(px(layer_top))
-        .left(px(0.))
-        .size_full()
+        .left(px(left))
+        .top(px(top))
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(radius))
+        .overflow_hidden()
         .bg(ink)
         .on_mouse_down(
             MouseButton::Left,
@@ -425,9 +447,16 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
                 }
             }),
         )
-        .child(background)
-        .children(old_backdrop)
         .child(
+            div()
+                .absolute()
+                .left(px(inner_left))
+                .top(px(inner_top))
+                .w(px(width))
+                .h(px(height))
+                .child(background)
+                .children(old_backdrop)
+                .child(
             v_flex()
                 .size_full()
                 .child(
@@ -482,8 +511,9 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
                         .children(crate::app_view::window_controls(window, &dark, cx)),
                 )
                 .child(body),
+                )
+                .child(tabs),
         )
-        .child(tabs)
         .into_any_element()
 }
 

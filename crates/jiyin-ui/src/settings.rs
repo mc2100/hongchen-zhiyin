@@ -314,6 +314,11 @@ pub struct Settings {
     /// as `settings.Fog` in `settings.go` keeps it.
     #[serde(rename = "fog", default)]
     pub fog_backdrop: bool,
+    /// Whether Now Playing opens out of the cover in the player bar and
+    /// shrinks back into it, rather than sliding up from the bottom, as
+    /// `GrowFromCover` in `settings.go` keeps it.
+    #[serde(rename = "growFromCover", default)]
+    pub grow_from_cover: bool,
     /// When plugins were last checked for new versions, once a day, as
     /// `PluginsChecked` in `settings.go` keeps it (RFC 3339, absent when
     /// never).
@@ -344,6 +349,7 @@ impl Default for Settings {
             player_style: PlayerStyle::Cover,
             smoke: false,
             fog_backdrop: false,
+            grow_from_cover: false,
             plugins_checked: None,
             plugin_updates: HashMap::new(),
             path: None,
@@ -683,6 +689,13 @@ mod tests {
         assert!(smoke.smoke);
         let json = serde_json::to_string(&smoke).expect("settings");
         assert!(json.contains(r#""smoke":true"#));
+        // Growing out of the cover is off until asked for, as MyGo keeps it.
+        assert!(!Settings::default().grow_from_cover);
+        let grow: Settings =
+            serde_json::from_str(r#"{"growFromCover":true}"#).expect("settings");
+        assert!(grow.grow_from_cover);
+        let json = serde_json::to_string(&grow).expect("settings");
+        assert!(json.contains(r#""growFromCover":true"#));
     }
 
     #[test]

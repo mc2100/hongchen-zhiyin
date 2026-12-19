@@ -116,6 +116,20 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
             theme,
         ));
     }
+    {
+        let on = view.settings.grow_from_cover;
+        children.push(section(
+            view.t("Grow From the Cover"),
+            view.t("Now Playing opens out of the cover in the player bar and shrinks back into it, rather than sliding up from the bottom"),
+            Button::new("grow-from-cover")
+                .label(if on { view.t("On") } else { view.t("Off") })
+                .when(on, |button| button.primary())
+                .when(!on, |button| button.ghost())
+                .on_click(cx.listener(move |view, _, _, cx| view.set_grow_from_cover(!on, cx)))
+                .into_any_element(),
+            theme,
+        ));
+    }
     if !view.settings_error.is_empty() {
         children.push(
             div()

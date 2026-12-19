@@ -1854,6 +1854,17 @@ impl AppView {
         cx.notify();
     }
 
+    /// Takes whether Now Playing grows out of the player bar's cover, keeps
+    /// it, as the grow-from-cover setting in `ui_settings.go` does.
+    pub(crate) fn set_grow_from_cover(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.grow_from_cover == on {
+            return;
+        }
+        self.settings.grow_from_cover = on;
+        self.settings.save();
+        cx.notify();
+    }
+
     pub(crate) fn set_hot_comments(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings.hot_comments == on {
             return;
