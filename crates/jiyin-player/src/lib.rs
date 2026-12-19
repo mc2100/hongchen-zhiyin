@@ -19,6 +19,7 @@ pub use queue::Repeat;
 
 use jiyin_core::{Source, Track};
 use jiyin_lyrics::Line;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, RwLock};
@@ -26,6 +27,10 @@ use std::time::Duration;
 
 /// What a source is looked up by, as the app has them.
 pub type Sources = Arc<dyn Fn(&str) -> Option<Arc<dyn Source>> + Send + Sync>;
+
+/// The sources the app has, by their ID, which a plugin installed while the
+/// app runs joins.
+pub type Registry = Arc<RwLock<HashMap<String, Arc<dyn Source>>>>;
 
 /// What a radio asks for more tracks: given a way to hand them back, on a
 /// thread of its own.
@@ -86,6 +91,7 @@ pub struct Player {
     tx: Sender<engine::Command>,
     shared: Arc<RwLock<Snapshot>>,
     cache: Cache,
+    registry: Option<Registry>,
 }
 
 impl Player {
@@ -103,7 +109,34 @@ impl Player {
             .name("jiyin-player".into())
             .spawn(move || engine.run(rx))
             .ok();
-        Self { tx, shared, cache }
+        Self {
+            tx,
+            shared,
+            cache,
+            registry: None,
+        }
+    }
+
+    /// Like `new`, with the sources kept in a registry that `register` adds to,
+    /// so a plugin installed while the app runs plays without reopening it.
+    pub fn with_registry(registry: Registry, cache_dir: impl Into<PathBuf>) -> Self {
+        let lookup = registry.clone();
+        let mut player = Self::new(
+            Arc::new(move |id| lookup.read().unwrap().get(id).cloned()),
+            cache_dir,
+        );
+        player.registry = Some(registry);
+        player
+    }
+
+    /// Has the player find a source by its ID from now on.
+    pub fn register(&self, source: Arc<dyn Source>) {
+        if let Some(registry) = &self.registry {
+            registry
+                .write()
+                .unwrap()
+                .insert(source.info().id, source);
+        }
     }
 
     /// What to draw now.

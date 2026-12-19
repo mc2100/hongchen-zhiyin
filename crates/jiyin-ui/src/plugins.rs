@@ -7,6 +7,7 @@ use crate::settings_page::setting_row;
 use crate::{i18n, AppView};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -17,12 +18,23 @@ use jiyin_core::Info;
 const TILE: f32 = 40.;
 
 pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
-    let mut children: Vec<AnyElement> = vec![heading(
-        Some(view.t("Plugins").to_string()),
-        None,
-        theme,
-        view.lang,
-    )];
+    let mut children: Vec<AnyElement> = vec![h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(4.))
+        .child(div().flex_1().min_w_0().child(heading(
+            Some(view.t("Plugins").to_string()),
+            None,
+            theme,
+            view.lang,
+        )))
+        .child(plugins_tab(view, "Installed", false, theme, cx))
+        .child(plugins_tab(view, "Community", true, theme, cx))
+        .into_any_element()];
+    if view.plugins_community {
+        children.push(community(view, theme, cx));
+        return v_flex().gap(px(12.)).children(children).into_any_element();
+    }
     for index in 0..view.sources.len() {
         let info = &view.infos[index];
         if info.id == "local" {
@@ -32,6 +44,358 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
         }
     }
     v_flex().gap(px(12.)).children(children).into_any_element()
+}
+
+/// One of the Plugins page's tabs, to show it, as `segmented` in
+/// `ui_plugins.go` draws them.
+fn plugins_tab(
+    view: &AppView,
+    label: &'static str,
+    community: bool,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let selected = view.plugins_community == community;
+    div()
+        .id(if community {
+            "plugins-tab-community"
+        } else {
+            "plugins-tab-installed"
+        })
+        .h(px(30.))
+        .px(px(14.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .cursor_pointer()
+        .when(selected, |tab| {
+            tab.bg(theme.primary)
+                .text_color(theme.primary_foreground)
+        })
+        .when(!selected, |tab| {
+            tab.bg(theme.muted)
+                .text_color(theme.muted_foreground)
+                .hover(|tab| tab.opacity(0.82))
+        })
+        .on_click(cx.listener(move |view, _, _, cx| view.choose_plugins_tab(community, cx)))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_medium()
+                .child(view.t(label)),
+        )
+        .into_any_element()
+}
+
+/// The plugins the community publishes on GitHub: what a search finds, or
+/// all of them, as cards to install each, more loading as asked, as
+/// `communityPlugins` in `ui_plugins.go` draws them.
+fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let lang = view.lang;
+    let query = view.community_search.read(cx).value().to_string();
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(
+        h_flex()
+            .w_full()
+            .gap(px(14.))
+            .items_center()
+            .mb(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .text_color(theme.muted_foreground)
+                    .child(view.t(
+                        "Plugins made by others bring music from more places. Install only those you trust.",
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w(px(250.))
+                    .flex_shrink_0()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(Input::new(&view.community_search).w_full())
+                    .when(!query.is_empty(), |row| {
+                        row.child(
+                            Button::new("community-clear")
+                                .ghost()
+                                .icon(Icon::new(IconName::X).size(px(13.)))
+                                .tooltip(view.t("Clear Search"))
+                                .accessibility_label(view.t("Clear Search"))
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.community_search.update(cx, |state, cx| {
+                                        state.set_value("", window, cx)
+                                    });
+                                    view.load_community(true, cx);
+                                })),
+                        )
+                    }),
+            )
+            .into_any_element(),
+    );
+    if !view.plugin_install_error.is_empty() {
+        children.push(
+            div()
+                .text_size(px(13.))
+                .text_color(theme.danger)
+                .child(view.plugin_install_error.clone())
+                .into_any_element(),
+        );
+    }
+    if view.community_loading && view.community_listings.is_empty() {
+        let bones: Vec<AnyElement> = (0..6)
+            .map(|_| {
+                div()
+                    .w(px(260.))
+                    .h(px(132.))
+                    .rounded(px(14.))
+                    .bg(theme.muted)
+                    .into_any_element()
+            })
+            .collect();
+        children.push(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(px(14.))
+                .children(bones)
+                .into_any_element(),
+        );
+    } else if view.community_listings.is_empty() {
+        let (title, detail) = if !view.community_error.is_empty() {
+            (
+                view.t("Couldn't load the plugins").to_string(),
+                Some(view.community_error.clone()),
+            )
+        } else {
+            (view.t("No plugins yet").to_string(), None)
+        };
+        children.push(
+            v_flex()
+                .w_full()
+                .items_center()
+                .gap(px(10.))
+                .py(px(48.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_medium()
+                        .text_color(theme.muted_foreground)
+                        .child(title),
+                )
+                .children(detail.map(|detail| {
+                    div()
+                        .max_w(px(420.))
+                        .text_center()
+                        .text_size(px(12.5))
+                        .text_color(theme.muted_foreground)
+                        .child(detail)
+                        .into_any_element()
+                }))
+                .when(!view.community_error.is_empty(), |block| {
+                    block.child(
+                        Button::new("community-retry")
+                            .label(view.t("Retry"))
+                            .on_click(cx.listener(|view, _, _, cx| view.load_community(true, cx))),
+                    )
+                })
+                .into_any_element(),
+        );
+    } else {
+        let cards: Vec<AnyElement> = view
+            .community_listings
+            .iter()
+            .map(|listing| listing_card(view, listing, theme, cx))
+            .collect();
+        children.push(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(px(14.))
+                .children(cards)
+                .into_any_element(),
+        );
+        if !view.community_error.is_empty() {
+            children.push(
+                h_flex()
+                    .gap(px(10.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme.danger)
+                            .child(view.community_error.clone()),
+                    )
+                    .child(
+                        Button::new("community-more-retry")
+                            .label(view.t("Retry"))
+                            .ghost()
+                            .on_click(cx.listener(|view, _, _, cx| view.load_community(false, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if view.community_loading {
+            children.push(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.muted_foreground)
+                    .child(view.t("Loading…"))
+                    .into_any_element(),
+            );
+        } else if view.community_more {
+            children.push(
+                Button::new("community-more")
+                    .label(view.t("Load more"))
+                    .ghost()
+                    .on_click(cx.listener(|view, _, _, cx| view.load_community(false, cx)))
+                    .into_any_element(),
+            );
+        }
+        let _ = lang;
+    }
+    v_flex().w_full().gap(px(12.)).children(children).into_any_element()
+}
+
+/// A plugin on GitHub: who made it and what it does, a link to its
+/// repository, and Install, or that it is, as `listingCard` in
+/// `ui_plugins.go` draws it.
+fn listing_card(
+    view: &AppView,
+    listing: &jiyin_plugin::Listing,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let lang = view.lang;
+    let installed = view.sources.iter().any(|source| {
+        source
+            .origin_repo()
+            .is_some_and(|repo| repo.eq_ignore_ascii_case(&listing.repo))
+    });
+    let busy = view
+        .plugin_installing
+        .as_deref()
+        .is_some_and(|repo| repo.eq_ignore_ascii_case(&listing.repo));
+    let name = if listing.name.is_empty() {
+        listing.repo.clone()
+    } else {
+        listing.name.clone()
+    };
+    let description = if listing.description.is_empty() {
+        listing.repo.clone()
+    } else {
+        listing.description.clone()
+    };
+    let url = listing.url.clone();
+    let label = i18n::install_plugin(lang, &name);
+    let repo = listing.repo.clone();
+    let action = if installed {
+        h_flex()
+            .gap(px(4.))
+            .items_center()
+            .child(
+                Icon::new(IconName::Check)
+                    .size(px(13.))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
+                    .child(view.t("Installed")),
+            )
+            .into_any_element()
+    } else {
+        Button::new(SharedString::from(format!("install:{}", listing.repo)))
+            .label(if busy {
+                view.t("Downloading…")
+            } else {
+                label.as_str()
+            })
+            .when(!busy, |button| button.primary())
+            .when(busy, |button| button.ghost())
+            .disabled(busy)
+            .tooltip(label.clone())
+            .accessibility_label(label)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.install_plugin(&repo, cx);
+            }))
+            .into_any_element()
+    };
+    v_flex()
+        .w(px(260.))
+        .flex_shrink_0()
+        .gap(px(10.))
+        .p(px(16.))
+        .rounded(px(14.))
+        .bg(theme.muted)
+        .border(px(0.5))
+        .border_color(theme.border)
+        .child(
+            h_flex()
+                .gap(px(10.))
+                .items_center()
+                .child(monogram(&name, &listing.repo))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("listing:{}", listing.repo)))
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .cursor_pointer()
+                                .hover(|text| text.opacity(0.75))
+                                .on_click(move |_, _, _| {
+                                    let _ = jiyin_platform::open_url(&url);
+                                })
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(theme.muted_foreground)
+                                .child(listing.owner.clone()),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_h(px(36.))
+                .line_clamp(2)
+                .text_size(px(12.5))
+                .text_color(theme.muted_foreground)
+                .child(description),
+        )
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child("★"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child(i18n::count_short(lang, listing.stars)),
+                )
+                .child(action),
+        )
+        .into_any_element()
 }
 
 /// A card: in its head, its tile, what's said of it, and its controls at the

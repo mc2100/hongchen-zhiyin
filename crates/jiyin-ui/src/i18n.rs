@@ -245,6 +245,20 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Cover" => "封面",
         "Vinyl" => "黑胶唱片",
         "Cassette" => "磁带",
+        "Installed" => "已安装",
+        "Community" => "社区",
+        "Install" => "安装",
+        "Search Plugins" => "搜索插件",
+        "No plugins yet" => "暂无插件",
+        "Couldn't load the plugins" => "无法加载插件",
+        "Plugins made by others bring music from more places. Install only those you trust." => {
+            "由其他人制作的插件，可以带来更多地方的音乐。请只安装你信任的插件。"
+        },
+        "Install from GitHub" => "从 GitHub 安装",
+        "A repository with a plugin, as owner/repo or its address on GitHub" => {
+            "带有插件的仓库，填写 owner/repo 或它在 GitHub 上的地址"
+        },
+        "owner/repo or URL" => "owner/repo 或链接",
         _ => key,
     }
 }
@@ -520,6 +534,15 @@ pub fn daily_artists(language: Language, names: &[String], count: usize) -> Stri
         format!("{joined} 等 · {}", song_count(language, count))
     } else {
         format!("{joined} and more · {}", song_count(language, count))
+    }
+}
+
+/// The Install button of a plugin, as `Tf("Install %s", name)` writes it.
+pub fn install_plugin(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("安装 {name}")
+    } else {
+        format!("Install {name}")
     }
 }
 

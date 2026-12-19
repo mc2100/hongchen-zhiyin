@@ -7,7 +7,7 @@ use jiyin_plugin::Plugin;
 use jiyin_player::Player;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 pub struct App {
     pub sources: Vec<Arc<dyn Source>>,
@@ -33,11 +33,8 @@ impl App {
             .iter()
             .map(|source| (source.info().id, source.clone()))
             .collect();
-        let by_id = Arc::new(by_id);
-        let player = Player::new(
-            Arc::new(move |id| by_id.get(id).cloned()),
-            data_dir.join("cache"),
-        );
+        let registry = Arc::new(RwLock::new(by_id));
+        let player = Player::with_registry(registry, data_dir.join("cache"));
         Self {
             sources,
             plugins,

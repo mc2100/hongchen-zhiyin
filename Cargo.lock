@@ -3410,6 +3410,7 @@ dependencies = [
  "jiyin-lyrics",
  "jiyin-platform",
  "jiyin-player",
+ "jiyin-plugin",
  "qrcode",
  "serde",
  "serde_json",

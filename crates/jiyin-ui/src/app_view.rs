@@ -268,6 +268,28 @@ pub struct AppView {
     _comment_subscription: Subscription,
     /// The quiet parts of what plays, for the top comments showing in them.
     pub(crate) quiet: QuietState,
+    /// Whether the Plugins page shows the community's plugins instead of the
+    /// installed ones, as `choosePluginsTab` in `ui_plugins.go` switches it.
+    pub(crate) plugins_community: bool,
+    /// The community's plugins found, whether a page is on its way, whether
+    /// there are more, why the last did not come, and whether any came yet.
+    pub(crate) community_listings: Vec<jiyin_plugin::Listing>,
+    pub(crate) community_loading: bool,
+    pub(crate) community_more: bool,
+    pub(crate) community_error: String,
+    community_loaded: bool,
+    community_query: String,
+    community_generation: u64,
+    /// The field that searches the community's plugins.
+    pub(crate) community_search: Entity<InputState>,
+    _community_search: Subscription,
+    /// The repository being installed, if one is, and why the last one did
+    /// not install.
+    pub(crate) plugin_installing: Option<String>,
+    pub(crate) plugin_install_error: String,
+    /// Plugins just installed, taken in on the next draw when a window is at
+    /// hand to make their fields.
+    pending_plugins: Vec<String>,
     /// The playlist name dialog, when it is open, and the deletion one.
     naming: Option<NamingDialog>,
     deleting: Option<DeletingDialog>,
@@ -357,6 +379,18 @@ impl AppView {
             InputState::new(window, cx).placeholder(i18n::tr(lang, "Search"))
         });
         let subscription = subscribe_search(&search, window, cx);
+        let community_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(lang, "Search Plugins"))
+        });
+        let community_subscription = cx.subscribe_in(
+            &community_search,
+            window,
+            |view, _, event, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => view.load_community(true, cx),
+                _ => {}
+            },
+        );
         let naming_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr(lang, "Playlist Name"))
         });
@@ -617,6 +651,19 @@ impl AppView {
             comment_draft,
             _comment_subscription: comment_subscription,
             quiet: QuietState::default(),
+            plugins_community: false,
+            community_listings: Vec::new(),
+            community_loading: false,
+            community_more: false,
+            community_error: String::new(),
+            community_loaded: false,
+            community_query: String::new(),
+            community_generation: 0,
+            community_search,
+            _community_search: community_subscription,
+            plugin_installing: None,
+            plugin_install_error: String::new(),
+            pending_plugins: Vec::new(),
         };
         view.apply_appearance(window, cx);
         view.measure_cache(cx);
@@ -3165,6 +3212,229 @@ impl AppView {
         .detach();
     }
 
+    /// Shows the Plugins page's Community tab, or else Installed, loading what
+    /// the community has the first time, as `choosePluginsTab` in
+    /// `ui_plugins.go` does.
+    pub(crate) fn choose_plugins_tab(&mut self, community: bool, cx: &mut Context<Self>) {
+        self.plugins_community = community;
+        if community && !self.community_loaded && !self.community_loading {
+            self.load_community(true, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Asks GitHub for the community's plugins, or the next page of them, off
+    /// the UI thread: `community` in `ui_plugins.go` loads a page at a time.
+    pub(crate) fn load_community(&mut self, reset: bool, cx: &mut Context<Self>) {
+        if reset {
+            self.community_generation += 1;
+            self.community_query = self.community_search.read(cx).value().trim().to_string();
+            self.community_listings.clear();
+            self.community_more = false;
+            self.community_error.clear();
+            self.community_loaded = true;
+            self.community_loading = true;
+        } else {
+            if self.community_loading || !self.community_more {
+                return;
+            }
+            self.community_error.clear();
+            self.community_loading = true;
+        }
+        cx.notify();
+        let generation = self.community_generation;
+        let query = self.community_query.clone();
+        let page = if reset {
+            1
+        } else {
+            (self.community_listings.len() / jiyin_plugin::COMMUNITY_PER_PAGE + 1) as i64
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { jiyin_plugin::community(&query, page) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.community_generation != generation {
+                    return;
+                }
+                view.community_loading = false;
+                match result {
+                    Ok(page) => {
+                        if reset {
+                            view.community_listings = page.listings;
+                        } else {
+                            view.community_listings.extend(page.listings);
+                        }
+                        view.community_more = page.more;
+                        view.community_error.clear();
+                    }
+                    Err(error) => view.community_error = error,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Installs a plugin from its GitHub repository, off the UI thread, and
+    /// takes it in on the next draw: a new plugin, or a new version of one,
+    /// without opening the app again, as `pluginInstalled` in
+    /// `plugin_install.go` does.
+    pub(crate) fn install_plugin(&mut self, repo: &str, cx: &mut Context<Self>) {
+        if self.plugin_installing.is_some() {
+            return;
+        }
+        let repo = repo.to_string();
+        let plugins_dir = self.data_dir.join("plugins");
+        self.plugin_installing = Some(repo.clone());
+        self.plugin_install_error.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    jiyin_plugin::install_repo(&repo, &plugins_dir)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.plugin_installing = None;
+                match result {
+                    Ok(installed) => {
+                        view.pending_plugins.push(installed.manifest.id().to_string());
+                        let message =
+                            format!("{}: {}", view.t("Installed"), installed.manifest.info.name);
+                        view.toast(message, cx);
+                    }
+                    Err(error) => {
+                        view.plugin_install_error = error.to_string();
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes a plugin just installed in: its source joins the app and the
+    /// player, and its settings get their fields.
+    fn adopt_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let plugins_dir = self.data_dir.join("plugins");
+        let Some(plugin) = jiyin_plugin::discover(&plugins_dir, &self.data_dir)
+            .into_iter()
+            .find(|plugin| plugin.info().id == id)
+        else {
+            return;
+        };
+        let source: Arc<dyn Source> = Arc::new(plugin);
+        let info = source.info();
+        let index = match self.infos.iter().position(|existing| existing.id == info.id) {
+            Some(index) => {
+                self.sources[index] = source.clone();
+                self.infos[index] = info;
+                let mut fields = Vec::new();
+                let mut subs = Vec::new();
+                for (field, sub) in self
+                    .setting_inputs
+                    .drain(..)
+                    .zip(self._setting_inputs.drain(..))
+                {
+                    if field.source != index {
+                        fields.push(field);
+                        subs.push(sub);
+                    }
+                }
+                self.setting_inputs = fields;
+                self._setting_inputs = subs;
+                index
+            }
+            None => {
+                let index = self.sources.len();
+                self.sources.push(source.clone());
+                self.infos.push(info);
+                self.scanning_music.push(false);
+                self.liked.push(HashMap::new());
+                self.like_asked.push(HashSet::new());
+                self.accounts.push(None);
+                self.account_asked.push(false);
+                self.account_busy.push(false);
+                self.needs_sign_in.push(false);
+                self.asked_sign_in.push(false);
+                index
+            }
+        };
+        self.player.register(source);
+        self.add_setting_inputs(index, window, cx);
+        cx.notify();
+    }
+
+    /// Makes the fields a source's text settings are typed in, as `new` does
+    /// for the sources there at the start.
+    fn add_setting_inputs(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = self.infos.get(index) else {
+            return;
+        };
+        let settings = info.settings.clone();
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        for setting in &settings {
+            let value = source.setting(&setting.key);
+            let kind = crate::settings::setting_control(setting, &value);
+            let masked = kind == crate::settings::SettingControl::Password;
+            if !matches!(
+                kind,
+                crate::settings::SettingControl::Text
+                    | crate::settings::SettingControl::Password
+            ) {
+                continue;
+            }
+            if self.setting_input(index, &setting.key).is_some() {
+                continue;
+            }
+            let placeholder = setting
+                .help
+                .clone()
+                .filter(|help| !help.is_empty())
+                .unwrap_or_else(|| setting.key.clone());
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx)
+                    .default_value(value)
+                    .placeholder(placeholder);
+                if masked {
+                    state.set_masked(true, window, cx);
+                }
+                state
+            });
+            let key = setting.key.clone();
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |view, state, event, _, cx| {
+                    if masked {
+                        if matches!(event, InputEvent::Change) {
+                            let value = state.read(cx).value().to_string();
+                            view.draft_setting(index, &key, value, cx);
+                        }
+                    } else if matches!(
+                        event,
+                        InputEvent::PressEnter { .. } | InputEvent::Blur
+                    ) {
+                        let value = state.read(cx).value().to_string();
+                        view.save_setting(index, &key, &value, cx);
+                    }
+                },
+            );
+            self._setting_inputs.push(subscription);
+            self.setting_inputs.push(SettingInput {
+                source: index,
+                key: setting.key.clone(),
+                input,
+            });
+        }
+    }
+
     /// Lets the plugin `index` start programs, or stops it, off the UI thread
     /// as `grantPrograms` in `ui_settings.go` does.
     pub(crate) fn grant_programs(&mut self, index: usize, on: bool, cx: &mut Context<Self>) {
@@ -3981,6 +4251,12 @@ fn shade(color: Hsla, factor: f32) -> Hsla {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.pending_plugins.is_empty() {
+            let pending: Vec<String> = self.pending_plugins.drain(..).collect();
+            for id in pending {
+                self.adopt_plugin(&id, window, cx);
+            }
+        }
         let theme = cx.theme().clone();
         let mut root = v_flex()
             .relative()

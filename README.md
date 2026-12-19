@@ -332,3 +332,10 @@ derivative work and is distributed under the same license.
   the covers can be dragged every way with the pointer, the wall staying within its bounds, and a tile
   let go of after a drag stays a pan rather than playing its song; while music plays, the rows sway
   gently side to side, neighbours opposite ways, and settle still when it stops — done.
+
+- M68: the Plugins page's tabs and the community's plugins, as `pluginsPage`, `communityPlugins`
+  and `listingCard` in `ui_plugins.go` draw them: Installed beside Community, the community tab
+  listing GitHub's plugins with the topic in cards, a search field matching names and descriptions,
+  loading skeletons, what went wrong with Retry, Load more, and Install on each card — which downloads
+  and installs the plugin in the background and takes it in without reopening the app: its source
+  joins the app and the player, its settings get their fields, and cards show Installed for it — done.
