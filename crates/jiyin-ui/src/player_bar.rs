@@ -585,6 +585,7 @@ fn progress_bars(
             div()
                 .w(px(34.))
                 .text_size(px(10.5))
+                .font_features(crate::tabular())
                 .text_color(text_colour)
                 .text_right()
                 .child(clock(position)),
@@ -677,6 +678,7 @@ fn progress_bars(
             div()
                 .w(px(34.))
                 .text_size(px(10.5))
+                .font_features(crate::tabular())
                 .text_color(text_colour)
                 .child(clock(total)),
         )

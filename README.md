@@ -561,3 +561,5 @@ derivative work and is distributed under the same license.
 - M113: Now Playing covers the page only open all the way, rested in place and not held, as `npT >= 1 && npShift == 0 && !npHeld` is checked in `ui_nowplaying.go` and `ui_main.go`: pulled down or held, the page and sidebar are built again and show under it as it moves, and once it settles back to rest they stop being built and wait at their scroll places — done.
 
 - M114: the daily card's covers fan out and back in as the pointer enters and leaves it, as `dailyStack` and `stackSpring` in `ui_daily.go` do: the two covers behind slide 10 and 20 left and 2 up, the sleeve lifts 3, following a spring of Go's 600 ms bounce that settles exactly; with Reduce Motion on they stay put — done.
+
+- M115: times round to the nearest second as `clock` in `ui_kit.go` does, so the player's clock reaches 0:01 at half a second instead of holding 0:00, and times and counts show in tabular figures (`tnum`) as `FontFeatures("tnum")` in MyGo's views asks — across the player bar, Now Playing, rows, episodes, podcast lists, daily picks and the queue — so digits keep their columns as they change — done.

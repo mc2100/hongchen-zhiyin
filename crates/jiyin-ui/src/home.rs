@@ -1140,6 +1140,7 @@ fn feature_card(
                                     div()
                                         .text_size(px(12.))
                                         .font_bold()
+                                        .font_features(crate::tabular())
                                         .text_color(daily_white(0.45))
                                         .child(format!("{:02}", index + 1)),
                                 )
@@ -1898,6 +1899,7 @@ fn track_row(
                     cell.child(
                         div()
                             .text_size(px(13.))
+                            .font_features(crate::tabular())
                             .text_color(faint)
                             .when(show_play, |number| {
                                 number.group_hover(group.clone(), |number| number.opacity(0.))
@@ -2010,6 +2012,7 @@ fn track_row(
             div()
                 .w(px(44.))
                 .text_size(px(12.5))
+                .font_features(crate::tabular())
                 .text_color(faint)
                 .text_right()
                 .child(clock(track.duration)),

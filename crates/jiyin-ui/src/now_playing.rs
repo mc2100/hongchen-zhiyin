@@ -632,6 +632,7 @@ fn body(
                 .child(
                     div()
                         .text_size(px(11.))
+                        .font_features(crate::tabular())
                         .text_color(white(0.5))
                         .child(crate::clock(position.as_millis() as i64)),
                 )
@@ -2852,6 +2853,7 @@ fn stage_bar(
                         .child(
                             div()
                                 .text_size(px(11.5))
+                                .font_features(crate::tabular())
                                 .text_color(white(0.5))
                                 .child(time),
                         ),
@@ -3227,6 +3229,7 @@ fn wall_bar(
                     h_flex().flex_1().min_w_0().child(
                         div()
                             .text_size(px(11.5))
+                            .font_features(crate::tabular())
                             .text_color(white(0.5))
                             .child(crate::clock(snapshot.position.as_millis() as i64)),
                     ),
@@ -3240,6 +3243,7 @@ fn wall_bar(
                     h_flex().flex_1().min_w_0().justify_end().child(
                         div()
                             .text_size(px(11.5))
+                            .font_features(crate::tabular())
                             .text_color(white(0.5))
                             .child(format!("-{}", crate::clock(remaining.as_millis() as i64))),
                     ),
@@ -3454,6 +3458,7 @@ fn queue_row(
         .child(
             div()
                 .text_size(px(12.))
+                .font_features(crate::tabular())
                 .text_color(white(0.4))
                 .child(crate::clock(track.duration)),
         )

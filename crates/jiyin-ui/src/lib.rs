@@ -119,9 +119,16 @@ pub(crate) fn song_file_name(track: &jiyin_core::Track, ext: &str, lang: Languag
     format!("{cleaned}.{ext}")
 }
 
-/// A song's time, as `m:ss` or `h:mm:ss`.
+/// Tabular figures for times and counts, as `style.FontFeatures("tnum")` in
+/// MyGo's views does, so digits keep their columns as they change.
+pub(crate) fn tabular() -> FontFeatures {
+    FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)])
+}
+
+/// A song's time, as `m:ss` or `h:mm:ss`, rounded to the nearest second as
+/// `clock` in `ui_kit.go` does.
 pub(crate) fn clock(milliseconds: i64) -> String {
-    let seconds = milliseconds.max(0) / 1000;
+    let seconds = (milliseconds.max(0) + 500) / 1000;
     let (hours, minutes, seconds) = (seconds / 3600, (seconds / 60) % 60, seconds % 60);
     if hours > 0 {
         format!("{hours}:{minutes:02}:{seconds:02}")
@@ -224,4 +231,28 @@ pub(crate) fn columns(content_width: f32, min: f32) -> usize {
 pub(crate) fn card_width(content_width: f32, columns: usize) -> Pixels {
     let inner = (content_width - 2. * PAGE_PAD).max(0.);
     px(((inner - 20. * (columns.saturating_sub(1)) as f32) / columns as f32).max(80.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clock, tabular};
+
+    #[test]
+    fn times_round_to_the_nearest_second() {
+        assert_eq!(clock(0), "0:00");
+        assert_eq!(clock(499), "0:00");
+        assert_eq!(clock(500), "0:01");
+        assert_eq!(clock(61_500), "1:02");
+        assert_eq!(clock(3_600_500), "1:00:01");
+        assert_eq!(clock(-10), "0:00");
+    }
+
+    #[test]
+    fn tabular_figures_turn_on_tnum() {
+        let features = tabular();
+        assert_eq!(
+            features.tag_value_list(),
+            &[(gpui_kit::FontFeatureTag::expect_valid(*b"tnum"), 1)]
+        );
+    }
 }

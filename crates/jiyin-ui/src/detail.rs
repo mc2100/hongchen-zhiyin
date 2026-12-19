@@ -1054,6 +1054,7 @@ fn episode_list(
                     div()
                         .w(px(52.))
                         .text_size(px(12.))
+                        .font_features(crate::tabular())
                         .text_color(theme.muted_foreground)
                         .text_right()
                         .child(crate::clock(track.duration)),
