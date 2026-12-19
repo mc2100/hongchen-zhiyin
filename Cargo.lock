@@ -3415,6 +3415,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "ureq",
  "url",
 ]
 

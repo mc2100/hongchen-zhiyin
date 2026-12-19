@@ -58,6 +58,7 @@ enum PageKind {
     Playback,
     Cache,
     Experiments,
+    Updates,
     Source(usize),
 }
 
@@ -84,13 +85,16 @@ enum AppSettingKind {
     Smoke,
     FogBackdrop,
     GrowFromCover,
+    UpdateChecks,
+    UpdateDownloads,
+    UpdateVersion,
 }
 
 /// One of the app's own settings: what it is, what it means, and the words a
 /// search finds it by.
 struct AppRow {
     kind: AppSettingKind,
-    label: &'static str,
+    label: String,
     detail: String,
 }
 
@@ -140,6 +144,7 @@ impl SettingsWindow {
             PageKind::Playback => i18n::tr(lang, "Playback").to_string(),
             PageKind::Cache => i18n::tr(lang, "Cache").to_string(),
             PageKind::Experiments => i18n::tr(lang, "Experiments").to_string(),
+            PageKind::Updates => i18n::tr(lang, "Updates").to_string(),
             PageKind::Source(_) => String::new(),
         }
     }
@@ -159,6 +164,7 @@ impl SettingsWindow {
             page(PageKind::Playback),
             page(PageKind::Cache),
             page(PageKind::Experiments),
+            page(PageKind::Updates),
         ];
         for (index, info) in app.infos.iter().enumerate() {
             if info.settings.is_empty() {
@@ -189,18 +195,18 @@ impl SettingsWindow {
             PageKind::General => vec![
                 AppRow {
                     kind: AppSettingKind::Appearance,
-                    label: i18n::tr(lang, "Appearance"),
+                    label: i18n::tr(lang, "Appearance").to_string(),
                     detail: i18n::tr(lang, "Light, dark, or whatever the system is set to.")
                         .to_string(),
                 },
                 AppRow {
                     kind: AppSettingKind::Language,
-                    label: i18n::tr(lang, "Language"),
+                    label: i18n::tr(lang, "Language").to_string(),
                     detail: i18n::tr(lang, "The language the app speaks.").to_string(),
                 },
                 AppRow {
                     kind: AppSettingKind::PlayerStyle,
-                    label: i18n::tr(lang, "Now Playing Style"),
+                    label: i18n::tr(lang, "Now Playing Style").to_string(),
                     detail: i18n::tr(
                         lang,
                         "Show the song playing as its cover, or as a record or a cassette turning as it plays",
@@ -211,7 +217,7 @@ impl SettingsWindow {
             PageKind::Playback => {
                 let mut rows = vec![AppRow {
                     kind: AppSettingKind::Quality,
-                    label: i18n::tr(lang, "Quality"),
+                    label: i18n::tr(lang, "Quality").to_string(),
                     detail: i18n::tr(
                         lang,
                         "What's asked of plugins that have a choice, from the next song on",
@@ -223,7 +229,7 @@ impl SettingsWindow {
                 if app.sources.iter().any(|source| source.can("comments")) {
                     rows.push(AppRow {
                         kind: AppSettingKind::HotComments,
-                        label: i18n::tr(lang, "Top Comments in Quiet Parts"),
+                        label: i18n::tr(lang, "Top Comments in Quiet Parts").to_string(),
                         detail: i18n::tr(
                             lang,
                             "In intros, breaks and outros, a song's top comments show in place of the lyrics.",
@@ -233,7 +239,7 @@ impl SettingsWindow {
                 }
                 rows.push(AppRow {
                     kind: AppSettingKind::Normalize,
-                    label: i18n::tr(lang, "Even Out Loudness"),
+                    label: i18n::tr(lang, "Even Out Loudness").to_string(),
                     detail: i18n::tr(
                         lang,
                         "Adjust each song's volume by what its plugin measured of it, for them to sound as loud as each other",
@@ -245,19 +251,19 @@ impl SettingsWindow {
             PageKind::Cache => vec![
                 AppRow {
                     kind: AppSettingKind::Cache,
-                    label: i18n::tr(lang, "Song Cache"),
+                    label: i18n::tr(lang, "Song Cache").to_string(),
                     detail: i18n::cache_help(lang, app.cache_used),
                 },
                 AppRow {
                     kind: AppSettingKind::ClearCache,
-                    label: i18n::tr(lang, "Clear the Cache"),
+                    label: i18n::tr(lang, "Clear the Cache").to_string(),
                     detail: i18n::tr(lang, "Delete all the songs kept here").to_string(),
                 },
             ],
             PageKind::Experiments => vec![
                 AppRow {
                     kind: AppSettingKind::Smoke,
-                    label: i18n::tr(lang, "Smoke on the Progress Bar"),
+                    label: i18n::tr(lang, "Smoke on the Progress Bar").to_string(),
                     detail: i18n::tr(
                         lang,
                         "The progress bar turns into a light trailing smoke, moving with the music. Uses a little more power.",
@@ -266,7 +272,7 @@ impl SettingsWindow {
                 },
                 AppRow {
                     kind: AppSettingKind::FogBackdrop,
-                    label: i18n::tr(lang, "Fog Backdrop"),
+                    label: i18n::tr(lang, "Fog Backdrop").to_string(),
                     detail: i18n::tr(
                         lang,
                         "Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power.",
@@ -275,7 +281,7 @@ impl SettingsWindow {
                 },
                 AppRow {
                     kind: AppSettingKind::GrowFromCover,
-                    label: i18n::tr(lang, "Grow From the Cover"),
+                    label: i18n::tr(lang, "Grow From the Cover").to_string(),
                     detail: i18n::tr(
                         lang,
                         "Now Playing opens out of the cover in the player bar and shrinks back into it, rather than sliding up from the bottom",
@@ -283,6 +289,59 @@ impl SettingsWindow {
                     .to_string(),
                 },
             ],
+            PageKind::Updates => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let detail = app
+                    .settings
+                    .updates_checked
+                    .as_deref()
+                    .and_then(crate::settings::parse_rfc3339)
+                    .map(|at| {
+                        i18n::last_checked(lang, &i18n::ago(lang, at * 1000, now * 1000))
+                    })
+                    .unwrap_or_else(|| {
+                        i18n::tr(lang, "Check for a new version once a day").to_string()
+                    });
+                let status = match &app.update_state {
+                    crate::updates::UpdateState::Idle => String::new(),
+                    crate::updates::UpdateState::Checking => {
+                        i18n::tr(lang, "Checking for updates…").to_string()
+                    }
+                    crate::updates::UpdateState::UpToDate => {
+                        i18n::tr(lang, "Up to date").to_string()
+                    }
+                    crate::updates::UpdateState::Available(release) => {
+                        i18n::update_available(lang, &release.version)
+                    }
+                    crate::updates::UpdateState::Failed(_) => {
+                        i18n::tr(lang, "Couldn't check for updates").to_string()
+                    }
+                };
+                vec![
+                    AppRow {
+                        kind: AppSettingKind::UpdateChecks,
+                        label: i18n::tr(lang, "Check for Updates Automatically").to_string(),
+                        detail,
+                    },
+                    AppRow {
+                        kind: AppSettingKind::UpdateDownloads,
+                        label: i18n::tr(lang, "Download and Install Automatically").to_string(),
+                        detail: i18n::tr(
+                            lang,
+                            "Download new versions in the background, to take effect the next time the app opens",
+                        )
+                        .to_string(),
+                    },
+                    AppRow {
+                        kind: AppSettingKind::UpdateVersion,
+                        label: i18n::current_version(lang, crate::updates::current_version()),
+                        detail: status,
+                    },
+                ]
+            }
             PageKind::Source(_) => Vec::new(),
         }
     }
@@ -312,6 +371,7 @@ impl Render for SettingsWindow {
                     PageKind::Playback => IconName::Volume,
                     PageKind::Cache => IconName::Database,
                     PageKind::Experiments => IconName::FlaskConical,
+                    PageKind::Updates => IconName::RefreshCw,
                     PageKind::Source(_) => IconName::Music,
                 };
                 let theme = theme.clone();
@@ -526,7 +586,22 @@ impl SettingsWindow {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (appearance, language, player_style, quality, hot, normalize, cache, used, smoke, fog, grow) = {
+        let (
+            appearance,
+            language,
+            player_style,
+            quality,
+            hot,
+            normalize,
+            cache,
+            used,
+            smoke,
+            fog,
+            grow,
+            update_checks,
+            update_downloads,
+            checking_updates,
+        ) = {
             let app = self.app.read(cx);
             (
                 app.settings.appearance,
@@ -540,6 +615,9 @@ impl SettingsWindow {
                 app.settings.smoke,
                 app.settings.fog_backdrop,
                 app.settings.grow_from_cover,
+                app.settings.update_checks,
+                app.settings.update_downloads,
+                matches!(app.update_state, crate::updates::UpdateState::Checking),
             )
         };
         match kind {
@@ -674,6 +752,42 @@ impl SettingsWindow {
                     }))
                     .into_any_element()
             }
+            AppSettingKind::UpdateChecks => {
+                let app = self.app.clone();
+                Button::new("settings-update-checks")
+                    .label(i18n::tr(lang, if update_checks { "On" } else { "Off" }))
+                    .when(update_checks, |button| button.primary())
+                    .when(!update_checks, |button| button.ghost())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| view.set_update_checks(!update_checks, cx));
+                    }))
+                    .into_any_element()
+            }
+            AppSettingKind::UpdateDownloads => {
+                let app = self.app.clone();
+                Button::new("settings-update-downloads")
+                    .label(i18n::tr(lang, if update_downloads { "On" } else { "Off" }))
+                    .when(update_downloads, |button| button.primary())
+                    .when(!update_downloads, |button| button.ghost())
+                    .disabled(!update_checks)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| {
+                            view.set_update_downloads(!update_downloads, cx)
+                        });
+                    }))
+                    .into_any_element()
+            }
+            AppSettingKind::UpdateVersion => {
+                let app = self.app.clone();
+                Button::new("settings-check-updates")
+                    .label(i18n::tr(lang, "Check for Updates"))
+                    .ghost()
+                    .disabled(checking_updates)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| view.check_updates(true, cx));
+                    }))
+                    .into_any_element()
+            }
         }
     }
 
@@ -735,6 +849,7 @@ impl SettingsWindow {
             PageKind::Playback,
             PageKind::Cache,
             PageKind::Experiments,
+            PageKind::Updates,
         ] {
             let title = Self::page_title(kind, lang);
             let all = Self::matches(query, &[title.as_str()]);
@@ -742,7 +857,7 @@ impl SettingsWindow {
                 .app_rows(kind, cx)
                 .into_iter()
                 .filter(|entry| {
-                    all || Self::matches(query, &[entry.label, entry.detail.as_str()])
+                    all || Self::matches(query, &[entry.label.as_str(), entry.detail.as_str()])
                 })
                 .map(|entry| {
                     let control = self.app_control(entry.kind, theme, lang, cx);

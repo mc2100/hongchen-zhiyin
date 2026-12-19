@@ -18,3 +18,4 @@ jiyin-plugin.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 qrcode = { version = "0.14", default-features = false }
+ureq.workspace = true

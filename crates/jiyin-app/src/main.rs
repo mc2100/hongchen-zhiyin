@@ -176,6 +176,12 @@ fn main() {
                                                     view.open_settings(cx)
                                                 });
                                             }
+                                            jiyin_platform::TrayEvent::CheckUpdates => {
+                                                jiyin_platform::show_window(handle);
+                                                let _ = view.update(cx, |view, cx| {
+                                                    view.check_updates(true, cx)
+                                                });
+                                            }
                                             jiyin_platform::TrayEvent::Quit => {
                                                 cx.update(|app| app.quit());
                                                 return;

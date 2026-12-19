@@ -2,6 +2,7 @@
 //! page, and what the source answered for it.
 
 use crate::settings::{Appearance, Language, PlayerStyle, Quality, Settings};
+use crate::updates::{self, UpdateState};
 use crate::{
     home, i18n, now_playing, player_bar, sidebar, song_file_name, Route, TOP_BAR_HEIGHT,
 };
@@ -338,6 +339,10 @@ pub struct AppView {
     pub(crate) plugin_updates: HashMap<String, String>,
     pub(crate) plugin_updating: HashSet<String>,
     pub(crate) plugin_update_errors: HashMap<String, String>,
+    /// Where looking for a newer version of the app stands, as the updater
+    /// plugin keeps it, and the daily check that asks.
+    pub(crate) update_state: UpdateState,
+    _update_checker: Option<Task<()>>,
     /// The plugin being asked about removing: its ID and name.
     deleting_plugin: Option<(String, String)>,
     /// Checks plugins for new versions once a day while the app runs, as
@@ -804,6 +809,8 @@ impl AppView {
             plugin_updates: HashMap::new(),
             plugin_updating: HashSet::new(),
             plugin_update_errors: HashMap::new(),
+            update_state: UpdateState::Idle,
+            _update_checker: None,
             deleting_plugin: None,
             _plugin_checker: None,
             plugins_scroll,
@@ -838,6 +845,25 @@ impl AppView {
             }
         });
         view._plugin_checker = Some(checker);
+        // Looks for a new version of the app soon after launch, and once a
+        // day after that, as `useUpdater` in `updates.go` does.
+        let update_checker = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(3))
+                .await;
+            loop {
+                if this
+                    .update(cx, |view, cx| view.check_updates_automatically(cx))
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(24 * 60 * 60))
+                    .await;
+            }
+        });
+        view._update_checker = Some(update_checker);
         view.apply_appearance(window, cx);
         view.measure_cache(cx);
         view.load_account(cx);
@@ -2055,6 +2081,96 @@ impl AppView {
         self.settings.smoke = on;
         self.settings.save();
         cx.notify();
+    }
+
+    /// Takes whether the app looks for a new version once a day, and keeps
+    /// it, as the updater's automatic checks setting does.
+    pub(crate) fn set_update_checks(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.update_checks == on {
+            return;
+        }
+        self.settings.update_checks = on;
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// Takes whether a new version is downloaded in the background, which
+    /// needs automatic checks and starts off.
+    pub(crate) fn set_update_downloads(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !self.settings.update_checks || self.settings.update_downloads == on {
+            return;
+        }
+        self.settings.update_downloads = on;
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// Checks for a new version if the daily check is due, as the updater's
+    /// automatic checks do.
+    fn check_updates_automatically(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.update_checks {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Some(at) = self
+            .settings
+            .updates_checked
+            .as_deref()
+            .and_then(crate::settings::parse_rfc3339)
+        {
+            if now - at < 24 * 60 * 60 {
+                return;
+            }
+        }
+        self.check_updates(false, cx);
+    }
+
+    /// Looks for a newer version of the app on GitHub, off the UI thread, as
+    /// the updater's `CheckForUpdates` does, saying what came of it.
+    pub fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateState::Checking) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        self.settings.updates_checked = Some(crate::settings::now_rfc3339());
+        self.settings.save();
+        cx.notify();
+        let current = updates::current_version();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { updates::check(current) })
+                .await;
+            this.update(cx, |view, cx| {
+                let lang = view.lang;
+                match result {
+                    Ok(Some(release)) => {
+                        view.update_state = UpdateState::Available(release.clone());
+                        if manual {
+                            let message = i18n::update_available(lang, &release.version);
+                            view.toast(message, cx);
+                        }
+                    }
+                    Ok(None) => {
+                        view.update_state = UpdateState::UpToDate;
+                        if manual {
+                            view.toast(view.t("Up to date"), cx);
+                        }
+                    }
+                    Err(error) => {
+                        view.update_state = UpdateState::Failed(error);
+                        if manual {
+                            view.toast(view.t("Couldn't check for updates"), cx);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Takes whether Now Playing's backdrop becomes fog in the cover's colors,

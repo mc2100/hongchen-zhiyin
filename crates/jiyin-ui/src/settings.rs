@@ -332,6 +332,27 @@ pub struct Settings {
     /// `PluginUpdates` in `settings.go` keeps them.
     #[serde(rename = "pluginUpdates", default, skip_serializing_if = "HashMap::is_empty")]
     pub plugin_updates: HashMap<String, String>,
+    /// Whether the app checks GitHub for a new version once a day, as the
+    /// updater's `AutomaticChecks` has it: on unless turned off.
+    #[serde(
+        rename = "updateChecks",
+        default = "default_true",
+        skip_serializing_if = "is_true"
+    )]
+    pub update_checks: bool,
+    /// Whether a new version is downloaded in the background, to take effect
+    /// the next time the app opens, as `AutomaticDownloads` has it; it needs
+    /// automatic checks and starts off.
+    #[serde(rename = "updateDownloads", default, skip_serializing_if = "is_false")]
+    pub update_downloads: bool,
+    /// When the app last looked for a new version (RFC 3339, absent when
+    /// never), as `LastCheck` in the updater has it.
+    #[serde(
+        rename = "updatesChecked",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub updates_checked: Option<String>,
     /// The plugins the listener has turned off, by ID, as `DisabledPlugins`
     /// in `settings.go` keeps them: they stay installed but bring nothing
     /// into the app until turned back on.
@@ -362,10 +383,25 @@ impl Default for Settings {
             grow_from_cover: false,
             plugins_checked: None,
             plugin_updates: HashMap::new(),
+            update_checks: true,
+            update_downloads: false,
+            updates_checked: None,
             disabled_plugins: Vec::new(),
             path: None,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Settings {
@@ -753,5 +789,28 @@ mod tests {
         assert_eq!(off.disabled_plugins, vec!["musicbrainz", "lastfm"]);
         let json = serde_json::to_string(&off).expect("settings");
         assert!(json.contains(r#""disabledPlugins":["musicbrainz","lastfm"]"#));
+    }
+
+    #[test]
+    fn update_preferences_start_as_the_updater_has_them() {
+        let settings = Settings::default();
+        assert!(settings.update_checks);
+        assert!(!settings.update_downloads);
+        assert!(settings.updates_checked.is_none());
+        // The defaults are left out of the file, and read back when absent.
+        let json = serde_json::to_string(&settings).expect("settings");
+        assert!(!json.contains("updateChecks"));
+        assert!(!json.contains("updateDownloads"));
+        assert!(!json.contains("updatesChecked"));
+        let read: Settings = serde_json::from_str(
+            r#"{"updateChecks":false,"updateDownloads":true,"updatesChecked":"2026-12-19T10:00:00Z"}"#,
+        )
+        .expect("settings");
+        assert!(!read.update_checks);
+        assert!(read.update_downloads);
+        assert_eq!(read.updates_checked.as_deref(), Some("2026-12-19T10:00:00Z"));
+        let json = serde_json::to_string(&read).expect("settings");
+        assert!(json.contains(r#""updateChecks":false"#));
+        assert!(json.contains(r#""updateDownloads":true"#));
     }
 }

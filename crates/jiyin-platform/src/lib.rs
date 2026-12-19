@@ -1342,6 +1342,7 @@ pub enum TrayEvent {
     Previous,
     Like,
     Settings,
+    CheckUpdates,
     Quit,
 }
 
@@ -1354,6 +1355,7 @@ pub struct TrayLabels {
     pub previous: String,
     pub like: String,
     pub settings: String,
+    pub check_updates: String,
     pub quit: String,
 }
 
@@ -1366,6 +1368,7 @@ impl Default for TrayLabels {
             previous: "Previous".into(),
             like: "Like/Unlike".into(),
             settings: "Settings…".into(),
+            check_updates: "Check for Updates…".into(),
             quit: "Quit".into(),
         }
     }
@@ -1488,6 +1491,7 @@ mod tray {
     const PREVIOUS: usize = 4;
     const LIKE: usize = 5;
     const SETTINGS: usize = 6;
+    const CHECK_UPDATES: usize = 8;
     const QUIT: usize = 7;
 
     #[repr(C)]
@@ -1655,6 +1659,7 @@ mod tray {
             previous: String::new(),
             like: String::new(),
             settings: String::new(),
+            check_updates: String::new(),
             quit: String::new(),
         });
     }
@@ -1842,6 +1847,7 @@ mod tray {
         let previous = wide(&labels.previous);
         let like = wide(&labels.like);
         let settings = wide(&labels.settings);
+        let check_updates = wide(&labels.check_updates);
         let quit = wide(&labels.quit);
         unsafe {
             AppendMenuW(menu, MF_STRING, OPEN, open.as_ptr());
@@ -1852,6 +1858,7 @@ mod tray {
             AppendMenuW(menu, MF_STRING, LIKE, like.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, SETTINGS, settings.as_ptr());
+            AppendMenuW(menu, MF_STRING, CHECK_UPDATES, check_updates.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, QUIT, quit.as_ptr());
             // Without the app in front, the menu stays up after a click
@@ -1882,6 +1889,7 @@ mod tray {
             PREVIOUS => send(TrayEvent::Previous),
             LIKE => send(TrayEvent::Like),
             SETTINGS => send(TrayEvent::Settings),
+            CHECK_UPDATES => send(TrayEvent::CheckUpdates),
             QUIT => send(TrayEvent::Quit),
             _ => {}
         }

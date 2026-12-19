@@ -490,3 +490,11 @@ derivative work and is distributed under the same license.
   second copy through a window message to the running one, which comes forward and opens the
   Plugins page with the repository in the install dialog's field to confirm; the scheme is
   declared under `HKCU\Software\Classes\mygo-music`, and links to anything else do nothing — done.
+
+- M96: the app's own updates checked on GitHub as the updater `useUpdater` in `updates.go` and
+  the Updates page in `ui_settings.go` have them: a new Updates settings page with switches for
+  automatic checks (daily, kept as `updateChecks`) and automatic downloads (needing checks, kept
+  as `updateDownloads`), the current version and a Check for Updates button, and a tray item
+  "Check for Updates…"; the app looks soon after launch and once a day, keeps when it last
+  looked as `updatesChecked`, compares `egoist/mygo-music`'s latest release with its version, and
+  says Up to date, the newer version found, or that the check failed — done.

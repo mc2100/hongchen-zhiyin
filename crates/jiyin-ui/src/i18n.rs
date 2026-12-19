@@ -283,6 +283,18 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Zip Archive" => "Zip 压缩包",
         "Show Plugins Folder" => "显示插件文件夹",
         "Check for Updates" => "检查更新",
+        "Check for Updates…" => "检查更新…",
+        "Check for Updates Automatically" => "自动检查更新",
+        "Check for a new version once a day" => "每天检查一次是否有新版本",
+        "Download and Install Automatically" => "自动下载并安装",
+        "Download new versions in the background, to take effect the next time the app opens" => {
+            "在后台下载新版本，下次打开时生效"
+        }
+        "Updates" => "更新",
+        "just now" => "刚刚",
+        "a minute ago" => "1 分钟前",
+        "an hour ago" => "1 小时前",
+        "yesterday" => "昨天",
         "Show Folder" => "显示文件夹",
         "Up to date" => "已是最新",
         "Checking for updates…" => "正在检查更新…",
@@ -299,6 +311,35 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
             "它的文件夹会移到废纸篓。它的设置会保留，以便再次安装时使用。"
         }
         _ => key,
+    }
+}
+
+/// The updates row's description, as `Tf("Check for a new version once a
+/// day. Last checked: %s", ...)` writes it.
+pub fn last_checked(language: Language, ago: &str) -> String {
+    if language == Language::Chinese {
+        format!("每天检查一次是否有新版本；上次检查：{ago}")
+    } else {
+        format!("Check for a new version once a day. Last checked: {ago}")
+    }
+}
+
+/// The current version row, as `Tf("Current Version %s", version)` writes it.
+pub fn current_version(language: Language, version: &str) -> String {
+    if language == Language::Chinese {
+        format!("当前版本 {version}")
+    } else {
+        format!("Current Version {version}")
+    }
+}
+
+/// What the version row says when a check found a newer version, as the
+/// updater's window names it.
+pub fn update_available(language: Language, version: &str) -> String {
+    if language == Language::Chinese {
+        format!("有可用的更新 {version}")
+    } else {
+        format!("Update {version} is available")
     }
 }
 

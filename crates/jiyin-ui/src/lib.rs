@@ -19,6 +19,7 @@ mod settings_window;
 mod sidebar;
 mod skeleton;
 mod song_menu;
+mod updates;
 
 pub use app_view::AppView;
 pub use app_view::save_session;
@@ -70,6 +71,7 @@ pub fn tray_labels(
         previous: i18n::tr(language, "Previous").to_string(),
         like: i18n::tr(language, "Like/Unlike").to_string(),
         settings: i18n::tr(language, "Settings…").to_string(),
+        check_updates: i18n::tr(language, "Check for Updates…").to_string(),
         quit: if chinese {
             format!("退出{name}")
         } else {
