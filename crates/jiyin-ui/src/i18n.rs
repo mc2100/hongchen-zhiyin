@@ -9,6 +9,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         return key;
     }
     match key {
+        "Back" => "返回",
+        "Forward" => "前进",
         "Settings" => "设置",
         "Settings…" => "设置…",
         "General" => "通用",

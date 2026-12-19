@@ -2864,6 +2864,16 @@ impl AppView {
             }
         } else if !mods.control && !mods.platform && !mods.alt {
             match key {
+                // The browser keys of keyboards that have them, as MyGo's
+                // `KeyBack` and `KeyForward` take them.
+                "browserback" | "browser-back" | "go-back" => {
+                    self.back(cx);
+                    true
+                }
+                "browserforward" | "browser-forward" | "go-forward" => {
+                    self.go_forward(cx);
+                    true
+                }
                 "space" if !typing => {
                     self.player.toggle_play();
                     true
@@ -4718,8 +4728,14 @@ impl AppView {
         !self.forward.is_empty()
     }
 
-    /// Goes to the page before, as a back button does.
+    /// Goes to the page before, as a back button does, or closes Now Playing
+    /// first, which covers the pages, as `back` in `ui_main.go` does.
     pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.now_playing {
+            self.now_playing = false;
+            cx.notify();
+            return;
+        }
         let Some(previous) = self.history.pop() else {
             return;
         };
@@ -4858,6 +4874,7 @@ impl AppView {
         let Some(next) = self.forward.pop() else {
             return;
         };
+        self.now_playing = false;
         self.history.push(std::mem::replace(&mut self.route, next));
         self.after_navigate(cx);
     }
@@ -5780,6 +5797,16 @@ impl Render for AppView {
                     cx.stop_propagation();
                 }
             }))
+            // The side buttons of a mouse go back and forward, as `back` and
+            // `goForward` in `ui_main.go` do.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|view, _, _, cx| view.back(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|view, _, _, cx| view.go_forward(cx)),
+            )
             .child(
                 h_flex()
                     .flex_1()
@@ -6448,6 +6475,7 @@ fn page_top(view: &AppView, window: &mut Window, cx: &mut Context<AppView>) -> A
                 Button::new("back")
                     .ghost()
                     .icon(IconName::ArrowLeft)
+                    .accessibility_label(view.t("Back"))
                     .on_click(cx.listener(|view, _, _, cx| view.back(cx))),
             )
         })
@@ -6456,6 +6484,7 @@ fn page_top(view: &AppView, window: &mut Window, cx: &mut Context<AppView>) -> A
                 Button::new("forward")
                     .ghost()
                     .icon(IconName::ArrowRight)
+                    .accessibility_label(view.t("Forward"))
                     .on_click(cx.listener(|view, _, _, cx| view.go_forward(cx))),
             )
         })
