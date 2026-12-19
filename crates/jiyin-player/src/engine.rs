@@ -172,6 +172,7 @@ pub(crate) struct Engine {
     error: String,
     volume: f32,
     gain: f32,
+    stream: Option<Stream>,
     pending: Duration,
     lyrics: Option<Arc<Vec<Line>>>,
     lyrics_loaded: bool,
@@ -223,6 +224,7 @@ impl Engine {
             error: String::new(),
             volume: 0.8,
             gain: 1.0,
+            stream: None,
             pending: Duration::ZERO,
             lyrics: None,
             lyrics_loaded: false,
@@ -429,6 +431,7 @@ impl Engine {
                 }
                 let Some(out) = &self.out else { return };
                 self.gain = norm_gain(&loaded.stream);
+                self.stream = Some(loaded.stream);
                 self.mode = Mode::Local;
                 out.append(loaded.decoder);
                 self.apply_gain();
@@ -495,6 +498,7 @@ impl Engine {
         self.pending = from;
         self.lyrics = None;
         self.lyrics_loaded = false;
+        self.stream = None;
         self.recorded.clear();
         self.refresh_order();
         self.sync();
@@ -1181,6 +1185,7 @@ impl Engine {
         snapshot.lyrics = self.lyrics.clone();
         snapshot.lyrics_loaded = self.lyrics_loaded;
         snapshot.radio = self.radio.as_ref().map(|r| r.name.clone()).unwrap_or_default();
+        snapshot.stream = self.stream.clone();
     }
 }
 

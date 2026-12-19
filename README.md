@@ -199,3 +199,6 @@ derivative work and is distributed under the same license.
 - M45: where the volume was left — the volume is kept in settings.json as `volume` (0.8 by default, as MyGo's
   settings.Volume is), put back into the player at startup, and kept again whenever it is dragged or scrolled in the
   player bar or Now Playing or muted and unmuted there — done.
+- M46: the lossless badge — Now Playing's time row stands a small gold "Lossless" badge between how far the song has gone and how
+  far it has left while the stream playing is lossless, by its source's word or a FLAC or WAV stream, as MyGo's
+  `isLossless` and `qualityBadge` in `ui_nowplaying.go` do, and takes it away while the next song loads — done.

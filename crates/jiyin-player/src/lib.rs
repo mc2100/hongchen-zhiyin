@@ -61,6 +61,8 @@ pub struct Snapshot {
     pub lyrics_loaded: bool,
     /// The name of the radio playing, or "".
     pub radio: String,
+    /// The stream the song playing came from, for its quality.
+    pub stream: Option<jiyin_core::Stream>,
 }
 
 /// Where playback was left, to pick up again.

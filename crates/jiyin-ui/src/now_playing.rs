@@ -336,6 +336,10 @@ fn body(
                         .child(crate::clock(position.as_millis() as i64)),
                 )
                 .child(div().flex_1())
+                .children(
+                    is_lossless(snapshot.stream.as_ref()).then(|| quality_badge(lang)),
+                )
+                .child(div().flex_1())
                 .child(
                     div()
                         .text_size(px(11.))
@@ -1112,6 +1116,38 @@ fn comment_row(
                     )
                 }),
         )
+        .into_any_element()
+}
+
+/// Whether a stream is lossless, as `isLossless` in `ui_nowplaying.go` asks:
+/// what its source says it is, or a format that has no loss to speak of.
+fn is_lossless(stream: Option<&jiyin_core::Stream>) -> bool {
+    stream.is_some_and(|stream| {
+        stream.quality.as_deref() == Some("lossless")
+            || stream.kind == "flac"
+            || stream.kind == "wav"
+    })
+}
+
+/// Marks a lossless stream, as it plays, as `qualityBadge` in
+/// `ui_nowplaying.go` draws it.
+fn quality_badge(lang: Language) -> AnyElement {
+    let gold = Hsla::from(Rgba {
+        r: 0xf5 as f32 / 255.0,
+        g: 0xd5 as f32 / 255.0,
+        b: 0x8a as f32 / 255.0,
+        a: 1.0,
+    });
+    div()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(gold.opacity(0.55))
+        .text_size(px(9.5))
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_color(gold)
+        .child(i18n::tr(lang, "Lossless"))
         .into_any_element()
 }
 
