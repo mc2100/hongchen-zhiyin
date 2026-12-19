@@ -792,7 +792,7 @@ fn feature_card(
     has_rest: bool,
     view: &AppView,
     width: f32,
-    _theme: &Theme,
+    theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     const HEIGHT: f32 = 212.;
@@ -887,22 +887,84 @@ fn feature_card(
     .left_0()
     .size_full();
 
-    let play_label = if playing {
-        view.t("Pause")
-    } else if ours {
+    let play_label = if ours {
         view.t("Resume")
     } else {
         view.t("Play")
     };
-    let play_icon = if playing {
-        IconName::Pause
+    let ink = crate::sidebar::ink(0x1d, 0x1d, 0x1f, 1.0);
+    let play_group = SharedString::from("daily-play-group");
+    // While the card's songs play, its icon is the equalizer and its label
+    // says Playing; under the pointer, and when paused, it is the pause or
+    // play mark and says how it acts, as `dailyPlayButton` in `ui_daily.go`
+    // does.
+    let play_glyph: AnyElement = if playing {
+        div()
+            .relative()
+            .size(px(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .group_hover(play_group.clone(), |bars| bars.opacity(0.))
+                    .child(crate::bars::view(
+                        view.daily_bars(),
+                        14.,
+                        13.,
+                        theme.accent,
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.)
+                    .group_hover(play_group.clone(), |icon| icon.opacity(1.))
+                    .child(Icon::new(IconName::Pause).size(px(14.)).text_color(ink)),
+            )
+            .into_any_element()
     } else {
-        IconName::Play
+        div()
+            .size(px(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(IconName::Play).size(px(14.)).text_color(ink))
+            .into_any_element()
+    };
+    let play_text: AnyElement = if playing {
+        div()
+            .relative()
+            .child(
+                div()
+                    .group_hover(play_group.clone(), |label| label.opacity(0.))
+                    .child(view.t("Playing")),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .opacity(0.)
+                    .group_hover(play_group.clone(), |label| label.opacity(1.))
+                    .child(view.t("Pause")),
+            )
+            .into_any_element()
+    } else {
+        div().child(play_label).into_any_element()
     };
     let queue = songs.clone();
     let play_index = first_playable(songs);
     let play_button = div()
         .id("daily-play")
+        .group(play_group.clone())
         .h(px(38.))
         .min_w(px(112.))
         .px(px(20.))
@@ -926,17 +988,13 @@ fn feature_card(
             }
             cx.notify();
         }))
-        .child(
-            Icon::new(play_icon)
-                .size(px(14.))
-                .text_color(crate::sidebar::ink(0x1d, 0x1d, 0x1f, 1.0)),
-        )
+        .child(play_glyph)
         .child(
             div()
                 .text_size(px(14.))
                 .font_semibold()
-                .text_color(crate::sidebar::ink(0x1d, 0x1d, 0x1f, 1.0))
-                .child(play_label),
+                .text_color(ink)
+                .child(play_text),
         );
 
     let left = v_flex()
@@ -1803,37 +1861,49 @@ fn track_row(
         .child(
             div()
                 .w(px(26.))
+                .h(px(14.))
                 .flex()
+                .items_center()
                 .justify_center()
                 .relative()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(faint)
-                        .when(show_play, |number| {
-                            number.group_hover(group.clone(), |number| number.opacity(0.))
-                        })
-                        .child((index + 1).to_string()),
-                )
-                .when(show_play, |cell| {
+                .when(current, |cell| {
+                    cell.child(crate::bars::view(
+                        view.row_bars(),
+                        16.,
+                        14.,
+                        theme.primary,
+                    ))
+                })
+                .when(!current, |cell| {
                     cell.child(
                         div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .opacity(0.)
-                            .group_hover(group.clone(), |icon| icon.opacity(1.))
-                            .child(
-                                Icon::new(IconName::Play)
-                                    .size(px(13.))
-                                    .text_color(theme.foreground),
-                            ),
+                            .text_size(px(13.))
+                            .text_color(faint)
+                            .when(show_play, |number| {
+                                number.group_hover(group.clone(), |number| number.opacity(0.))
+                            })
+                            .child((index + 1).to_string()),
                     )
+                    .when(show_play, |cell| {
+                        cell.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(0.)
+                                .group_hover(group.clone(), |icon| icon.opacity(1.))
+                                .child(
+                                    Icon::new(IconName::Play)
+                                        .size(px(13.))
+                                        .text_color(theme.foreground),
+                                ),
+                        )
+                    })
                 }),
         )
         .when(covers, |row| {

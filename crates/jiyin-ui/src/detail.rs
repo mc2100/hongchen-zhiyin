@@ -1021,6 +1021,14 @@ fn episode_list(
                                 }),
                         ),
                 )
+                .when(current, |row| {
+                    row.child(crate::bars::view(
+                        view.row_bars(),
+                        16.,
+                        14.,
+                        theme.primary,
+                    ))
+                })
                 .child(
                     div()
                         .size(px(32.))

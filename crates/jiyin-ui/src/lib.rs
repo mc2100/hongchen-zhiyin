@@ -7,6 +7,7 @@
 
 mod app_view;
 mod artwork;
+mod bars;
 mod detail;
 mod home;
 mod i18n;

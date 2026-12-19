@@ -382,6 +382,11 @@ pub struct AppView {
     /// Whether the page has content under its top strip and its player bar,
     /// as `underTop` and `underBottom` in `ui_main.go` know them.
     scroll_edges: (bool, bool),
+    /// The equalizers smoothed between frames for the rows and episodes,
+    /// and for the daily card's play button, as `rowBars` and `dailyBars`
+    /// in MyGo's app hold them.
+    row_bars: crate::bars::BarState,
+    daily_bars: crate::bars::BarState,
     pub(crate) plugin_scroll_anchor: ScrollAnchor,
     pub(crate) plugin_marked: Option<String>,
     pub(crate) plugin_reveal: bool,
@@ -675,8 +680,11 @@ impl AppView {
                         view.scroll_edges = edges;
                         cx.notify();
                     }
+                    let bars_active = view.row_bars.active() || view.daily_bars.active();
                     interval = if burst_active
                         || backdrop_fading
+                        || snapshot.playing
+                        || bars_active
                         || (snapshot.playing
                             && (view.settings.smoke
                                 || (view.now_playing
@@ -687,7 +695,9 @@ impl AppView {
                                         || view.settings.fog_backdrop))
                                 || daily_spinning))
                     {
-                        Duration::from_millis(50)
+                        // While the equalizers dance, 24 frames a second, as
+                        // `AnimationFrameRate(24)` asks in `ui_pages.go`.
+                        Duration::from_millis(41)
                     } else {
                         Duration::from_millis(250)
                     };
@@ -880,6 +890,8 @@ impl AppView {
             scrolled: Some(Route::Home),
             nav_scroll: ScrollHandle::new(),
             scroll_edges: (false, false),
+            row_bars: crate::bars::BarState::default(),
+            daily_bars: crate::bars::BarState::default(),
             plugin_scroll_anchor,
             plugin_marked: None,
             plugin_reveal: false,
@@ -4745,6 +4757,23 @@ impl AppView {
         cx.notify();
     }
 
+    /// Steps the equalizers toward the spectrum of what plays, and tells
+    /// what a row or the daily card's button draws.
+    pub(crate) fn row_bars(&self) -> [f32; crate::bars::BARS] {
+        self.row_bars.levels()
+    }
+
+    pub(crate) fn daily_bars(&self) -> [f32; crate::bars::BARS] {
+        self.daily_bars.levels()
+    }
+
+    fn step_bars(&mut self) {
+        let (levels, live) = self.player.levels();
+        let now = std::time::Instant::now();
+        self.row_bars.step(now, levels, live);
+        self.daily_bars.step(now, levels, live);
+    }
+
     /// Whether the page shows content under its top strip and player bar, as
     /// the `pageScroll` watch in `ui_main.go` tells `underTop` and
     /// `underBottom`.
@@ -5831,6 +5860,7 @@ impl Render for AppView {
                 self.adopt_plugin(&id, window, cx);
             }
         }
+        self.step_bars();
         let theme = cx.theme().clone();
         // Once Now Playing covers the window all the way, the page and the
         // sidebar under it are not built, and show again where they were
