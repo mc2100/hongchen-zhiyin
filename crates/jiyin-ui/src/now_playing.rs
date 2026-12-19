@@ -121,7 +121,7 @@ fn cover_backdrop(image: Option<&str>) -> AnyElement {
         ));
     if let Some(url) = image.filter(|url| !url.is_empty()) {
         stack = stack.child(
-            img(crate::artwork(url))
+            img(crate::artwork(url, 600))
                 .absolute()
                 .top(px(0.))
                 .left(px(0.))
@@ -759,7 +759,7 @@ fn cover_box(
 ) -> AnyElement {
     match style {
         PlayerStyle::Cover => match image {
-            Some(url) => img(crate::artwork(&url))
+            Some(url) => img(crate::artwork(&url, 600))
                 .size(px(size))
                 .rounded(px(16.))
                 .into_any_element(),
@@ -805,7 +805,7 @@ fn vinyl_cover(image: Option<String>, size: f32, snapshot: &Snapshot) -> AnyElem
         0.0
     };
     let art = match image {
-        Some(url) => img(crate::artwork(&url))
+        Some(url) => img(crate::artwork(&url, 600))
             .size(px(label))
             .rounded_full()
             .into_any_element(),
@@ -957,7 +957,7 @@ fn cassette_cover(image: Option<String>, title: &str, size: f32, position: Durat
     let spin = (position.as_secs_f32() * 150.0) % 360.0;
     let thumb = label_h * 0.68;
     let art = match image {
-        Some(url) => img(crate::artwork(&url))
+        Some(url) => img(crate::artwork(&url, 600))
             .size(px(thumb))
             .rounded(px(3.))
             .into_any_element(),
@@ -1736,7 +1736,7 @@ fn comment_row(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(crate::artwork(url))
+        Some(url) => img(crate::artwork(url, 96))
             .size(px(34.))
             .flex_shrink_0()
             .rounded_full()
@@ -2130,7 +2130,7 @@ fn quiet_card(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(crate::artwork(url))
+        Some(url) => img(crate::artwork(url, 96))
             .size(px(22.))
             .flex_shrink_0()
             .rounded_full()
@@ -2765,7 +2765,7 @@ fn stage_bar(
         .and_then(|track| track.album.image_url.clone())
         .filter(|url| !url.is_empty());
     let picture = match image {
-        Some(url) => img(crate::artwork(&url))
+        Some(url) => img(crate::artwork(&url, 96))
             .size(px(44.))
             .rounded(px(8.))
             .into_any_element(),
@@ -3098,7 +3098,7 @@ fn wall_song(
         .and_then(|track| track.album.image_url.clone())
         .filter(|url| !url.is_empty())
         .map(|url| {
-            img(crate::artwork(&url))
+            img(crate::artwork(&url, 600))
                 .size(px(cover))
                 .rounded(px(16.))
                 .into_any_element()
@@ -3264,7 +3264,7 @@ fn wall_tile(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(crate::artwork(url))
+        Some(url) => img(crate::artwork(url, 400))
             .size(px(WALL_TILE))
             .rounded(px(12.))
             .into_any_element(),
@@ -3399,7 +3399,7 @@ fn queue_row(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(crate::artwork(url))
+        Some(url) => img(crate::artwork(url, 96))
             .size(px(42.))
             .rounded(px(7.))
             .into_any_element(),

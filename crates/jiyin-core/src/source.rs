@@ -33,6 +33,13 @@ pub trait Source: Send + Sync {
     /// starting anything.
     fn can(&self, what: &str) -> bool;
 
+    /// The headers to fetch the picture at `url` with, of the plugin's
+    /// `requestHeaders` for images, as `HeadersFor(u, KindImage)` in
+    /// `plugin.go` answers: none for a source that asks for no headers.
+    fn image_headers(&self, _url: &str) -> Option<HashMap<String, String>> {
+        None
+    }
+
     fn setting(&self, _key: &str) -> String {
         String::new()
     }

@@ -609,7 +609,7 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
 /// A listener's picture, round, or a face's room where there is none.
 fn avatar(url: Option<&str>, size: f32, theme: &Theme) -> AnyElement {
     match url.filter(|url| !url.is_empty()) {
-        Some(url) => img(crate::artwork(url))
+        Some(url) => img(crate::artwork(url, 96))
             .size(px(size))
             .flex_shrink_0()
             .rounded_full()
@@ -958,7 +958,7 @@ fn playlist_list(
             None
         };
         let cover = match image.as_deref().filter(|url| !url.is_empty()) {
-            Some(url) => img(crate::artwork(url))
+            Some(url) => img(crate::artwork(url, 96))
                 .size(px(22.))
                 .rounded(px(5.))
                 .into_any_element(),

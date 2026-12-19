@@ -233,7 +233,7 @@ fn track_info(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(artwork(url))
+        Some(url) => img(artwork(url, 96))
             .size(px(48.))
             .rounded(px(8.))
             .into_any_element(),

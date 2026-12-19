@@ -353,6 +353,11 @@ impl Source for Plugin {
         self.exports.contains(what)
     }
 
+    fn image_headers(&self, url: &str) -> Option<HashMap<String, String>> {
+        let url = url::Url::parse(url).ok()?;
+        self.headers_for(&url, crate::headers::KIND_IMAGE)
+    }
+
     fn setting(&self, key: &str) -> String {
         self.shared
             .lock()

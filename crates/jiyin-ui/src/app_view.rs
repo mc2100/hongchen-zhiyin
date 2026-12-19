@@ -435,6 +435,8 @@ impl AppView {
         let session_path = data_dir.join("session.json");
         let saved_session = restore_session(&player, &session_path);
         let settings = Settings::load(&data_dir);
+        crate::artwork::init(data_dir.join("artwork"));
+        crate::artwork::set_sources(&sources, &settings.disabled_plugins);
         let lang = settings.language.resolved(system_language);
         player.set_quality(settings.quality.level());
         player.set_normalize(settings.normalize);
@@ -576,6 +578,7 @@ impl AppView {
             // window four times a second for nothing.
             let mut drawn: Option<(u64, bool, i32, bool, bool, String, bool)> = None;
             let mut interval = Duration::from_millis(250);
+            let mut art_seen = crate::artwork::generation();
             loop {
                 cx.background_executor().timer(interval).await;
                 let alive = this.update(cx, |view, cx| {
@@ -655,6 +658,13 @@ impl AppView {
                             .unwrap_or_default(),
                         view.like_burst.is_some(),
                     );
+                    // A cover that landed draws again, in place of its
+                    // placeholder note.
+                    let art = crate::artwork::generation();
+                    if art != art_seen {
+                        art_seen = art;
+                        cx.notify();
+                    }
                     if drawn.as_ref() != Some(&now) {
                         drawn = Some(now);
                         cx.notify();
@@ -2300,6 +2310,8 @@ impl AppView {
                 }
             }
         }
+        // A plugin turned off asks for no headers with its covers either.
+        crate::artwork::set_sources(&self.sources, &self.settings.disabled_plugins);
         cx.notify();
     }
 

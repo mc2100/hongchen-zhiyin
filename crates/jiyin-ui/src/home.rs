@@ -654,7 +654,7 @@ fn browse_header(
                 .flex_shrink_0()
                 .rounded_full()
                 .shadow_lg()
-                .child(img(crate::artwork(url)).size_full().rounded_full()),
+                .child(img(crate::artwork(url, 600)).size_full().rounded_full()),
         )
         .child(
             v_flex()
@@ -1122,7 +1122,7 @@ fn feature_card(
                         .blur_radius(px(22.))
                         .spread_radius(px(-6.))])
                     .child(match cover {
-                        Some(url) => img(crate::artwork(&url))
+                        Some(url) => img(crate::artwork(&url, 600))
                             .size_full()
                             .rounded(px(10.))
                             .into_any_element(),
@@ -1173,7 +1173,7 @@ fn feature_card(
                 .size(px(RECORD_SIZE * 0.42))
                 .rounded_full()
                 .overflow_hidden()
-                .child(img(crate::artwork(&url)).size_full().rounded_full())
+                .child(img(crate::artwork(&url, 240)).size_full().rounded_full())
                 .into_any_element(),
             None => div()
                 .size(px(RECORD_SIZE * 0.42))
@@ -1221,7 +1221,7 @@ fn feature_card(
                     .blur_radius(px(30.))
                     .spread_radius(px(-8.))])
                 .child(match &cover {
-                    Some(url) => img(crate::artwork(url))
+                    Some(url) => img(crate::artwork(url, 600))
                         .size_full()
                         .rounded(px(12.))
                         .into_any_element(),
@@ -1614,7 +1614,7 @@ pub(crate) fn card(
 ) -> AnyElement {
     let group = SharedString::from(format!("card-{id}"));
     let artwork = match image {
-        Some(url) if !url.is_empty() => img(artwork(url))
+        Some(url) if !url.is_empty() => img(artwork(url, 400))
             .size_full()
             .when(round, |picture| picture.rounded_full())
             .when(!round, |picture| picture.rounded(px(10.)))
@@ -1838,7 +1838,7 @@ fn track_row(
         )
         .when(covers, |row| {
             row.child(match cover.as_deref().filter(|url| !url.is_empty()) {
-                Some(url) => img(artwork(url))
+                Some(url) => img(artwork(url, 96))
                     .size(px(38.))
                     .rounded(px(6.))
                     .into_any_element(),

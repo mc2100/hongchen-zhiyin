@@ -506,3 +506,12 @@ derivative work and is distributed under the same license.
   Download Update for a newer version found by hand, Install Update once it is downloaded
   (which runs the installer and quits), or Open Release Page where a release has no Windows
   installer — done.
+
+- M98: cover pipeline as `artCache` in `artwork.go`, `SizedImage` and `Fetch` in `fetch.go`,
+  and `headerPlugins.image` in `request_headers.go` have them: `{size}` and escaped
+  `%7Bsize%7D` are filled in with the size a cover shows at (600 for large covers and Now
+  Playing, 400 for cards, 240 for the record's label, 96 for rows and avatars, defaulting to
+  600), remote pictures are fetched off the UI thread with the plugin `requestHeaders` for
+  images (only for their hosts, dropped on a redirect elsewhere) and kept under the app's
+  `artwork` folder so the same cover is fetched once; while a cover loads or fails, or where a
+  song has none, a quiet music note shows in its place — done.

@@ -416,7 +416,7 @@ pub fn stations(
             .filter(|url| !url.is_empty())
     };
     let artwork: AnyElement = match cover_url {
-        Some(url) => img(crate::artwork(url))
+        Some(url) => img(crate::artwork(url, 600))
             .size(px(232.))
             .rounded(px(16.))
             .into_any_element(),
@@ -733,7 +733,7 @@ pub fn show(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(crate::artwork(url))
+        Some(url) => img(crate::artwork(url, 600))
             .size_full()
             .rounded(px(14.))
             .into_any_element(),
@@ -956,7 +956,7 @@ fn episode_list(
                 .filter(|url| !url.is_empty())
                 .or_else(|| show.image_url.as_deref().filter(|url| !url.is_empty()));
             let artwork: AnyElement = match cover {
-                Some(url) => img(crate::artwork(url))
+                Some(url) => img(crate::artwork(url, 96))
                     .size(px(40.))
                     .rounded(px(6.))
                     .into_any_element(),
@@ -1356,7 +1356,7 @@ fn detail_header(
     theme: &Theme,
 ) -> AnyElement {
     let artwork = match image {
-        Some(url) if !url.is_empty() => img(crate::artwork(url))
+        Some(url) if !url.is_empty() => img(crate::artwork(url, 600))
             .size_full()
             .when(round, |picture| picture.rounded_full())
             .when(!round, |picture| picture.rounded(px(14.)))

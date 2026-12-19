@@ -6,6 +6,7 @@
 //! settings a source asks for, which is how a plugin is set up.
 
 mod app_view;
+mod artwork;
 mod detail;
 mod home;
 mod i18n;
@@ -22,6 +23,7 @@ mod song_menu;
 mod updates;
 pub use updates::take_pending_update;
 
+pub(crate) use artwork::artwork;
 pub use app_view::AppView;
 pub use app_view::save_session;
 pub(crate) use app_view::{first_playable, PageData};
@@ -124,19 +126,6 @@ pub(crate) fn clock(milliseconds: i64) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
-}
-
-/// A picture's image source: a path for what is on this machine, a URL for
-/// what a source serves.
-pub(crate) fn artwork(url: &str) -> ImageSource {
-    if let Ok(parsed) = url::Url::parse(url) {
-        if parsed.scheme() == "file" {
-            if let Ok(path) = parsed.to_file_path() {
-                return ImageSource::from(path);
-            }
-        }
-    }
-    ImageSource::from(url.to_string())
 }
 
 /// Which page the content shows.
