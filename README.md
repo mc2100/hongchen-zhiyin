@@ -103,3 +103,6 @@ derivative work and is distributed under the same license.
   the pointer and opens their page, with the album linked after them where MyGo shows it, the
   page opening closes Now Playing first, and names a source has no page for stay plain text —
   done.
+- M27: the seek bars thicken under the pointer — the progress bar in the player bar and the
+  scrubber under Now Playing's cover grow from 4 to 6 high while the pointer is on them and show
+  MyGo's 12-wide knob in the fill's colour with its shadow at the playhead — done.

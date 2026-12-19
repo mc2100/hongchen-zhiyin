@@ -344,8 +344,10 @@ pub(crate) fn scrubber_on_dark(
     let down_bounds = bounds.clone();
     let move_bounds = bounds.clone();
     let paint_bounds = bounds;
+    let group = SharedString::from("np-scrub-group");
     div()
         .id("np-scrub")
+        .group(group.clone())
         .relative()
         .w_full()
         .h(px(height))
@@ -373,6 +375,7 @@ pub(crate) fn scrubber_on_dark(
                 .h(px(4.))
                 .rounded_full()
                 .bg(track_colour)
+                .group_hover(group.clone(), |bar| bar.h(px(6.)))
                 .child(
                     div()
                         .h_full()
@@ -380,6 +383,23 @@ pub(crate) fn scrubber_on_dark(
                         .bg(fill_colour)
                         .w(relative(ratio)),
                 ),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px((height - 12.) / 2.))
+                .left(relative(ratio))
+                .ml(px(-6.))
+                .size(px(12.))
+                .rounded_full()
+                .bg(fill_colour)
+                .opacity(0.)
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), crate::sidebar::ink(0, 0, 0, 0.3))
+                        .blur_radius(px(3.))
+                        .spread_radius(px(0.)),
+                ])
+                .group_hover(group, |knob| knob.opacity(1.)),
         )
         .child(
             canvas(
@@ -413,6 +433,7 @@ fn progress_bars(
     let down_bounds = bounds.clone();
     let move_bounds = bounds.clone();
     let paint_bounds = bounds;
+    let group = SharedString::from(format!("scrub-{id}-group"));
     h_flex()
         .w_full()
         .gap_2()
@@ -428,6 +449,7 @@ fn progress_bars(
         .child(
             div()
                 .id(id)
+                .group(group.clone())
                 .relative()
                 .flex_1()
                 .h(px(14.))
@@ -455,6 +477,7 @@ fn progress_bars(
                         .h(px(4.))
                         .rounded_full()
                         .bg(track_colour)
+                        .group_hover(group.clone(), |bar| bar.h(px(6.)))
                         .child(
                             div()
                                 .h_full()
@@ -462,6 +485,23 @@ fn progress_bars(
                                 .bg(fill_colour)
                                 .w(relative(ratio)),
                         ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .left(relative(ratio))
+                        .ml(px(-6.))
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(fill_colour)
+                        .opacity(0.)
+                        .shadow(vec![
+                            BoxShadow::new(px(0.), px(1.), crate::sidebar::ink(0, 0, 0, 0.3))
+                                .blur_radius(px(3.))
+                                .spread_radius(px(0.)),
+                        ])
+                        .group_hover(group, |knob| knob.opacity(1.)),
                 )
                 .child(
                     canvas(
