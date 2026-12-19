@@ -615,7 +615,7 @@ fn daily_hsl(hue: f32, saturation: f32, lightness: f32) -> Hsla {
 /// makes them: a deep and a rich shade of its hue, and a bright one to glow,
 /// with the app's red when there is no cover. The cover's tint is not read;
 /// its address chooses the hue, so the same cover always wears the same card.
-fn daily_palette(image: Option<&str>) -> (Hsla, Hsla, Hsla) {
+pub(crate) fn daily_palette(image: Option<&str>) -> (Hsla, Hsla, Hsla) {
     let hue = match image.filter(|url| !url.is_empty()) {
         Some(url) => {
             let mut hash: u32 = 2166136261;

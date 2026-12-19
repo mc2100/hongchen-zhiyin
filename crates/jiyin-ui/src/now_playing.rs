@@ -46,6 +46,59 @@ fn lighten(color: Hsla, amount: f32) -> Hsla {
     })
 }
 
+/// Now Playing's backdrop for the fog experiment, as `settings.Fog` asks: the
+/// cover's deep and rich colors wash the room, and soft blobs of its glow
+/// drift up through them as the song plays, fading as they rise.
+fn fog_backdrop(deep: Hsla, rich: Hsla, glow: Hsla, phase: f32) -> AnyElement {
+    let blobs = canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let w = f32::from(area.size.width);
+            let h = f32::from(area.size.height);
+            let ox = f32::from(area.origin.x);
+            let oy = f32::from(area.origin.y);
+            for i in 0..7 {
+                let seed = i as f32;
+                let x = ox
+                    + w * (0.5 + 0.44 * (phase * (0.09 + seed * 0.021) + seed * 1.7).sin());
+                let rise = (phase * (0.045 + seed * 0.011) + seed * 0.37).rem_euclid(1.);
+                let y = oy + h * (1.08 - 1.02 * rise);
+                let color = if i % 3 == 0 { glow } else { rich };
+                let radius = w.min(h) * (0.20 + 0.045 * (seed % 4.)) * (0.75 + 0.35 * rise);
+                let fade = (1. - rise).powf(1.4);
+                for layer in [1.0, 0.74, 0.5, 0.28] {
+                    fill_circle(
+                        window,
+                        x,
+                        y,
+                        radius * layer,
+                        Hsla {
+                            a: 0.055 * fade,
+                            ..color
+                        },
+                    );
+                }
+            }
+        },
+    )
+    .absolute()
+    .top(px(0.))
+    .left(px(0.))
+    .size_full();
+    div()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .size_full()
+        .bg(linear_gradient(
+            110.,
+            linear_color_stop(Hsla { a: 0.88, ..deep }, 0.),
+            linear_color_stop(Hsla { a: 0.55, ..rich }, 1.),
+        ))
+        .child(blobs)
+        .into_any_element()
+}
+
 /// The room the cover and the pane beside it keep together in, at most.
 const NP_MAX_WIDTH: f32 = 1280.;
 /// How tall the row of tabs is.
@@ -166,12 +219,35 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
             row.child(div().flex_1()).child(stage_style_button(view, cx))
         });
 
+    let background = if view.settings.fog_backdrop && snapshot.track.is_some() {
+        let image = snapshot
+            .track
+            .as_ref()
+            .and_then(|track| track.album.image_url.clone());
+        let (deep, rich, glow) = crate::home::daily_palette(image.as_deref());
+        let phase = if snapshot.playing {
+            snapshot.position.as_secs_f32()
+        } else {
+            0.0
+        };
+        fog_backdrop(deep, rich, glow, phase)
+    } else {
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .bg(ink)
+            .into_any_element()
+    };
+
     div()
         .absolute()
         .top(px(0.))
         .left(px(0.))
         .size_full()
         .bg(ink)
+        .child(background)
         .child(
             v_flex()
                 .size_full()

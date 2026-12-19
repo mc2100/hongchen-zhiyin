@@ -305,3 +305,9 @@ derivative work and is distributed under the same license.
   covers show as a sleeve with the first cover's label on a record that slides out while the songs play
   and whose grooves turn with the song, with ripples and a glow around it; a click opens the rest of
   the section where it has a page — done.
+
+- M63: the Experiments page in the settings window and the fog backdrop, as `ui_settings.go` and
+  `settings.Fog` have them: Fog Backdrop is kept in `settings.json` as `fog` and can be turned on from the
+  settings window or the settings page; while on and a song is playing, Now Playing's dark room becomes
+  fog in its cover's colors, with soft blobs of the cover's glow drifting up and fading as the song
+  goes, redrawn with the playing song — done.

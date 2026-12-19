@@ -304,6 +304,10 @@ pub struct Settings {
         skip_serializing_if = "PlayerStyle::is_cover"
     )]
     pub player_style: PlayerStyle,
+    /// Whether Now Playing's backdrop turns into fog in the cover's colors,
+    /// as `settings.Fog` in `settings.go` keeps it.
+    #[serde(rename = "fog", default)]
+    pub fog_backdrop: bool,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -323,6 +327,7 @@ impl Default for Settings {
             stage_style: StageStyle::Flow,
             stage_sparks: false,
             player_style: PlayerStyle::Cover,
+            fog_backdrop: false,
             path: None,
         }
     }
@@ -569,5 +574,11 @@ mod tests {
         assert!(!json.contains("playerStyle"));
         let json = serde_json::to_string(&vinyl).expect("settings");
         assert!(json.contains(r#""playerStyle":"vinyl""#));
+        // The fog backdrop is off until asked for, and read as MyGo writes it.
+        assert!(!Settings::default().fog_backdrop);
+        let fog: Settings = serde_json::from_str(r#"{"fog":true}"#).expect("settings");
+        assert!(fog.fog_backdrop);
+        let json = serde_json::to_string(&fog).expect("settings");
+        assert!(json.contains(r#""fog":true"#));
     }
 }

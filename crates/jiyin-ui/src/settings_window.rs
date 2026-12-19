@@ -57,6 +57,7 @@ enum PageKind {
     General,
     Playback,
     Cache,
+    Experiments,
     Source(usize),
 }
 
@@ -80,6 +81,7 @@ enum AppSettingKind {
     Normalize,
     Cache,
     ClearCache,
+    FogBackdrop,
 }
 
 /// One of the app's own settings: what it is, what it means, and the words a
@@ -135,6 +137,7 @@ impl SettingsWindow {
             PageKind::General => i18n::tr(lang, "General").to_string(),
             PageKind::Playback => i18n::tr(lang, "Playback").to_string(),
             PageKind::Cache => i18n::tr(lang, "Cache").to_string(),
+            PageKind::Experiments => i18n::tr(lang, "Experiments").to_string(),
             PageKind::Source(_) => String::new(),
         }
     }
@@ -153,6 +156,7 @@ impl SettingsWindow {
             page(PageKind::General),
             page(PageKind::Playback),
             page(PageKind::Cache),
+            page(PageKind::Experiments),
         ];
         for (index, info) in app.infos.iter().enumerate() {
             if info.settings.is_empty() {
@@ -248,6 +252,15 @@ impl SettingsWindow {
                     detail: i18n::tr(lang, "Delete all the songs kept here").to_string(),
                 },
             ],
+            PageKind::Experiments => vec![AppRow {
+                kind: AppSettingKind::FogBackdrop,
+                label: i18n::tr(lang, "Fog Backdrop"),
+                detail: i18n::tr(
+                    lang,
+                    "Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power.",
+                )
+                .to_string(),
+            }],
             PageKind::Source(_) => Vec::new(),
         }
     }
@@ -276,6 +289,7 @@ impl Render for SettingsWindow {
                     PageKind::General => IconName::Settings,
                     PageKind::Playback => IconName::Volume,
                     PageKind::Cache => IconName::Database,
+                    PageKind::Experiments => IconName::FlaskConical,
                     PageKind::Source(_) => IconName::Music,
                 };
                 let theme = theme.clone();
@@ -490,7 +504,7 @@ impl SettingsWindow {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (appearance, language, player_style, quality, hot, normalize, cache, used) = {
+        let (appearance, language, player_style, quality, hot, normalize, cache, used, fog) = {
             let app = self.app.read(cx);
             (
                 app.settings.appearance,
@@ -501,6 +515,7 @@ impl SettingsWindow {
                 app.settings.normalize,
                 app.settings.cache_mb,
                 app.cache_used.unwrap_or(0) > 0,
+                app.settings.fog_backdrop,
             )
         };
         match kind {
@@ -602,6 +617,17 @@ impl SettingsWindow {
                     }))
                     .into_any_element()
             }
+            AppSettingKind::FogBackdrop => {
+                let app = self.app.clone();
+                Button::new("settings-fog-backdrop")
+                    .label(i18n::tr(lang, if fog { "On" } else { "Off" }))
+                    .when(fog, |button| button.primary())
+                    .when(!fog, |button| button.ghost())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        app.update(cx, |view, cx| view.set_fog_backdrop(!fog, cx));
+                    }))
+                    .into_any_element()
+            }
         }
     }
 
@@ -658,7 +684,12 @@ impl SettingsWindow {
         let mut groups: Vec<AnyElement> = Vec::new();
         // The app's own pages, each searched as a whole when its name matches,
         // as `settingsGroup` in `ui_settings.go` draws them.
-        for kind in [PageKind::General, PageKind::Playback, PageKind::Cache] {
+        for kind in [
+            PageKind::General,
+            PageKind::Playback,
+            PageKind::Cache,
+            PageKind::Experiments,
+        ] {
             let title = Self::page_title(kind, lang);
             let all = Self::matches(query, &[title.as_str()]);
             let rows: Vec<AnyElement> = self

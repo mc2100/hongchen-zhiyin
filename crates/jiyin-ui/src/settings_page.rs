@@ -88,6 +88,20 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
             theme,
         ));
     }
+    {
+        let on = view.settings.fog_backdrop;
+        children.push(section(
+            view.t("Fog Backdrop"),
+            view.t("Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power."),
+            Button::new("fog-backdrop")
+                .label(if on { view.t("On") } else { view.t("Off") })
+                .when(on, |button| button.primary())
+                .when(!on, |button| button.ghost())
+                .on_click(cx.listener(move |view, _, _, cx| view.set_fog_backdrop(!on, cx)))
+                .into_any_element(),
+            theme,
+        ));
+    }
     if !view.settings_error.is_empty() {
         children.push(
             div()

@@ -446,7 +446,8 @@ impl AppView {
                         && ((view.now_playing
                             && ((view.now_pane == now_playing::NowPane::Stage
                                 && view.settings.stage_sparks)
-                                || view.settings.player_style != PlayerStyle::Cover))
+                                || view.settings.player_style != PlayerStyle::Cover
+                                || view.settings.fog_backdrop))
                             || daily_spinning)
                     {
                         Duration::from_millis(50)
@@ -1613,6 +1614,17 @@ impl AppView {
     }
 
     /// Takes the listener's choice of hot comments, and keeps it for next run.
+    /// Takes whether Now Playing's backdrop becomes fog in the cover's colors,
+    /// keeps it, as the fog setting in `ui_settings.go` does.
+    pub(crate) fn set_fog_backdrop(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.fog_backdrop == on {
+            return;
+        }
+        self.settings.fog_backdrop = on;
+        self.settings.save();
+        cx.notify();
+    }
+
     pub(crate) fn set_hot_comments(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings.hot_comments == on {
             return;

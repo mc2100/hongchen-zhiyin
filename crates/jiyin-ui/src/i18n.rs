@@ -109,6 +109,11 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "System" => "跟随系统",
         "Light" => "浅色",
         "Dark" => "深色",
+        "Experiments" => "实验性功能",
+        "Fog Backdrop" => "烟雾背景",
+        "Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power." => {
+            "播放页的背景化作封面色调的烟雾，缓缓升起，随低音起伏；仍在打磨，会多用一些电量"
+        }
         "Language" => "语言",
         "The language the app speaks." => "应用界面使用的语言。",
         "On" => "开",
