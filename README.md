@@ -327,3 +327,8 @@ derivative work and is distributed under the same license.
   it: liking pops a ring out from the heart that swells and thins away, while two rings of seven
   confetti dots in six colors fly out, slowing, shrinking and fading over three quarters of a second;
   the heart also says Like or Unlike for assistive tools — done.
+
+- M67: the wall follows the pointer and sways, as `wallState` and `rowSway` in `ui_wall.go` have it:
+  the covers can be dragged every way with the pointer, the wall staying within its bounds, and a tile
+  let go of after a drag stays a pan rather than playing its song; while music plays, the rows sway
+  gently side to side, neighbours opposite ways, and settle still when it stops — done.

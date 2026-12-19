@@ -2674,15 +2674,35 @@ fn wall(
     // A wall narrower than its room keeps in the middle; a wider one
     // starts at the same edge, and the pointer moves it on.
     let pad = ((width - plane_width) / 2.).max(48.);
+    // While music plays the rows sway gently, side to side, neighbours
+    // opposite ways, settling still when it stops, as `rowSway` in
+    // `ui_wall.go` moves them.
+    let phase = if snapshot.playing {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs_f32())
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
     let mut lines: Vec<AnyElement> = Vec::with_capacity(rows);
     for row in 0..rows {
         let tiles: Vec<AnyElement> = (0..cols)
             .map(|col| row * cols + col)
             .take_while(|&index| index < queue)
-            .map(|index| wall_tile(snapshot, index, player))
+            .map(|index| wall_tile(snapshot, index, player, cx))
             .collect();
+        let sway = if snapshot.playing {
+            36. * (phase * std::f32::consts::TAU / 14.
+                + row as f32 * std::f32::consts::PI)
+                .sin()
+        } else {
+            0.0
+        };
         lines.push(
             h_flex()
+                .relative()
+                .left(px(sway))
                 .flex_shrink_0()
                 .gap(px(WALL_GAP))
                 .children(tiles)
@@ -2702,6 +2722,57 @@ fn wall(
         .pr(px(pad))
         .track_scroll(&view.wall_scroll)
         .overflow_scrollbar()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                let offset = view.wall_scroll.offset();
+                view.wall_drag = Some(crate::app_view::WallDrag {
+                    start_x: f32::from(event.position.x),
+                    start_y: f32::from(event.position.y),
+                    origin_x: f32::from(offset.x),
+                    origin_y: f32::from(offset.y),
+                    moved: false,
+                });
+                view.wall_dragged = false;
+                cx.notify();
+            }),
+        )
+        .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+            if !event.dragging() {
+                return;
+            }
+            let Some(drag) = view.wall_drag else {
+                return;
+            };
+            let dx = f32::from(event.position.x) - drag.start_x;
+            let dy = f32::from(event.position.y) - drag.start_y;
+            if !drag.moved && dx.abs() < 4. && dy.abs() < 4. {
+                return;
+            }
+            if let Some(drag) = view.wall_drag.as_mut() {
+                drag.moved = true;
+            }
+            let max = view.wall_scroll.max_offset();
+            let x = (drag.origin_x + dx).clamp(f32::from(-max.x), 0.);
+            let y = (drag.origin_y + dy).clamp(f32::from(-max.y), 0.);
+            view.wall_scroll.set_offset(Point {
+                x: px(x),
+                y: px(y),
+            });
+            view.wall_dragged = true;
+            cx.notify();
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|view, _: &MouseUpEvent, _, cx| {
+                if let Some(drag) = view.wall_drag.take() {
+                    if !drag.moved {
+                        view.wall_dragged = false;
+                    }
+                    cx.notify();
+                }
+            }),
+        )
         .children(lines);
     // The song the wall shows stays in the middle of it, and the next one
     // takes the last one's place.
@@ -2962,7 +3033,12 @@ fn wall_bar(
 }
 
 /// One cover on the wall: a click plays it, and the one playing is ringed.
-fn wall_tile(snapshot: &Snapshot, index: usize, player: &Player) -> AnyElement {
+fn wall_tile(
+    snapshot: &Snapshot,
+    index: usize,
+    player: &Player,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
     let track = &snapshot.queue[index];
     let playing = playing_index(snapshot) == Some(index);
     let jump = !playing && !track.unavailable;
@@ -3001,11 +3077,17 @@ fn wall_tile(snapshot: &Snapshot, index: usize, player: &Player) -> AnyElement {
         })
         .when(track.unavailable, |tile| tile.opacity(0.4))
         .child(picture)
-        .on_click(move |_, _, _| {
+        .on_click(cx.listener(move |view, _, _, cx| {
+            // A tile let go of after the wall was dragged stays a pan.
+            if view.wall_dragged {
+                view.wall_dragged = false;
+                return;
+            }
             if jump {
                 player.jump(index);
+                cx.notify();
             }
-        })
+        }))
         .into_any_element()
 }
 

@@ -37,6 +37,17 @@ pub(crate) struct CoverDrag {
     pub offset: f32,
 }
 
+/// Where the wall is dragged from, and where it was scrolled to then, as
+/// `wallState` in `ui_wall.go` follows the pointer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WallDrag {
+    pub start_x: f32,
+    pub start_y: f32,
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub moved: bool,
+}
+
 /// A source setting being edited: what the source last held, what is typed
 /// for it now, and whether keeping it is on its way or failed, as
 /// `settingEdit` in `ui_source_settings.go` holds it.
@@ -130,6 +141,11 @@ pub struct AppView {
     /// Where the queue is scrolled, and the row last brought into view.
     pub(crate) queue_scroll: ScrollHandle,
     pub(crate) queue_at: i32,
+    /// Where the wall is dragged from, while the pointer drags it, and
+    /// whether that drag moved it: a tile let go of after a drag stays a
+    /// pan rather than playing its song.
+    pub(crate) wall_drag: Option<WallDrag>,
+    pub(crate) wall_dragged: bool,
     /// What is typed in the search field atop the sidebar.
     pub(crate) search: Entity<InputState>,
     _search_subscription: Subscription,
@@ -462,6 +478,7 @@ impl AppView {
                                 || (view.now_playing
                                     && ((view.now_pane == now_playing::NowPane::Stage
                                         && view.settings.stage_sparks)
+                                        || (view.now_pane == now_playing::NowPane::Wall)
                                         || view.settings.player_style != PlayerStyle::Cover
                                         || view.settings.fog_backdrop))
                                 || daily_spinning))
@@ -531,6 +548,8 @@ impl AppView {
             wall_at: None,
             queue_scroll: ScrollHandle::new(),
             queue_at: -1,
+            wall_drag: None,
+            wall_dragged: false,
             search,
             _search_subscription: subscription,
             search_loading: false,
