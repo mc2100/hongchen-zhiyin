@@ -10,7 +10,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::{
-    Account, AlbumList, AlbumPage, ArtistPage, Browse, Info, Page, Playlist, SearchKind,
+    Account, AlbumList, AlbumPage, ArtistPage, Browse, Comment, Info, Page, Playlist, SearchKind,
     SearchResult, Section, Show, ShowPage, SignInPrompt, Source, SourceErrorKind, Station, Track,
 };
 use jiyin_player::Player;
@@ -206,12 +206,58 @@ pub struct AppView {
     /// The sign-in dialog, when it is open, and which try it shows.
     sign_in: Option<SignInDialog>,
     sign_in_gen: u64,
+    /// The comments of the song or episode Now Playing shows, and what is
+    /// typed for one.
+    pub(crate) comments: CommentState,
+    pub(crate) comment_draft: Entity<InputState>,
+    _comment_subscription: Subscription,
     /// The playlist name dialog, when it is open, and the deletion one.
     naming: Option<NamingDialog>,
     deleting: Option<DeletingDialog>,
     /// What is typed in the playlist name dialog.
     pub(crate) naming_input: Entity<InputState>,
     _naming_subscription: Subscription,
+}
+
+/// The comments of the song or episode Now Playing shows, loaded a page at a
+/// time as they scroll, for a source that has them, as `commentState` in
+/// `ui_comments.go` holds them.
+pub(crate) struct CommentState {
+    /// Whose comments they are: its source and ID.
+    pub(crate) track: String,
+    pub(crate) source: usize,
+    pub(crate) id: String,
+    pub(crate) list: Vec<Comment>,
+    pub(crate) total: i64,
+    pub(crate) more: bool,
+    pub(crate) loaded: bool,
+    pub(crate) loading: bool,
+    pub(crate) err: String,
+    /// Whether the listener's comment is on its way.
+    pub(crate) posting: bool,
+    pub(crate) scroll: ScrollHandle,
+    /// The count the comments' tab shows: the last song's while the next
+    /// one's loads, so that it rolls from one to the other.
+    pub(crate) shown_total: i64,
+}
+
+impl Default for CommentState {
+    fn default() -> Self {
+        Self {
+            track: String::new(),
+            source: 0,
+            id: String::new(),
+            list: Vec::new(),
+            total: 0,
+            more: false,
+            loaded: false,
+            loading: false,
+            err: String::new(),
+            posting: false,
+            scroll: ScrollHandle::new(),
+            shown_total: 0,
+        }
+    }
 }
 
 impl AppView {
@@ -250,6 +296,18 @@ impl AppView {
             |view, _, event, _, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => view.submit_playlist_name(cx),
+                _ => {}
+            },
+        );
+        let comment_draft = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(lang, "Write a comment…"))
+        });
+        let comment_subscription = cx.subscribe_in(
+            &comment_draft,
+            window,
+            |view, _, event, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => view.post_comment(cx),
                 _ => {}
             },
         );
@@ -426,6 +484,9 @@ impl AppView {
             deleting: None,
             naming_input,
             _naming_subscription: naming_subscription,
+            comments: CommentState::default(),
+            comment_draft,
+            _comment_subscription: comment_subscription,
         };
         view.apply_appearance(window, cx);
         view.load_account(cx);
@@ -546,6 +607,26 @@ impl AppView {
             .is_some_and(|source| source.can("signIn"))
             && self.account().is_none()
             && !self.account_unknown()
+    }
+
+    /// Whether the source `index` wants a listener and has none.
+    pub(crate) fn source_signed_out(&self, index: usize) -> bool {
+        let Some(source) = self.sources.get(index) else {
+            return false;
+        };
+        let unknown = source.can("account")
+            && !self.account_asked.get(index).copied().unwrap_or(false);
+        source.can("signIn")
+            && self.accounts.get(index).and_then(|a| a.as_ref()).is_none()
+            && !unknown
+    }
+
+    /// Whether the source of `track` does what's named.
+    pub(crate) fn track_can(&self, track: &Track, what: &str) -> bool {
+        let index = self.source_index(track);
+        self.sources
+            .get(index)
+            .is_some_and(|source| source.can(what))
     }
 
     /// Asks a source who is signed in, as `loadAccount` in `ui_account.go`
@@ -1065,9 +1146,251 @@ impl AppView {
         {
             return true;
         }
+        if self
+            .comment_draft
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return true;
+        }
         self.setting_inputs
             .iter()
             .any(|field| field.input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Makes the comments those of `track`, loading their first page once it
+    /// changed, as `commentsFor` in `ui_comments.go` does.
+    pub(crate) fn comments_for(
+        &mut self,
+        track: &Track,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{}\0{}", track.source.clone().unwrap_or_default(), track.id);
+        if self.comments.track == key {
+            return;
+        }
+        let index = self.source_index(track);
+        let source = self.comments.source;
+        let id = track.id.clone();
+        self.comments = CommentState {
+            track: key,
+            source: index,
+            id,
+            scroll: ScrollHandle::new(),
+            shown_total: if source == index {
+                self.comments.shown_total
+            } else {
+                0
+            },
+            ..CommentState::default()
+        };
+        self.comment_draft
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        if self
+            .sources
+            .get(index)
+            .is_some_and(|source| source.can("comments"))
+        {
+            self.load_comments(cx);
+        }
+        cx.notify();
+    }
+
+    /// Loads the next page of the comments, as `loadComments` in
+    /// `ui_comments.go` does.
+    pub(crate) fn load_comments(&mut self, cx: &mut Context<Self>) {
+        if self.comments.loading {
+            return;
+        }
+        let index = self.comments.source;
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        if !source.can("comments") {
+            return;
+        }
+        let track_key = self.comments.track.clone();
+        let track_id = self.comments.id.clone();
+        let offset = self.comments.list.len() as i64;
+        self.comments.loading = true;
+        self.comments.err.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let answer = cx
+                .background_spawn(async move { source.comments(&track_id, offset) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.comments.track != track_key {
+                    return;
+                }
+                view.comments.loading = false;
+                match answer {
+                    Ok(page) => {
+                        view.comments.loaded = true;
+                        // New comments shift the pages: those already shown
+                        // come again, and are listed once.
+                        for comment in page.comments {
+                            if !view.comments.list.iter().any(|seen| seen.id == comment.id) {
+                                view.comments.list.push(comment);
+                            }
+                        }
+                        view.comments.total = view.comments.total.max(page.total);
+                        let count = view.comments.list.len() as i64;
+                        view.comments.total = view.comments.total.max(count);
+                        view.comments.more = page.more && !view.comments.list.is_empty();
+                    }
+                    Err(error) => {
+                        if error.kind() == SourceErrorKind::SignIn {
+                            view.prompt_sign_in(index, cx);
+                            let name = view
+                                .infos
+                                .get(index)
+                                .map(|info| info.name.clone())
+                                .unwrap_or_default();
+                            view.comments.err = i18n::sign_in_to_see(view.lang, &name);
+                        } else {
+                            let base = view.t("Couldn't load the comments");
+                            let reason = error.reason_text();
+                            view.comments.err = if reason.is_empty() {
+                                base.to_string()
+                            } else {
+                                format!("{base}: {reason}")
+                            };
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The count the comments' tab shows, as `commentCount` in
+    /// `ui_comments.go` answers.
+    pub(crate) fn comment_tab_count(&mut self) -> i64 {
+        let shown = if self.comments.loaded {
+            self.comments.total
+        } else if !self.comments.err.is_empty() {
+            0
+        } else {
+            self.comments.shown_total
+        };
+        self.comments.shown_total = shown;
+        shown
+    }
+
+    /// Likes a comment, or unlikes it, at once in the app and then with the
+    /// source, which may refuse: it goes back then, as `toggleCommentLike` in
+    /// `ui_comments.go` does.
+    pub(crate) fn toggle_comment_like(&mut self, id: String, cx: &mut Context<Self>) {
+        let index = self.comments.source;
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        if !source.can("likeComment") {
+            return;
+        }
+        if self.source_signed_out(index) {
+            self.prompt_sign_in(index, cx);
+            return;
+        }
+        let Some(comment) = self.comments.list.iter().find(|comment| comment.id == id) else {
+            return;
+        };
+        let like = !comment.liked;
+        let track_key = self.comments.track.clone();
+        let track_id = self.comments.id.clone();
+        let set_liked = |view: &mut Self, like: bool| {
+            if let Some(comment) = view.comments.list.iter_mut().find(|c| c.id == id) {
+                comment.liked = like;
+                comment.likes = (comment.likes + if like { 1 } else { -1 }).max(0);
+            }
+        };
+        set_liked(self, like);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent_id = id.clone();
+            let result = cx
+                .background_spawn(async move { source.like_comment(&track_id, &sent_id, like) })
+                .await;
+            this.update(cx, |view, cx| {
+                if result.is_err() && view.comments.track == track_key {
+                    if let Some(comment) = view.comments.list.iter_mut().find(|c| c.id == id) {
+                        comment.liked = !like;
+                        comment.likes = (comment.likes + if like { -1 } else { 1 }).max(0);
+                    }
+                    let message = view.t("That didn't work. Try again later.");
+                    view.toast(message, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Posts what the listener wrote, showing it first of the comments once
+    /// the source took it, as `postComment` in `ui_comments.go` does.
+    pub(crate) fn post_comment(&mut self, cx: &mut Context<Self>) {
+        let text = self.comment_draft.read(cx).value().trim().to_string();
+        if text.is_empty() || self.comments.posting {
+            return;
+        }
+        let index = self.comments.source;
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        if !source.can("postComment") {
+            return;
+        }
+        if self.source_signed_out(index) {
+            self.prompt_sign_in(index, cx);
+            return;
+        }
+        let track_key = self.comments.track.clone();
+        let track_id = self.comments.id.clone();
+        self.comments.posting = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sent_id = track_id.clone();
+            let result = cx
+                .background_spawn(async move { source.post_comment(&sent_id, &text) })
+                .await;
+            this.update_in(cx, |view, window, cx| {
+                if view.comments.track != track_key {
+                    return;
+                }
+                view.comments.posting = false;
+                match result {
+                    Ok(comment) => {
+                        let draft = view.comment_draft.clone();
+                        draft.update(cx, |state, cx| state.set_value("", window, cx));
+                        // A comment with nothing in it is one the source did
+                        // not say back; the list only shows what it said.
+                        if !comment.id.is_empty() {
+                            view.comments.list.insert(0, comment);
+                            view.comments.total += 1;
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        if error.kind() == SourceErrorKind::SignIn {
+                            view.prompt_sign_in(index, cx);
+                        } else {
+                            eprintln!("post comment: {}", error.reason_text());
+                            let message = view.t("Couldn't post your comment. Try again later.");
+                            view.toast(message, cx);
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Likes or unlikes the song playing from the keyboard, saying in a toast
@@ -1102,6 +1425,10 @@ impl AppView {
     ) -> bool {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        if self.sign_in.is_some() && key == "escape" {
+            // The dialog's own handler puts it away.
+            return false;
+        }
         let typing = self.is_typing(window, cx);
         if mods.secondary(cx) && !mods.alt {
             match key {
@@ -1152,7 +1479,7 @@ impl AppView {
                     self.player.next();
                     true
                 }
-                "1" | "2" | "3" | "4" if self.now_playing => {
+                "1" | "2" | "3" | "4" | "5" if self.now_playing => {
                     let number = key.parse::<usize>().unwrap_or(0);
                     let snapshot = self.player.snapshot();
                     let episode = snapshot.track.as_ref().is_some_and(|track| {
@@ -1161,7 +1488,11 @@ impl AppView {
                             .as_deref()
                             .is_some_and(|show| !show.is_empty())
                     });
-                    let panes = now_playing::panes(episode);
+                    let comments = snapshot
+                        .track
+                        .as_ref()
+                        .is_some_and(|track| self.track_can(track, "comments"));
+                    let panes = now_playing::panes(episode, comments);
                     if let Some((pane, _)) = panes.get(number.saturating_sub(1)) {
                         self.now_pane = *pane;
                         cx.notify();
@@ -1963,6 +2294,21 @@ impl AppView {
                 .placeholder(i18n::tr(lang, "Search"))
         });
         self._search_subscription = subscribe_search(&self.search, window, cx);
+        let draft_value = self.comment_draft.read(cx).value().to_string();
+        self.comment_draft = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(draft_value)
+                .placeholder(i18n::tr(lang, "Write a comment…"))
+        });
+        self._comment_subscription = cx.subscribe_in(
+            &self.comment_draft,
+            window,
+            |view, _, event, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => view.post_comment(cx),
+                _ => {}
+            },
+        );
         self.search_focused = false;
         self.search_open = false;
         self.dismiss_suggestions();

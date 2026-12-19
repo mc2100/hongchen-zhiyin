@@ -141,6 +141,16 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         }
         "Continue in the window that opened." => "请在打开的窗口中继续。",
         "Waiting for you to finish signing in…" => "正在等待你完成登录…",
+        "Comments" => "评论",
+        "Write a comment…" => "写评论…",
+        "Post" => "发送",
+        "Like" => "喜欢",
+        "Unlike" => "取消喜欢",
+        "No comments yet" => "还没有评论",
+        "Couldn't load the comments" => "评论加载失败",
+        "Couldn't load. Click to try again." => "加载失败，点按重试",
+        "Couldn't post your comment. Try again later." => "评论发送失败，请稍后再试",
+        "That's all the comments" => "没有更多评论了",
         _ => key,
     }
 }
@@ -267,6 +277,94 @@ pub fn album_count(language: Language, count: usize) -> String {
     } else {
         format!("{count} albums")
     }
+}
+
+/// A count in a short form, as `Count` in `i18n.go` writes it: how many
+/// comments or likes there are.
+pub fn count_short(language: Language, n: i64) -> String {
+    let n = n.max(0);
+    if language == Language::Chinese {
+        if n >= 100_000_000 {
+            return format!("{:.1}亿", n as f64 / 100_000_000.0);
+        }
+        if n >= 10_000 {
+            return format!("{:.1}万", n as f64 / 10_000.0);
+        }
+        return n.to_string();
+    }
+    if n >= 1_000_000_000 {
+        return format!("{:.1}B", n as f64 / 1_000_000_000.0);
+    }
+    if n >= 1_000_000 {
+        return format!("{:.1}M", n as f64 / 1_000_000.0);
+    }
+    if n >= 10_000 {
+        return format!("{:.1}K", n as f64 / 1_000.0);
+    }
+    n.to_string()
+}
+
+/// When something was, as `Ago` in `i18n.go` says it.
+pub fn ago(language: Language, time_ms: i64, now_ms: i64) -> String {
+    let delta = now_ms.saturating_sub(time_ms);
+    let minute = 60_000;
+    let hour = 60 * minute;
+    let day = 24 * hour;
+    let chinese = language == Language::Chinese;
+    if delta < minute {
+        if chinese { "刚刚".into() } else { "just now".into() }
+    } else if delta < 2 * minute {
+        if chinese { "1 分钟前".into() } else { "a minute ago".into() }
+    } else if delta < hour {
+        let n = delta / minute;
+        if chinese { format!("{n} 分钟前") } else { format!("{n} minutes ago") }
+    } else if delta < 2 * hour {
+        if chinese { "1 小时前".into() } else { "an hour ago".into() }
+    } else if delta < day {
+        let n = delta / hour;
+        if chinese { format!("{n} 小时前") } else { format!("{n} hours ago") }
+    } else if delta < 2 * day {
+        if chinese { "昨天".into() } else { "yesterday".into() }
+    } else if delta < 30 * day {
+        let n = delta / day;
+        if chinese { format!("{n} 天前") } else { format!("{n} days ago") }
+    } else {
+        let days = time_ms.div_euclid(day);
+        let (year, month, day_of_month) = civil_from_days(days);
+        let now_year = civil_from_days(now_ms.div_euclid(day)).0;
+        if year == now_year {
+            if chinese {
+                format!("{month}月{day_of_month}日")
+            } else {
+                const MONTHS: [&str; 12] = [
+                    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+                    "Dec",
+                ];
+                format!(
+                    "{} {day_of_month}",
+                    MONTHS.get((month as usize).saturating_sub(1)).copied().unwrap_or("Jan")
+                )
+            }
+        } else {
+            format!("{year:04}-{month:02}-{day_of_month:02}")
+        }
+    }
+}
+
+/// The year, month and day of a count of days since 1970, as the civil
+/// calendar counts them.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
 }
 
 /// A source's own title or count, in the language the app speaks: the local

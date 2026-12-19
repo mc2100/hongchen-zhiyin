@@ -9,6 +9,7 @@ use crate::player_bar;
 use crate::settings::Language;
 use crate::{AppView, TOP_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
@@ -66,6 +67,9 @@ pub(crate) enum NowPane {
     /// What an episode is about, in place of its lyrics: `paneShow` in
     /// `ui_nowplaying.go`.
     Show,
+    /// What listeners say of the song or episode: `paneComments` in
+    /// `ui_nowplaying.go`.
+    Comments,
 }
 
 pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
@@ -123,13 +127,25 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
     } else if view.now_pane == NowPane::Show {
         view.now_pane = NowPane::Lyrics;
     }
+    let can_comments = snapshot
+        .track
+        .as_ref()
+        .is_some_and(|track| view.track_can(track, "comments"));
+    if view.now_pane == NowPane::Comments && !can_comments {
+        view.now_pane = NowPane::Queue;
+    }
+    // Keep the comments loaded for what plays, as a tab shows their count.
+    if let Some(track) = snapshot.track.as_ref() {
+        view.comments_for(track, window, cx);
+    }
+    let comment_count = view.comment_tab_count();
 
     let body = match view.now_pane {
         NowPane::Stage => stage(view, &snapshot, &player, &dark, lang, width, cx),
         NowPane::Wall => wall(
             view, &snapshot, &player, &dark, lang, width, height, window, cx,
         ),
-        NowPane::Lyrics | NowPane::Queue | NowPane::Show => body(
+        NowPane::Lyrics | NowPane::Queue | NowPane::Show | NowPane::Comments => body(
             view, &snapshot, &player, &dark, lang, image, cover, side, pad_x, height, window, cx,
         ),
     };
@@ -141,7 +157,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .h(px(NP_TABS_HEIGHT))
         .gap(px(6.))
         .items_center()
-        .child(pane_tabs(episode, view, cx));
+        .child(pane_tabs(episode, can_comments, comment_count, view, cx));
 
     div()
         .absolute()
@@ -346,6 +362,7 @@ fn body(
         .child(match view.now_pane {
             NowPane::Lyrics => lyrics_pane(view, snapshot, lang, height, window, cx),
             NowPane::Show => show_pane(snapshot, lang),
+            NowPane::Comments => comments_pane(view, theme, lang, cx),
             _ => queue(snapshot, player, lang, view, cx),
         });
 
@@ -639,12 +656,9 @@ fn ratio_at(position: Point<Pixels>, area: Bounds<Pixels>) -> f32 {
 /// The panes Now Playing has, in MyGo's order, as `npTabs` in
 /// `ui_nowplaying.go` lists them: an episode has About and what plays next,
 /// a song the words, the stage, what plays next and the wall.
-pub(crate) fn panes(episode: bool) -> Vec<(NowPane, &'static str)> {
-    if episode {
-        vec![
-            (NowPane::Show, "About"),
-            (NowPane::Queue, "Up Next"),
-        ]
+pub(crate) fn panes(episode: bool, comments: bool) -> Vec<(NowPane, &'static str)> {
+    let mut tabs = if episode {
+        vec![(NowPane::Show, "About"), (NowPane::Queue, "Up Next")]
     } else {
         vec![
             (NowPane::Lyrics, "Lyrics"),
@@ -652,14 +666,33 @@ pub(crate) fn panes(episode: bool) -> Vec<(NowPane, &'static str)> {
             (NowPane::Queue, "Up Next"),
             (NowPane::Wall, "Wall"),
         ]
+    };
+    if comments {
+        tabs.push((NowPane::Comments, "Comments"));
     }
+    tabs
 }
 
-/// The tabs over the panes, in the order `panes` gives them.
-fn pane_tabs(episode: bool, view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
-    let tabs: Vec<(NowPane, &str)> = panes(episode)
+/// The tabs over the panes, in the order `panes` gives them, the comments
+/// carrying the count of what they hold.
+fn pane_tabs(
+    episode: bool,
+    comments: bool,
+    comment_count: i64,
+    view: &AppView,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let lang = view.lang;
+    let tabs: Vec<(NowPane, String)> = panes(episode, comments)
         .into_iter()
-        .map(|(pane, key)| (pane, view.t(key)))
+        .map(|(pane, key)| {
+            let mut label = view.t(key).to_string();
+            if pane == NowPane::Comments && comment_count > 0 {
+                label.push(' ');
+                label.push_str(&i18n::count_short(lang, comment_count));
+            }
+            (pane, label)
+        })
         .collect();
     let hover = white(0.06);
     h_flex()
@@ -716,6 +749,372 @@ fn show_pane(snapshot: &Snapshot, lang: Language) -> AnyElement {
                 .line_height(px(25.5))
                 .text_color(white(0.75))
                 .child(description),
+        )
+        .into_any_element()
+}
+
+/// The comments of what plays: a box to write one where the source takes
+/// them, the list loading a page at a time, and its foot, as `commentsPane`
+/// and `commentRow` in `ui_comments.go` draw them.
+fn comments_pane(
+    view: &mut AppView,
+    theme: &Theme,
+    lang: Language,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let source_index = view.comments.source;
+    let source = view.sources.get(source_index);
+    let can_post = source.is_some_and(|source| source.can("postComment"));
+    let can_like = source.is_some_and(|source| source.can("likeComment"));
+    let has_list = !view.comments.list.is_empty();
+    let loading = view.comments.loading;
+    let loaded = view.comments.loaded;
+    let err = view.comments.err.clone();
+    let more = view.comments.more;
+    let posting = view.comments.posting;
+    let mut column = v_flex().flex_1().min_h_0().w_full().pt(px(4.));
+    if can_post {
+        let draft_empty = view.comment_draft.read(cx).value().trim().is_empty();
+        let disabled = draft_empty || posting;
+        let input = Input::new(&view.comment_draft)
+            .w_full()
+            .text_size(px(13.5));
+        let send = div()
+            .id("comment-post")
+            .h(px(32.))
+            .px(px(14.))
+            .flex_shrink_0()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(white(0.14))
+            .text_color(white(1.0))
+            .text_size(px(13.))
+            .font_semibold()
+            .when(disabled, |button| button.opacity(0.5))
+            .when(!disabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|button| button.bg(white(0.22)))
+                    .on_click(cx.listener(|view, _, _, cx| view.post_comment(cx)))
+            })
+            .child(i18n::tr(lang, "Post"));
+        column = column.child(
+            h_flex()
+                .w_full()
+                .pb(px(8.))
+                .pr(px(8.))
+                .gap(px(8.))
+                .items_center()
+                .child(div().flex_1().min_w_0().child(input))
+                .child(send),
+        );
+    }
+    if has_list {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as i64)
+            .unwrap_or(0);
+        let mut rows: Vec<AnyElement> = view
+            .comments
+            .list
+            .iter()
+            .map(|comment| comment_row(comment, theme, lang, now_ms, can_like, cx))
+            .collect();
+        if loading {
+            rows.push(
+                div()
+                    .h(px(48.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.5))
+                    .text_color(white(0.45))
+                    .child(i18n::tr(lang, "Loading…"))
+                    .into_any_element(),
+            );
+        } else if !err.is_empty() {
+            rows.push(
+                h_flex()
+                    .h(px(56.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(white(0.55))
+                            .child(err.clone()),
+                    )
+                    .child(comments_pill(
+                        "comments-retry",
+                        lang,
+                        "Retry",
+                        cx,
+                        |view, cx| view.load_comments(cx),
+                    ))
+                    .into_any_element(),
+            );
+        } else if more {
+            rows.push(
+                div()
+                    .h(px(56.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(comments_pill(
+                        "comments-more",
+                        lang,
+                        "Load more",
+                        cx,
+                        |view, cx| view.load_comments(cx),
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            rows.push(
+                div()
+                    .h(px(48.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(white(0.35))
+                    .child(i18n::tr(lang, "That's all the comments"))
+                    .into_any_element(),
+            );
+        }
+        column = column.child(
+            v_flex()
+                .id("np-comments")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .gap(px(2.))
+                .pt(px(4.))
+                .pr(px(8.))
+                .pb(px(48.))
+                .track_scroll(&view.comments.scroll)
+                .overflow_y_scrollbar()
+                .children(rows),
+        );
+    } else if loading || (!loaded && err.is_empty()) {
+        column = column.child(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .text_color(white(0.5))
+                        .child(i18n::tr(lang, "Loading…")),
+                ),
+        );
+    } else if !err.is_empty() {
+        column = column.child(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap(px(14.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .text_color(white(0.5))
+                        .child(err.clone()),
+                )
+                .child(comments_pill(
+                    "comments-retry-empty",
+                    lang,
+                    "Retry",
+                    cx,
+                    |view, cx| view.load_comments(cx),
+                )),
+        );
+    } else {
+        column = column.child(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap(px(14.))
+                .child(
+                    Icon::new(IconName::MessageCircle)
+                        .size(px(40.))
+                        .text_color(white(0.3)),
+                )
+                .child(
+                    div()
+                        .text_size(px(17.))
+                        .font_semibold()
+                        .text_color(white(0.45))
+                        .child(i18n::tr(lang, "No comments yet")),
+                ),
+        );
+    }
+    column.into_any_element()
+}
+
+/// A pill button in the comments pane: Retry, or Load more.
+fn comments_pill(
+    id: &'static str,
+    lang: Language,
+    label: &'static str,
+    cx: &mut Context<AppView>,
+    act: fn(&mut AppView, &mut Context<AppView>),
+) -> AnyElement {
+    div()
+        .id(id)
+        .h(px(30.))
+        .px(px(14.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .bg(white(0.14))
+        .text_color(white(1.0))
+        .text_size(px(12.5))
+        .font_semibold()
+        .cursor_pointer()
+        .hover(|button| button.bg(white(0.22)))
+        .on_click(cx.listener(move |view, _, _, cx| act(view, cx)))
+        .child(i18n::tr(lang, label))
+        .into_any_element()
+}
+
+/// One comment: who wrote it, what, when, and how many liked it, with a thumb
+/// to like it too, as `commentRow` in `ui_comments.go` draws it.
+fn comment_row(
+    comment: &jiyin_core::Comment,
+    theme: &Theme,
+    lang: Language,
+    now_ms: i64,
+    can_like: bool,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let avatar = match comment
+        .avatar_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+    {
+        Some(url) => img(crate::artwork(url))
+            .size(px(34.))
+            .flex_shrink_0()
+            .rounded_full()
+            .into_any_element(),
+        None => div()
+            .size(px(34.))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(white(0.1))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::User)
+                    .size(px(16.))
+                    .text_color(white(0.45)),
+            )
+            .into_any_element(),
+    };
+    let liked_color = lighten(theme.primary, 0.35);
+    let fg = if comment.liked {
+        liked_color
+    } else {
+        white(0.42)
+    };
+    let likes = comment.likes;
+    let like: Option<AnyElement> = if !can_like && likes <= 0 {
+        None
+    } else {
+        let id = comment.id.clone();
+        let hover = white(0.08);
+        Some(
+            h_flex()
+                .id(SharedString::from(format!("comment-like-{}", comment.id)))
+                .gap(px(4.))
+                .items_center()
+                .px(px(6.))
+                .py(px(3.))
+                .rounded_full()
+                .when(can_like, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(move |button| button.bg(hover))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.toggle_comment_like(id.clone(), cx);
+                        }))
+                })
+                .when(!can_like, |button| button.opacity(0.6))
+                .child(
+                    Icon::new(IconName::ThumbsUp)
+                        .size(px(13.))
+                        .text_color(fg),
+                )
+                .when(likes > 0, |button| {
+                    button.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(fg)
+                            .child(i18n::count_short(lang, likes)),
+                    )
+                })
+                .into_any_element(),
+        )
+    };
+    h_flex()
+        .w_full()
+        .p(px(12.))
+        .gap(px(12.))
+        .items_start()
+        .child(avatar)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_semibold()
+                                .text_color(white(0.6))
+                                .child(comment.author.clone()),
+                        )
+                        .children(like),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(15.))
+                        .line_height(px(23.))
+                        .text_color(white(0.92))
+                        .child(comment.text.clone()),
+                )
+                .when(comment.time > 0, |column| {
+                    column.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(white(0.38))
+                            .child(i18n::ago(lang, comment.time, now_ms)),
+                    )
+                }),
         )
         .into_any_element()
 }

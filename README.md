@@ -176,3 +176,10 @@ derivative work and is distributed under the same license.
   opens the listener's own page when the source has one, the settings, and Sign Out, which signs
   out at once and says if the source refuses; a source that wants a sign-in to see a page prompts
   once and the page offers a Sign In button back to the dialog — done.
+- M42: comments — Now Playing's tabs gain a Comments tab for a source that has comments, carrying
+  the count (kept from the last song while the next one loads); the pane shows a box to write a
+  comment where the source takes them, posts on Enter or Post (asking to sign in when signed out
+  and keeping the draft if the source refuses), lists comments with avatar, author, text, time ago
+  and a thumb that likes or unlikes with its count and goes back if the source refuses, loads
+  further pages with Load more, retries a failed page, and says when there are none or no more —
+  done.
