@@ -175,9 +175,11 @@ pub fn render(view: &AppView, window: &Window, cx: &mut Context<AppView>) -> Any
     let theme = cx.theme().clone();
     let width = crate::content_width(window);
     let mut children: Vec<AnyElement> = Vec::new();
-    // The settings come from the app, not from a source.
+    // The settings and the plugins come from the app, not from a source.
     if view.route == Route::Settings {
         children.push(crate::settings_page::render(view, &theme, cx));
+    } else if view.route == Route::Plugins {
+        children.push(crate::plugins::render(view, &theme, cx));
     }
     match &view.page {
         Some(PageData::Browse(page)) => {
@@ -326,7 +328,7 @@ fn empty_home(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyEl
             .text_color(theme.foreground)
             .child(text)
     };
-    let column = if local && view.scanning_music {
+    let column = if local && view.scanning_music_at(index) {
         column
             .child(heading(view.t("Looking for music…").to_string()))
             .child(

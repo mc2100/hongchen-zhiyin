@@ -363,6 +363,27 @@ impl Source for Plugin {
             .unwrap_or_default()
     }
 
+    fn permissions(&self) -> jiyin_core::Permissions {
+        let permissions = self.manifest.permissions.clone();
+        jiyin_core::Permissions {
+            network: permissions.network,
+            process: permissions.process.0,
+        }
+    }
+
+    fn granted(&self) -> bool {
+        Plugin::granted(self)
+    }
+
+    fn grant_programs(&self, on: bool) -> Result<(), SourceError> {
+        self.grant(on)
+            .map_err(|error| SourceError::message(error.to_string()))
+    }
+
+    fn origin_repo(&self) -> Option<String> {
+        self.origin().map(|origin| origin.repo)
+    }
+
     fn set_setting(&self, key: &str, value: &str) -> Result<(), SourceError> {
         {
             let mut shared = self.shared.lock().unwrap();

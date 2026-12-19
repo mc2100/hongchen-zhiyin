@@ -500,6 +500,18 @@ pub struct Info {
     pub navigation: Vec<NavItem>,
 }
 
+/// What a plugin asks for beyond its own folder, as `Permissions` in
+/// `plugin/manifest.go` holds them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permissions {
+    /// The hosts it can reach: `*.example.com` for those below it, `*` for any.
+    #[serde(default)]
+    pub network: Vec<String>,
+    /// The programs it may start, once the listener granted it.
+    #[serde(default)]
+    pub process: Vec<String>,
+}
+
 /// What a source wants shown while the listener signs in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

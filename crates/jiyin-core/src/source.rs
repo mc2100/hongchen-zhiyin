@@ -60,6 +60,45 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// How many songs a source that keeps its own folders found, as
+    /// `Local.TrackCount` in MyGo answers.
+    fn music_count(&self) -> usize {
+        0
+    }
+
+    /// Lets a folder of music go for a source that keeps its own.
+    fn remove_music_folder(&self, _path: &str) -> SourceResult<()> {
+        Err(SourceError::unsupported("removeMusicFolder"))
+    }
+
+    /// Looks through a source's folders again, for one that keeps its own.
+    fn rescan_music(&self) -> SourceResult<()> {
+        Err(SourceError::unsupported("rescan"))
+    }
+
+    /// What a plugin asks to reach, and what it may start: empty for a source
+    /// that asks for nothing beyond itself.
+    fn permissions(&self) -> Permissions {
+        Permissions::default()
+    }
+
+    /// Whether the listener let the plugin start programs.
+    fn granted(&self) -> bool {
+        false
+    }
+
+    /// Lets the plugin start programs, or stops it, as `grantPrograms` in
+    /// `ui_settings.go` does.
+    fn grant_programs(&self, _on: bool) -> SourceResult<()> {
+        Err(SourceError::unsupported("grantPrograms"))
+    }
+
+    /// `owner/repo` where a plugin was installed from, for a plugin that came
+    /// from a repository.
+    fn origin_repo(&self) -> Option<String> {
+        None
+    }
+
     fn sign_in(&self) -> SourceResult<Account> {
         Err(SourceError::unsupported("sign in"))
     }

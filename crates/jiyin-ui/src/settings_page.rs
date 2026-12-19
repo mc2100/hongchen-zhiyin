@@ -200,7 +200,7 @@ fn source_block(
 }
 
 /// What a setting is, what it means, and the control for it.
-fn setting_row(
+pub(crate) fn setting_row(
     view: &AppView,
     index: usize,
     setting: &Setting,

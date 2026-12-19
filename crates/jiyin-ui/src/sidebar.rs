@@ -141,6 +141,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                 .gap_1()
                 .border_t_1()
                 .border_color(theme.sidebar_border)
+                .child(plugins_row(view, &theme, cx))
                 .child(account_row(view, &theme, cx))
                 .when(view.account_open && view.account().is_some(), |footer| {
                     footer.child(account_menu(view, &theme, cx))
@@ -754,6 +755,36 @@ fn account_menu_item(
         .into_any_element()
 }
 
+/// The way to the plugins, above the listener's account, as `navItem(iconPlug,
+/// T("Plugins"), route{page: pagePlugins})` in `ui_main.go` stands.
+fn plugins_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
+    let selected = view.route == Route::Plugins;
+    let accent = theme.sidebar_accent;
+    div()
+        .id("plugins")
+        .h_flex()
+        .w_full()
+        .h(px(34.))
+        .px(px(10.))
+        .gap(px(10.))
+        .items_center()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .when(selected, |row| row.bg(theme.sidebar_accent))
+        .hover(move |row| row.bg(accent))
+        .text_size(px(13.5))
+        .font_medium()
+        .text_color(if selected {
+            theme.primary
+        } else {
+            theme.sidebar_foreground
+        })
+        .child(Icon::new(IconName::Plug).size(px(17.)))
+        .child(div().truncate().child(view.t("Plugins")))
+        .on_click(cx.listener(|view, _, _, cx| view.go(Route::Plugins, cx)))
+        .into_any_element()
+}
+
 /// The way to the settings, under the sources.
 fn settings_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let selected = view.route == Route::Settings;
@@ -1131,6 +1162,7 @@ fn route_title<'a>(view: &'a AppView, route: &'a Route) -> &'a str {
         Route::Playlist(_) => view.t("Playlist"),
         Route::Search { .. } => view.t("Search Results"),
         Route::Settings => view.t("Settings"),
+        Route::Plugins => view.t("Plugins"),
     }
 }
 

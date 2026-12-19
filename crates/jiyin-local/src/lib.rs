@@ -353,6 +353,20 @@ impl Source for Local {
         Local::scanning(self)
     }
 
+    fn music_count(&self) -> usize {
+        Local::track_count(self)
+    }
+
+    fn remove_music_folder(&self, path: &str) -> SourceResult<()> {
+        Local::remove_folder(self, path);
+        Ok(())
+    }
+
+    fn rescan_music(&self) -> SourceResult<()> {
+        Local::rescan(self);
+        Ok(())
+    }
+
     fn search(&self, query: &str, kind: SearchKind, offset: i64) -> SourceResult<SearchResult> {
         let words = tokens(query);
         let catalog = self.catalog();

@@ -200,6 +200,22 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Next" => "下一首",
         "Previous" => "上一首",
         "Like/Unlike" => "喜欢/取消喜欢",
+        "Plugins" => "插件",
+        "Built-in" => "自带",
+        "Local Files" => "本地文件",
+        "Add the folders where your music lives" => "添加存放音乐的文件夹",
+        "Add Folder…" => "添加文件夹…",
+        "Rescan" => "重新扫描",
+        "Remove" => "移除",
+        "Open on GitHub" => "在 GitHub 上打开",
+        "From this computer" => "来自本机",
+        "Can reach any website" => "可访问任何网站",
+        "Allowed to start programs" => "已允许启动程序",
+        "Allow Programs" => "允许启动程序",
+        "Stop Allowing" => "停止允许",
+        "This plugin wants to start programs, which can do anything you can. Only allow it if you trust it." => {
+            "这个插件想要启动程序。程序能做你能做的一切，只有信任它时才允许。"
+        }
         _ => key,
     }
 }
@@ -377,6 +393,67 @@ pub fn cache_help(language: Language, used: Option<i64>) -> String {
         format!("听过的歌曲保存在本机，再次播放无需等待，也不耗流量；{usage}")
     } else {
         format!("Songs from elsewhere are kept here to play again at once, without the network. {usage}")
+    }
+}
+
+/// How many songs the local source found, as `Tf("%d songs found", n)` writes
+/// it.
+pub fn songs_found(language: Language, count: usize) -> String {
+    if language == Language::Chinese {
+        format!("找到 {count} 首歌曲")
+    } else {
+        format!("{count} songs found")
+    }
+}
+
+/// Who is signed in to a plugin, as `Tf("Signed in as %s", name)` writes it.
+pub fn signed_in_as(language: Language, name: &str) -> String {
+    if language == Language::Chinese {
+        format!("已登录：{name}")
+    } else {
+        format!("Signed in as {name}")
+    }
+}
+
+/// What websites a plugin can reach, as `Tf("Can reach %s", hosts)` writes it.
+pub fn can_reach(language: Language, hosts: &str) -> String {
+    if language == Language::Chinese {
+        format!("可访问 {hosts}")
+    } else {
+        format!("Can reach {hosts}")
+    }
+}
+
+/// What a button that takes a folder away is called, as `Tf("Remove %s", dir)`
+/// writes it.
+pub fn remove_folder(language: Language, folder: &str) -> String {
+    if language == Language::Chinese {
+        format!("移除 {folder}")
+    } else {
+        format!("Remove {folder}")
+    }
+}
+
+/// What a plugin asks to be allowed to start, before it may, as
+/// `programsWarning` in `ui_settings.go` writes it.
+pub fn programs_warning(language: Language, programs: &[String]) -> String {
+    let any = programs.is_empty() || programs.iter().any(|program| program == "*");
+    if language == Language::Chinese {
+        if any {
+            "这个插件想要启动程序。程序能做你能做的一切，只有信任它时才允许。".to_string()
+        } else {
+            format!(
+                "这个插件想要启动 {}。程序能做你能做的一切，只有信任它时才允许。",
+                programs.join(", ")
+            )
+        }
+    } else if any {
+        "This plugin wants to start programs, which can do anything you can. Only allow it if you trust it.".to_string()
+    } else {
+        format!(
+            "This plugin wants to start {}, which can do anything you can. Only allow it if you trust it.",
+            programs.join(", ")
+        )
     }
 }
 

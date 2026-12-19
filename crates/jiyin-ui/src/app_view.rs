@@ -84,8 +84,8 @@ pub struct AppView {
     pub(crate) route: Route,
     pub(crate) page: Option<PageData>,
     pub(crate) loading: bool,
-    /// A source is taking in folders the listener just chose.
-    pub(crate) scanning_music: bool,
+    /// A source is taking in folders the listener just chose, by its index.
+    pub(crate) scanning_music: Vec<bool>,
     pub(crate) error: String,
     /// The pages before this one, the last first.
     history: Vec<Route>,
@@ -434,7 +434,7 @@ impl AppView {
             route: Route::Home,
             page: None,
             loading: false,
-            scanning_music: false,
+            scanning_music: vec![false; source_count],
             error: String::new(),
             history: Vec::new(),
             forward: Vec::new(),
@@ -614,12 +614,18 @@ impl AppView {
     /// Whether the source showing has accounts and is yet to say who's signed
     /// in, as `accountUnknown` in `sources.go` answers.
     pub(crate) fn account_unknown(&self) -> bool {
+        self.account_unknown_at(self.active)
+    }
+
+    /// Whether the source `index` has accounts and is yet to say who's signed
+    /// in.
+    pub(crate) fn account_unknown_at(&self, index: usize) -> bool {
         self.sources
-            .get(self.active)
+            .get(index)
             .is_some_and(|source| source.can("account"))
             && !self
                 .account_asked
-                .get(self.active)
+                .get(index)
                 .copied()
                 .unwrap_or(false)
     }
@@ -656,7 +662,17 @@ impl AppView {
     /// Asks a source who is signed in, as `loadAccount` in `ui_account.go`
     /// does.
     pub(crate) fn load_account(&mut self, cx: &mut Context<Self>) {
-        let index = self.active;
+        self.load_account_at(self.active, cx);
+    }
+
+    /// Asks every source who is signed in, as the Plugins page does.
+    pub(crate) fn load_accounts(&mut self, cx: &mut Context<Self>) {
+        for index in 0..self.sources.len() {
+            self.load_account_at(index, cx);
+        }
+    }
+
+    fn load_account_at(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(source) = self.sources.get(index).cloned() else {
             return;
         };
@@ -729,7 +745,7 @@ impl AppView {
         }
         if index == self.active {
             self.load_playlists(cx);
-            if self.route != Route::Settings {
+            if !matches!(self.route, Route::Settings | Route::Plugins) {
                 self.load(cx);
             }
         }
@@ -893,12 +909,20 @@ impl AppView {
     /// Signs out of the source showing, at once in the app and then with its
     /// source, as `signOut` in `ui_account.go` does.
     pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let index = self.active;
+        self.sign_out_source(self.active, cx);
+    }
+
+    /// Signs out of the source `index`, as a plugin's card does.
+    pub(crate) fn sign_out_source(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(source) = self.sources.get(index).cloned() else {
             return;
         };
-        self.account_open = false;
-        self.accounts[index] = None;
+        if self.account_open && index == self.active {
+            self.account_open = false;
+        }
+        if index < self.accounts.len() {
+            self.accounts[index] = None;
+        }
         self.after_account(index, cx);
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { source.sign_out() }).await;
@@ -2723,16 +2747,30 @@ impl AppView {
         &self.player
     }
 
+    /// Whether the source `index` is taking in folders the listener just
+    /// chose.
+    pub(crate) fn scanning_music_at(&self, index: usize) -> bool {
+        self.scanning_music.get(index).copied().unwrap_or(false)
+    }
+
     /// Asks the source for folders of music, through the desktop's picker,
     /// and shows what it finds once it has looked.
     pub(crate) fn add_music(&mut self, cx: &mut Context<Self>) {
-        if self.scanning_music {
+        self.add_music_for(self.active, cx);
+    }
+
+    /// Asks the source `index` for folders of music, as its card in the
+    /// plugins page does.
+    pub(crate) fn add_music_for(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.scanning_music_at(index) {
             return;
         }
-        let source = self.sources[self.active].clone();
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
         match source.clone().add_music() {
             Ok(true) => {
-                self.scanning_music = true;
+                self.scanning_music[index] = true;
                 self.error.clear();
                 cx.notify();
                 cx.spawn(async move |this, cx| {
@@ -2744,8 +2782,8 @@ impl AppView {
                             if source.scanning() {
                                 return false;
                             }
-                            view.scanning_music = false;
-                            view.load(cx);
+                            view.scanning_music[index] = false;
+                            view.music_changed(index, cx);
                             true
                         });
                         match finished {
@@ -2754,8 +2792,8 @@ impl AppView {
                         }
                     }
                     let _ = this.update(cx, |view, cx| {
-                        view.scanning_music = false;
-                        view.load(cx);
+                        view.scanning_music[index] = false;
+                        view.music_changed(index, cx);
                         cx.notify();
                     });
                 })
@@ -2767,6 +2805,94 @@ impl AppView {
                 cx.notify();
             }
         }
+    }
+
+    /// Shows what a source's folders hold once they changed: the page it is
+    /// on again when it is not an app page, and the plugins page anew.
+    fn music_changed(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index == self.active && !matches!(self.route, Route::Settings | Route::Plugins) {
+            self.load(cx);
+        }
+        cx.notify();
+    }
+
+    /// Lets a folder of music go from the source `index`, off the UI thread as
+    /// it looks through what is left.
+    pub(crate) fn remove_music_folder(
+        &mut self,
+        index: usize,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        if index < self.scanning_music.len() {
+            self.scanning_music[index] = true;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { source.remove_music_folder(&path) })
+                .await;
+            this.update(cx, |view, cx| {
+                if index < view.scanning_music.len() {
+                    view.scanning_music[index] = false;
+                }
+                if let Err(error) = result {
+                    view.error = error.reason_text().to_string();
+                }
+                view.music_changed(index, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Looks through the source `index`'s folders again, off the UI thread.
+    pub(crate) fn rescan_music(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.scanning_music_at(index) {
+            return;
+        }
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        self.scanning_music[index] = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { source.rescan_music() }).await;
+            this.update(cx, |view, cx| {
+                view.scanning_music[index] = false;
+                if let Err(error) = result {
+                    view.error = error.reason_text().to_string();
+                }
+                view.music_changed(index, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Lets the plugin `index` start programs, or stops it, off the UI thread
+    /// as `grantPrograms` in `ui_settings.go` does.
+    pub(crate) fn grant_programs(&mut self, index: usize, on: bool, cx: &mut Context<Self>) {
+        let source = self.sources[index].clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { source.grant_programs(on) })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Err(error) = result {
+                    view.error = error.reason_text().to_string();
+                }
+                if index == view.active && !matches!(view.route, Route::Settings | Route::Plugins) {
+                    view.load(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Shows another source, at its front page.
@@ -2995,11 +3121,15 @@ impl AppView {
 
     /// Asks the source for the page, off the UI thread.
     fn load(&mut self, cx: &mut Context<Self>) {
-        // The settings are the app's own, not a page a source answers.
-        if self.route == Route::Settings {
+        // The settings and the plugins are the app's own, not pages a source
+        // answers.
+        if matches!(self.route, Route::Settings | Route::Plugins) {
             self.loading = false;
             self.page = None;
             self.error.clear();
+            if self.route == Route::Plugins {
+                self.load_accounts(cx);
+            }
             return;
         }
         self.generation += 1;
@@ -3300,9 +3430,10 @@ fn load_page(
         Route::Artist(id) => source.artist(id).map(PageData::Artist),
         Route::Playlist(id) => source.playlist(id).map(PageData::Playlist),
         Route::Search { query, kind } => source.search(query, *kind, 0).map(PageData::Search),
-        // Never asked of a source: the settings have no page to fetch.
-        Route::Settings => Err(jiyin_core::SourceError::message(
-            "the settings are not a page of the source",
+        // Never asked of a source: the settings and the plugins have no page
+        // to fetch.
+        Route::Settings | Route::Plugins => Err(jiyin_core::SourceError::message(
+            "the settings and plugins are not a page of the source",
         )),
     }
 }

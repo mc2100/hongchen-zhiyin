@@ -217,3 +217,12 @@ derivative work and is distributed under the same license.
   primary Sign In button that opens the sign-in dialog; otherwise Nothing here yet with a search hint when the source
   can search. The local source answers how many folders it holds through a new default `music_folders` on Source, so
   Home tells none chosen from none found — done.
+- M50: the plugins page — the sidebar's Plugins entry opens MyGo's plugins page: each source
+  as a card with its 40px tile, name and version, where it came from (a link to the repository
+  when installed from GitHub, or From this computer) and who is signed in, with Sign In or Sign
+  Out as its account asks, what it can reach (the websites, or any website, and the programs it
+  asks to start, with Allow Programs or Stop Allowing kept by the plugin) and its settings; the
+  local source's card says Built-in and how many songs were found (Looking for music… while
+  scanning), with Rescan and Add Folder… and the folders it looks in, each to remove with its X.
+  The core Source gains music_count, remove_music_folder, rescan_music, permissions, granted,
+  grant_programs and origin_repo, which the local source and plugins answer — done.

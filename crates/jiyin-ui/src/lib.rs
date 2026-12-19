@@ -11,6 +11,7 @@ mod home;
 mod i18n;
 mod now_playing;
 mod player_bar;
+mod plugins;
 mod search;
 mod settings;
 mod settings_page;
@@ -161,6 +162,8 @@ pub enum Route {
     Search { query: String, kind: SearchKind },
     /// The listener's choices: how the app looks.
     Settings,
+    /// The plugins installed, and the folders the local source looks in.
+    Plugins,
 }
 
 /// The colors of the app, light and dark, from `ui_kit.go`.
