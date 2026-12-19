@@ -713,7 +713,7 @@ fn playlist_list(
 
 /// What can be done with a playlist of the listener's from the sidebar, as
 /// `playlistMenu` in `ui_account.go` offers.
-fn playlist_menu(
+pub(crate) fn playlist_menu(
     playlist: &Playlist,
     view: &AppView,
     cx: &mut Context<AppView>,

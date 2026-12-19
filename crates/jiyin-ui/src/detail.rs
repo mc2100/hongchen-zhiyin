@@ -5,7 +5,8 @@
 use crate::home::{album_card, card_rows, clickable, notice, track_list};
 use crate::{i18n, AppView};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -257,6 +258,36 @@ pub fn playlist(
             move |view, cx| view.toggle_saved(playlist.clone(), cx),
         )
     });
+    // The listener's own playlist can be renamed or deleted from its head, as
+    // `playlistHeader` in `ui_pages.go` offers.
+    let can_rename = view.sources[view.active].can("renamePlaylist");
+    let can_delete = view.sources[view.active].can("deletePlaylist");
+    let more = (view.editable(&page.id) && (can_rename || can_delete)).then(|| {
+        let label = view.t("More");
+        let menu = crate::sidebar::playlist_menu(page, view, cx);
+        Button::new("playlist-more")
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(theme.muted_foreground)
+                    .hover(theme.muted_foreground.opacity(0.12))
+                    .active(theme.muted_foreground.opacity(0.12)),
+            )
+            .icon(Icon::new(IconName::Ellipsis).size(px(18.)))
+            .rounded_full()
+            .tooltip(label)
+            .accessibility_label(label)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, menu)
+            .into_any_element()
+    });
+    let has_action = save.is_some() || more.is_some();
+    let action = has_action.then(|| {
+        h_flex()
+            .gap(px(10.))
+            .items_center()
+            .children(save)
+            .children(more)
+            .into_any_element()
+    });
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(detail_header(
         view.t("Playlist"),
@@ -266,7 +297,7 @@ pub fn playlist(
         None,
         &about,
         page.description.as_deref(),
-        save,
+        action,
         &page.tracks,
         26.,
         view,

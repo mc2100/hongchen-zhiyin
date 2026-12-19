@@ -139,3 +139,6 @@ derivative work and is distributed under the same license.
   Load more at the foot for the page after and the empty notice when there are none; a source
   that lists no navigation of its own gets the app's pages it can do, in MyGo's order, and an
   entry the source cannot do is left out — done.
+- M34: the playlist page's more button — one of the listener's own playlists that the source
+  doesn't keep itself shows a three-dots button beside its play buttons, opening the same
+  Rename… and Delete Playlist… menu the sidebar offers — done.
