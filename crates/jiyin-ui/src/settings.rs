@@ -93,6 +93,10 @@ pub struct Settings {
     /// The searches submitted, most recent first, as MyGo keeps them.
     #[serde(rename = "searchHistory")]
     pub search_history: Vec<String>,
+    /// A song's top comments show in its quiet parts, in place of the lyrics,
+    /// as `settings.HotComments` in `settings.go` keeps it.
+    #[serde(rename = "hotComments")]
+    pub hot_comments: bool,
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,

@@ -211,12 +211,23 @@ pub struct AppView {
     pub(crate) comments: CommentState,
     pub(crate) comment_draft: Entity<InputState>,
     _comment_subscription: Subscription,
+    /// The quiet parts of what plays, for the top comments showing in them.
+    pub(crate) quiet: QuietState,
     /// The playlist name dialog, when it is open, and the deletion one.
     naming: Option<NamingDialog>,
     deleting: Option<DeletingDialog>,
     /// What is typed in the playlist name dialog.
     pub(crate) naming_input: Entity<InputState>,
     _naming_subscription: Subscription,
+}
+
+/// The quiet parts of the song Now Playing shows, where its top comments
+/// rise in place of the lyrics, as `quietState` in `ui_quiet.go` holds them.
+#[derive(Default)]
+pub(crate) struct QuietState {
+    pub(crate) track: String,
+    pub(crate) lines: usize,
+    pub(crate) quiets: Option<Vec<jiyin_lyrics::Quiet>>,
 }
 
 /// The comments of the song or episode Now Playing shows, loaded a page at a
@@ -487,6 +498,7 @@ impl AppView {
             comments: CommentState::default(),
             comment_draft,
             _comment_subscription: comment_subscription,
+            quiet: QuietState::default(),
         };
         view.apply_appearance(window, cx);
         view.load_account(cx);
@@ -1266,6 +1278,98 @@ impl AppView {
             .ok();
         })
         .detach();
+    }
+
+    /// The hot comment to show in a quiet part of `track` at `pos`, or none,
+    /// as `quietComment` in `ui_quiet.go` answers.
+    pub(crate) fn quiet_comment(
+        &mut self,
+        track: &Track,
+        lines: Option<&[jiyin_lyrics::Line]>,
+        loaded: bool,
+        pos: Duration,
+    ) -> Option<Comment> {
+        if !self.settings.hot_comments {
+            return None;
+        }
+        let lines = lines.unwrap_or(&[]);
+        let key = format!("{}\0{}", track.source.clone().unwrap_or_default(), track.id);
+        let length = Duration::from_millis(track.duration.max(0) as u64);
+        if self.quiet.track != key || self.quiet.lines != lines.len() || self.quiet.quiets.is_none()
+        {
+            self.quiet.track = key;
+            self.quiet.lines = lines.len();
+            let mut quiets = jiyin_lyrics::quiets(lines, length, Duration::from_secs(8));
+            if lines.is_empty() && loaded && length >= Duration::from_secs(8) {
+                quiets = vec![jiyin_lyrics::Quiet {
+                    from: Duration::ZERO,
+                    to: length,
+                }];
+            }
+            self.quiet.quiets = Some(quiets);
+        }
+        let comments_key = format!(
+            "{}\0{}",
+            track.source.clone().unwrap_or_default(),
+            track.id
+        );
+        if self.comments.track != comments_key {
+            return None;
+        }
+        // The ten most liked, in the order they came when tied; those that
+        // don't fit don't show.
+        let mut top: Vec<Comment> = self
+            .comments
+            .list
+            .iter()
+            .filter(|comment| comment.likes > 0)
+            .cloned()
+            .collect();
+        top.sort_by(|a, b| b.likes.cmp(&a.likes));
+        top.truncate(10);
+        let hot: Vec<Comment> = top
+            .into_iter()
+            .filter(|comment| {
+                let count = comment.text.chars().count();
+                count > 0 && count <= 140
+            })
+            .collect();
+        if hot.is_empty() {
+            return None;
+        }
+        let lead = Duration::from_millis(1200);
+        let tail = Duration::from_millis(1000);
+        let slot = Duration::from_secs(10);
+        let mut shown = 0usize;
+        for quiet in self.quiet.quiets.as_deref().unwrap_or(&[]) {
+            let from = quiet.from + lead;
+            let to = quiet.to.saturating_sub(tail);
+            if pos < from {
+                return None;
+            }
+            let span = to.saturating_sub(from);
+            let slots = ((span.as_nanos() + slot.as_nanos() / 2) / slot.as_nanos()).max(1) as usize;
+            if pos < to {
+                let each = span / slots as u32;
+                if each.is_zero() {
+                    return None;
+                }
+                let index = (((pos - from).as_nanos() / each.as_nanos()) as usize).min(slots - 1);
+                return hot.get((shown + index) % hot.len()).cloned();
+            }
+            shown += slots;
+        }
+        None
+    }
+
+    /// Takes the listener's choice of hot comments, and keeps it for next run.
+    pub(crate) fn set_hot_comments(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.hot_comments == on {
+            return;
+        }
+        self.settings.hot_comments = on;
+        self.settings.save();
+        cx.notify();
     }
 
     /// The count the comments' tab shows, as `commentCount` in

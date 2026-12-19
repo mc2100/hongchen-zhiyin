@@ -34,6 +34,25 @@ pub(crate) fn render(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -
             theme,
         ),
     ];
+    // Only a source that has comments has quiet parts to fill with them.
+    if view
+        .sources
+        .iter()
+        .any(|source| source.can("comments"))
+    {
+        let on = view.settings.hot_comments;
+        children.push(section(
+            view.t("Top Comments in Quiet Parts"),
+            view.t("In intros, breaks and outros, a song's top comments show in place of the lyrics."),
+            Button::new("hot-comments")
+                .label(if on { view.t("On") } else { view.t("Off") })
+                .when(on, |button| button.primary())
+                .when(!on, |button| button.ghost())
+                .on_click(cx.listener(move |view, _, _, cx| view.set_hot_comments(!on, cx)))
+                .into_any_element(),
+            theme,
+        ));
+    }
     if !view.settings_error.is_empty() {
         children.push(
             div()

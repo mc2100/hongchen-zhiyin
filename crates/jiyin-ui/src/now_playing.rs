@@ -1163,6 +1163,25 @@ fn lyrics_pane(
     window: &Window,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
+    // A quiet part gives the pane to a hot comment, as `quietComment` in
+    // `ui_quiet.go` does.
+    if let Some(comment) = snapshot.track.as_ref().and_then(|track| {
+        view.quiet_comment(
+            track,
+            snapshot.lyrics.as_ref().map(|lines| lines.as_slice()),
+            snapshot.lyrics_loaded,
+            snapshot.position,
+        )
+    }) {
+        return v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .pt(px(24.))
+            .pr(px(8.))
+            .child(quiet_card(&comment, lang, 22., 640., cx))
+            .into_any_element();
+    }
     let Some(lines) = snapshot.lyrics.clone() else {
         return message(i18n::tr(lang, "Lyrics will show here."));
     };
@@ -1283,9 +1302,9 @@ fn message(text: &'static str) -> AnyElement {
 
 /// The stage: the words over the whole pane, a line at a time as MyGo shows
 /// them, the translation and the line coming next along the foot, and the
-/// slim bar under them.
+/// slim bar under them. A quiet part gives the words' place to a hot comment.
 fn stage(
-    view: &AppView,
+    view: &mut AppView,
     snapshot: &Snapshot,
     player: &Player,
     theme: &Theme,
@@ -1293,12 +1312,146 @@ fn stage(
     width: f32,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
+    let quiet = snapshot.track.as_ref().and_then(|track| {
+        view.quiet_comment(
+            track,
+            snapshot.lyrics.as_ref().map(|lines| lines.as_slice()),
+            snapshot.lyrics_loaded,
+            snapshot.position,
+        )
+    });
+    let words = match quiet {
+        Some(comment) => {
+            let size = (width * 0.045).clamp(36., 64.);
+            let text = (size * 0.55).clamp(24., 34.);
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .px(px(48.))
+                .child(quiet_card(&comment, lang, text, (width * 0.6).min(760.), cx))
+        }
+        None => stage_words(snapshot, lang, width),
+    };
     v_flex()
         .flex_1()
         .min_h_0()
         .w_full()
-        .child(stage_words(snapshot, lang, width))
+        .child(words)
         .child(stage_bar(view, snapshot, player, theme, cx))
+        .into_any_element()
+}
+
+/// A song's hot comment in a quiet part, as `quietCard` in `ui_quiet.go`
+/// draws it: what it says, who said it and how liked it was; a click shows
+/// the pane of comments.
+fn quiet_card(
+    comment: &jiyin_core::Comment,
+    lang: Language,
+    text_size: f32,
+    max_width: f32,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let avatar = match comment
+        .avatar_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+    {
+        Some(url) => img(crate::artwork(url))
+            .size(px(22.))
+            .flex_shrink_0()
+            .rounded_full()
+            .into_any_element(),
+        None => div()
+            .size(px(22.))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(white(0.14))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::User)
+                    .size(px(11.))
+                    .text_color(white(0.55)),
+            )
+            .into_any_element(),
+    };
+    let line_height = (text_size * 1.45).round();
+    v_flex()
+        .id("quiet-comment")
+        .w_full()
+        .max_w(px(max_width))
+        .p(px(14.))
+        .gap(px(12.))
+        .rounded(px(16.))
+        .cursor_pointer()
+        .hover(|card| card.bg(white(0.06)))
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.now_pane = NowPane::Comments;
+            cx.notify();
+        }))
+        .child(
+            h_flex()
+                .gap(px(7.))
+                .items_center()
+                .child(
+                    Icon::new(IconName::MessageCircle)
+                        .size(px(14.))
+                        .text_color(white(0.5)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_bold()
+                        .text_color(white(0.5))
+                        .child(i18n::tr(lang, "Top Comment")),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .text_size(px(text_size))
+                .font_semibold()
+                .line_height(px(line_height))
+                .text_color(white(0.95))
+                .child(comment.text.clone()),
+        )
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(avatar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(white(0.62))
+                        .child(comment.author.clone()),
+                )
+                .when(comment.likes > 0, |row| {
+                    row.child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(
+                                Icon::new(IconName::ThumbsUp)
+                                    .size(px(13.))
+                                    .text_color(white(0.45)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(white(0.48))
+                                    .child(i18n::count_short(lang, comment.likes)),
+                            ),
+                    )
+                }),
+        )
         .into_any_element()
 }
 

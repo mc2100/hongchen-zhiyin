@@ -151,6 +151,12 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't load. Click to try again." => "加载失败，点按重试",
         "Couldn't post your comment. Try again later." => "评论发送失败，请稍后再试",
         "That's all the comments" => "没有更多评论了",
+        "Top Comments in Quiet Parts" => "间奏时显示热评",
+        "In intros, breaks and outros, a song's top comments show in place of the lyrics." => {
+            "在前奏、间奏和尾奏时，用歌曲的热评代替歌词显示。"
+        }
+        "Top Comment" => "热评",
+        "View Comments" => "查看评论",
         _ => key,
     }
 }

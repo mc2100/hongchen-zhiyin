@@ -183,3 +183,9 @@ derivative work and is distributed under the same license.
   and a thumb that likes or unlikes with its count and goes back if the source refuses, loads
   further pages with Load more, retries a failed page, and says when there are none or no more —
   done.
+- M43: hot comments in quiet parts — a Top Comments in Quiet Parts switch in the settings (for a source
+  with comments, kept as `hotComments` as MyGo does) lets a song's ten most liked comments rise in
+  its quiet parts, 8 seconds or longer, from 1.2 seconds in and gone 1 second before the singing,
+  one every ten seconds through a long quiet, across all of an instrumental or silent track no
+  lyrics at all along; the comments card shows Top Comment, the text, its author and likes and
+  takes the lyrics pane or the stage's words in a quiet, and a click opens the comments pane — done.
