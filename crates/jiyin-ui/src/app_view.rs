@@ -7224,6 +7224,12 @@ mod tests {
         ));
         assert_eq!(swipe_offset(-size * 0.25, size), -size * 0.25);
         assert!(swipe_offset(-size, size).abs() < size);
+        // The bar's cover is gone while Now Playing grows out of it.
+        use crate::player_bar::mini_cover_opacity;
+        assert_eq!(mini_cover_opacity(0.0, true, false), 1.0);
+        assert_eq!(mini_cover_opacity(0.5, true, false), 0.0);
+        assert_eq!(mini_cover_opacity(0.5, false, false), 1.0);
+        assert_eq!(mini_cover_opacity(0.5, true, true), 1.0);
         // The page's scroll edges fade in and out over 180 ms.
         use super::edge_step;
         let mut edge = 0.0;

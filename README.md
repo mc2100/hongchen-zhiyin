@@ -593,3 +593,5 @@ derivative work and is distributed under the same license.
 - M129: the smoke and glow of the progress bar's playhead follow the bass of what actually plays, as the scrubber in MyGo's `ui_player.go` steps `st.level` from `Levels()` and reads `group(0, 6)`: the low bands are smoothed like the equalizers (rising 18 a second, falling 6), loud music sheds more and brighter wisps and swells the glow and core, and quiet or unmeasured music rests small — done.
 
 - M130: with Reduce Motion on, Now Playing fades in and out in place over 200 ms instead of sliding up or growing from the cover, and its parts and tabs do not rise or stagger, as `npStill`, `npFade` and the Reduce Motion branches in MyGo's `ui_nowplaying.go` keep it — done.
+
+- M131: the player bar's cover is gone while Now Playing grows out of it, as `mini-cover` in MyGo's `ui_player.go` hides it (`npT > 0 && !npStill`), and stays in place when Now Playing opens without growing or with Reduce Motion on — done.

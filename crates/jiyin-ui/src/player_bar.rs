@@ -105,6 +105,17 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .when_some(popup, |bar, popup| bar.child(popup))
 }
 
+/// Whether the player bar's cover shows: it is gone while Now Playing grows
+/// out of it, as `mini-cover` in `ui_player.go` hides it, and stays when
+/// Now Playing opens in place.
+pub(crate) fn mini_cover_opacity(now_t: f32, grow: bool, reduce: bool) -> f32 {
+    if now_t > 0.0 && grow && !reduce {
+        0.0
+    } else {
+        1.0
+    }
+}
+
 fn control_button(
     id: &'static str,
     icon: IconName,
@@ -252,12 +263,18 @@ fn track_info(
             )
             .into_any_element(),
     };
+    let cover_opacity = mini_cover_opacity(
+        view.now_t,
+        view.settings.grow_from_cover,
+        cx.reduce_motion(),
+    );
     let cover = div()
         .id("bar-cover")
         .group("bar-cover")
         .relative()
         .flex_shrink_0()
         .size(px(48.))
+        .opacity(cover_opacity)
         .rounded(px(8.))
         .shadow(vec![
             BoxShadow::new(px(0.), px(2.), crate::sidebar::ink(0, 0, 0, 0.14))
