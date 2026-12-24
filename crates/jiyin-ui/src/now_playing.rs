@@ -362,6 +362,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
     let t = view.now_t.clamp(0.0, 1.0);
     let reduce = cx.reduce_motion();
     let grow = view.settings.grow_from_cover;
+    let (card_ink, bloom) = np_bloom(t, grow, reduce);
     let (left, top, w, h, radius) = if reduce {
         // With Reduce Motion on it fades in place, as `npStill` in
         // `ui_nowplaying.go` keeps it.
@@ -397,7 +398,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .rounded(px(radius))
         .overflow_hidden()
         .opacity(if reduce { t } else { 1.0 })
-        .bg(ink)
+        .bg(ink.opacity(card_ink))
         .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
             view.set_np_pointer(*hovered, cx);
         }))
@@ -469,8 +470,17 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
                 .top(px(inner_top))
                 .w(px(width))
                 .h(px(height))
+                .opacity(bloom)
                 .child(background)
-                .children(old_backdrop)
+                .children(old_backdrop),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(inner_left))
+                .top(px(inner_top))
+                .w(px(width))
+                .h(px(height))
                 .child(
             v_flex()
                 .size_full()
@@ -529,8 +539,28 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
                 .child(body),
                 )
                 .child(tabs),
-        )
+            )
         .into_any_element()
+}
+
+/// A smooth 0-to-1 ramp between `a` and `b`.
+pub(crate) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    if b <= a {
+        return if x >= b { 1.0 } else { 0.0 };
+    }
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The card's own ink and its backdrop as Now Playing opens: growing out of
+/// the bar's cover, near the bar it is only the cover, the rest gone clear,
+/// as `nowPlayingLayer` in `ui_nowplaying.go` has it.
+pub(crate) fn np_bloom(t: f32, grow: bool, reduce: bool) -> (f32, f32) {
+    if t < 1.0 && grow && !reduce {
+        (smoothstep(0.0, 0.35, t), smoothstep(0.05, 0.55, t))
+    } else {
+        (1.0, 1.0)
+    }
 }
 
 /// The page proper: the cover and what plays under it on the left, the words

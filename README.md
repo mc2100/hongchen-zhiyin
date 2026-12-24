@@ -595,3 +595,5 @@ derivative work and is distributed under the same license.
 - M130: with Reduce Motion on, Now Playing fades in and out in place over 200 ms instead of sliding up or growing from the cover, and its parts and tabs do not rise or stagger, as `npStill`, `npFade` and the Reduce Motion branches in MyGo's `ui_nowplaying.go` keep it — done.
 
 - M131: the player bar's cover is gone while Now Playing grows out of it, as `mini-cover` in MyGo's `ui_player.go` hides it (`npT > 0 && !npStill`), and stays in place when Now Playing opens without growing or with Reduce Motion on — done.
+
+- M132: growing out of the bar's cover, Now Playing is only its cover near the bar while the rest of the card is clear, its ink fading in over the first 0.35 of the open and its backdrop over 0.05 to 0.55, as `nowPlayingLayer` and its `bloom` in MyGo's `ui_nowplaying.go` have it — done.

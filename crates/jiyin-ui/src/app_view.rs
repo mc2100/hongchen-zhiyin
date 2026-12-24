@@ -7224,6 +7224,15 @@ mod tests {
         ));
         assert_eq!(swipe_offset(-size * 0.25, size), -size * 0.25);
         assert!(swipe_offset(-size, size).abs() < size);
+        // Growing out of the cover, near the bar the card is only its cover.
+        use crate::now_playing::np_bloom;
+        assert_eq!(np_bloom(0.0, true, false), (0.0, 0.0));
+        assert_eq!(np_bloom(1.0, true, false), (1.0, 1.0));
+        let (ink, bloom) = np_bloom(0.2, true, false);
+        assert!(ink > 0.5 && ink < 1.0);
+        assert!(bloom > 0.0 && bloom < 0.5);
+        assert_eq!(np_bloom(0.3, false, false), (1.0, 1.0));
+        assert_eq!(np_bloom(0.3, true, true), (1.0, 1.0));
         // The bar's cover is gone while Now Playing grows out of it.
         use crate::player_bar::mini_cover_opacity;
         assert_eq!(mini_cover_opacity(0.0, true, false), 1.0);
