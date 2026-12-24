@@ -7094,7 +7094,8 @@ fn page_extra(route: &Route) -> f32 {
 
 /// The strip over a page: back and forward once there is anywhere to go, the
 /// window's buttons at the end, and the room between them to move the window
-/// by. It is the title bar, drawn as part of the page.
+/// by. It is the title bar, drawn as part of the page, as `pageTop` in
+/// `ui_main.go` draws it.
 fn page_top(view: &AppView, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
     let theme = cx.theme().clone();
     let back = view.can_go_back();
@@ -7103,33 +7104,23 @@ fn page_top(view: &AppView, window: &mut Window, cx: &mut Context<AppView>) -> A
         .id("page-top")
         .absolute()
         .top_0()
-        .left_0()
+        .left(px(20.))
         .right_0()
         .h(px(TOP_BAR_HEIGHT))
         .items_center()
-        .gap_1()
-        .px_3()
+        // The page is padded below this strip, so at rest its own background
+        // shows here; the fill is what hides content that scrolls under it.
         .bg(theme.background)
         .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
             view.set_top_hovered(*hovered, cx);
         }))
-        .when(back, |row| {
-            row.child(
-                Button::new("back")
-                    .ghost()
-                    .icon(IconName::ArrowLeft)
-                    .accessibility_label(view.t("Back"))
-                    .on_click(cx.listener(|view, _, _, cx| view.back(cx))),
-            )
+        // The back button stays when only a page forward is left, dimmed to
+        // 35%, as `pageTop` keeps it.
+        .when(back || forward, |row| {
+            row.child(top_nav_button("back", IconName::ArrowLeft, !back, true, cx))
         })
         .when(forward, |row| {
-            row.child(
-                Button::new("forward")
-                    .ghost()
-                    .icon(IconName::ArrowRight)
-                    .accessibility_label(view.t("Forward"))
-                    .on_click(cx.listener(|view, _, _, cx| view.go_forward(cx))),
-            )
+            row.child(top_nav_button("forward", IconName::ArrowRight, false, false, cx))
         })
         .child(
             div()
@@ -7141,6 +7132,41 @@ fn page_top(view: &AppView, window: &mut Window, cx: &mut Context<AppView>) -> A
         .into_any_element()
 }
 
+/// A round button in the strip over a page: an 18px icon in the muted ink on
+/// a 34px circle that greys under the pointer, as `iconButton` in `ui_kit.go`
+/// draws it. A back button with nowhere to go stays, dimmed to 35%.
+fn top_nav_button(
+    id: &'static str,
+    icon: IconName,
+    dimmed: bool,
+    is_back: bool,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let hover = theme.secondary_active;
+    let ink = theme.muted_foreground;
+    let button = div()
+        .id(id)
+        .size(px(34.))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(move |button| button.bg(hover))
+        .on_click(cx.listener(move |view, _, _, cx| {
+            if is_back {
+                view.back(cx);
+            } else {
+                view.go_forward(cx);
+            }
+        }))
+        .child(Icon::new(icon).size(px(18.)).text_color(ink))
+        .when(dimmed, |button| button.opacity(0.35).cursor_default())
+        .into_any_element();
+    button
+}
 /// The window's buttons, at the end of the strip: where the desktop puts
 /// them, they are the desktop's own controls, hit-tested before the strip
 /// under them, so a press closes, minimizes or maximizes as it would on a

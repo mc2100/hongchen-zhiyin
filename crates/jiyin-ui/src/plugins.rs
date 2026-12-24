@@ -3,7 +3,6 @@
 //! `ui_plugins.go` draws them.
 
 use crate::app_view::PluginCheck;
-use crate::home::heading;
 use crate::settings_page::setting_row;
 use crate::{i18n, AppView};
 use gpui_kit::assets::IconName;
@@ -25,19 +24,42 @@ pub(crate) fn render(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
+    // As `pluginsPage` in `ui_plugins.go`: the heading, the tab capsule and the
+    // install button on one row, 12 apart and 18 over the list.
+    let seg_width = if view.lang == crate::settings::Language::Chinese {
+        66.
+    } else {
+        94.
+    };
     let mut children: Vec<AnyElement> = vec![h_flex()
         .w_full()
         .items_center()
-        .gap(px(4.))
-        .child(div().flex_1().min_w_0().child(heading(
-            Some(view.t("Plugins").to_string()),
-            None,
-            theme,
-            view.lang,
-        )))
-        .child(plugins_tab(view, "Installed", false, theme, cx))
-        .child(plugins_tab(view, "Community", true, theme, cx))
-        .child(install_menu(view, cx))
+        .gap(px(12.))
+        .mb(px(18.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(30.))
+                .font_bold()
+                .text_color(theme.foreground)
+                .child(view.t("Plugins")),
+        )
+        .child(
+            h_flex()
+                .h(px(24.))
+                .p(px(2.))
+                .rounded(px(6.))
+                .bg(if theme.background.l < 0.5 {
+                    crate::sidebar::ink(255, 255, 255, 0.08)
+                } else {
+                    crate::sidebar::ink(0, 0, 0, 0.06)
+                })
+                .child(plugins_tab(view, "Installed", false, seg_width, theme, cx))
+                .child(plugins_tab(view, "Community", true, seg_width, theme, cx)),
+        )
+        .child(div().ml(px(-8.)).child(install_menu(view, cx)))
         .into_any_element()];
     if view.plugins_community {
         children.push(community(view, theme, cx));
@@ -75,36 +97,62 @@ fn plugins_tab(
     view: &AppView,
     label: &'static str,
     community: bool,
+    width: f32,
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let selected = view.plugins_community == community;
+    let dark = theme.background.l < 0.5;
+    let capsule = if dark {
+        crate::sidebar::ink(255, 255, 255, 0.24)
+    } else {
+        white()
+    };
+    let divider = if dark {
+        crate::sidebar::ink(255, 255, 255, 0.13)
+    } else {
+        crate::sidebar::ink(0, 0, 0, 0.13)
+    };
     div()
         .id(if community {
             "plugins-tab-community"
         } else {
             "plugins-tab-installed"
         })
-        .h(px(30.))
-        .px(px(14.))
+        .w(px(width))
+        .h(px(20.))
         .flex()
         .items_center()
-        .rounded_full()
+        .justify_center()
+        .rounded(px(5.))
         .cursor_pointer()
+        .text_color(theme.foreground)
         .when(selected, |tab| {
-            tab.bg(theme.primary)
-                .text_color(theme.primary_foreground)
+            let tab = tab.bg(capsule);
+            if dark {
+                tab
+            } else {
+                tab.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.5), crate::sidebar::ink(0, 0, 0, 0.2))
+                        .blur_radius(px(1.)),
+                    BoxShadow::new(px(0.), px(1.), crate::sidebar::ink(0, 0, 0, 0.06))
+                        .blur_radius(px(3.)),
+                ])
+            }
         })
         .when(!selected, |tab| {
-            tab.bg(theme.muted)
-                .text_color(theme.muted_foreground)
-                .hover(|tab| tab.opacity(0.82))
+            let hover = if dark {
+                crate::sidebar::ink(255, 255, 255, 0.06)
+            } else {
+                crate::sidebar::ink(0, 0, 0, 0.04)
+            };
+            tab.hover(move |tab| tab.bg(hover))
+                .active(move |tab| tab.bg(divider))
         })
         .on_click(cx.listener(move |view, _, _, cx| view.choose_plugins_tab(community, cx)))
         .child(
             div()
                 .text_size(px(13.))
-                .font_medium()
                 .child(view.t(label)),
         )
         .into_any_element()
@@ -174,9 +222,8 @@ fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyEle
     children.push(
         h_flex()
             .w_full()
-            .gap(px(14.))
+            .gap(px(16.))
             .items_center()
-            .mb(px(6.))
             .child(
                 div()
                     .flex_1()
@@ -226,7 +273,7 @@ fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyEle
             .map(|_| {
                 div()
                     .w(px(260.))
-                    .h(px(132.))
+                    .h(px(150.))
                     .rounded(px(14.))
                     .bg(theme.muted)
                     .into_any_element()
@@ -236,7 +283,7 @@ fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyEle
             h_flex()
                 .w_full()
                 .flex_wrap()
-                .gap(px(14.))
+                .gap(px(16.))
                 .children(bones)
                 .into_any_element(),
         );
@@ -290,7 +337,7 @@ fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyEle
             h_flex()
                 .w_full()
                 .flex_wrap()
-                .gap(px(14.))
+                .gap(px(16.))
                 .children(cards)
                 .into_any_element(),
         );
@@ -333,7 +380,7 @@ fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyEle
         }
         let _ = lang;
     }
-    v_flex().w_full().gap(px(12.)).children(children).into_any_element()
+    v_flex().w_full().gap(px(18.)).children(children).into_any_element()
 }
 
 /// A plugin on GitHub: who made it and what it does, a link to its
@@ -508,6 +555,7 @@ fn card(
             h_flex()
                 .px(px(16.))
                 .py(px(14.))
+                .min_h(px(TILE + 28.))
                 .gap(px(12.))
                 .items_center()
                 .child(
@@ -536,9 +584,10 @@ fn card(
             card.child(div().h(px(1.)).w_full().bg(theme.border))
                 .child(
                     v_flex()
-                        .px(px(16.))
                         .pt(px(14.))
+                        .pr(px(16.))
                         .pb(px(16.))
+                        .pl(px(16. + TILE + 12.))
                         .gap(px(14.))
                         .children(body),
                 )
@@ -919,17 +968,18 @@ fn plugin_card(
             .into_any_element(),
     );
     let switch_label = i18n::enable_plugin(lang, &info.name);
+    let switch_entity = cx.entity().downgrade();
     controls.push(
-        Button::new(SharedString::from(format!("plugin-enabled-{index}")))
-            .label(view.t(if enabled { "On" } else { "Off" }))
+        gpui_kit::component::switch::Switch::new(SharedString::from(format!("plugin-enabled-{index}")))
+            .checked(enabled)
             .tooltip(switch_label.clone())
             .accessibility_label(switch_label)
-            .when(enabled, |button| button.primary())
-            .when(!enabled, |button| button.ghost())
             .disabled(enabled && last)
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.set_plugin_enabled(index, !enabled, cx)
-            }))
+            .on_click(move |next, _, cx| {
+                let _ = switch_entity.update(cx, |view, cx| {
+                    view.set_plugin_enabled(index, *next, cx)
+                });
+            })
             .into_any_element(),
     );
 
