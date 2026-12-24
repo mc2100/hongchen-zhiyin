@@ -587,3 +587,5 @@ derivative work and is distributed under the same license.
 - M126: the page's scroll edges fade in and out over 180 ms rather than snapping, and the top edge shows while the pointer is over the top strip even with nothing under it, as `edgeShown` and `pageTop` in MyGo's `ui_main.go` animate them; opening Now Playing fades both away — done.
 
 - M127: the settings window fades a soft edge in under its header while the page scrolls under it or the pointer is over the header, as `underTop`, `headerHovered` and `edgeShown` in MyGo's `ui_settings.go` show it over 180 ms, and it goes away again at the top of the page or once the pointer leaves — done.
+
+- M128: the volume popover's knob darkens a little while the pointer holds it, as `popKnobPressed` in MyGo's `ui_player.go` draws it, and its percentage shows in tabular figures so the digits keep their columns as the wheel or the slider turns it — done.

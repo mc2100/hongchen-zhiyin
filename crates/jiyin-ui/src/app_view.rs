@@ -251,6 +251,9 @@ pub struct AppView {
     pub(crate) search_highlight: Option<usize>,
     /// Whether the speaker's popover is open, and where it is anchored.
     pub(crate) volume_open: bool,
+    /// Whether the pointer holds the volume slider's knob, which darkens
+    /// while it does, as `popKnobPressed` in `ui_player.go` draws it.
+    pub(crate) volume_pressed: bool,
     pub(crate) volume_bounds: Option<Bounds<Pixels>>,
     pub(crate) player_bar_bounds: Option<Bounds<Pixels>>,
     /// Where the pointer holds a scrubber's knob, from 0 to 1, so the bar
@@ -902,6 +905,7 @@ impl AppView {
             suggest_generation: 0,
             search_highlight: None,
             volume_open: false,
+            volume_pressed: false,
             volume_bounds: None,
             player_bar_bounds: None,
             scrub: None,

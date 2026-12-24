@@ -26,6 +26,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                 let bottom = f32::from(bar.size.height) - button_top + 10.0;
                 Some(volume_popover(
                     snapshot.volume,
+                    view.volume_pressed,
                     &theme,
                     left,
                     bottom,
@@ -965,6 +966,7 @@ fn volume_dismiss(cx: &mut Context<AppView>) -> AnyElement {
             cx.listener(|view, _: &MouseDownEvent, _, cx| {
                 view.volume_open = false;
                 view.volume_bounds = None;
+                view.volume_pressed = false;
                 cx.notify();
             }),
         )
@@ -973,6 +975,7 @@ fn volume_dismiss(cx: &mut Context<AppView>) -> AnyElement {
 
 fn volume_popover(
     volume: f32,
+    pressed: bool,
     theme: &Theme,
     left: f32,
     bottom: f32,
@@ -987,7 +990,15 @@ fn volume_popover(
     } else {
         crate::sidebar::ink(0, 0, 0, 0.12)
     };
-    let knob_colour = if dark {
+    let knob_colour = if pressed {
+        // Pressed, the knob darkens a little, as `popKnobPressed` in
+        // `ui_player.go` does.
+        if dark {
+            Hsla::from(rgb(0xdedede))
+        } else {
+            Hsla::from(rgb(0xf0f0f0))
+        }
+    } else if dark {
         Hsla::from(rgb(0xececec))
     } else {
         Hsla::from(rgb(0xffffff))
@@ -1012,8 +1023,11 @@ fn volume_popover(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                view.volume_pressed = true;
                 if let Some(area) = down_bounds.get() {
                     view.set_volume(volume_at(event.position.y, area), cx);
+                } else {
+                    cx.notify();
                 }
             }),
         )
@@ -1024,6 +1038,24 @@ fn volume_popover(
                 }
             }
         }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|view, _, _, cx| {
+                if view.volume_pressed {
+                    view.volume_pressed = false;
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|view, _, _, cx| {
+                if view.volume_pressed {
+                    view.volume_pressed = false;
+                    cx.notify();
+                }
+            }),
+        )
         .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
             scroll_volume(view, event, cx);
             cx.notify();
@@ -1102,6 +1134,7 @@ fn volume_popover(
             div()
                 .text_size(px(11.))
                 .font_medium()
+                .font_features(crate::tabular())
                 .text_color(muted)
                 .child(percent),
         )
