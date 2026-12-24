@@ -362,10 +362,10 @@ pub(crate) fn smoking(smoke: bool, snapshot: &Snapshot) -> bool {
 /// one after another, each drifting back along the bar and rising, growing
 /// and fading over its life, thicker as the music swells. Where a wisp is
 /// follows from the song's position alone, so nothing is kept between frames.
-fn draw_smoke(window: &mut Window, head_x: f32, cy: f32, phase: f32, color: Hsla) {
+fn draw_smoke(window: &mut Window, head_x: f32, cy: f32, phase: f32, bass: f32, color: Hsla) {
     const LIFE: f32 = 1.4;
     const WISPS: i32 = 24;
-    let loud = 0.35 + 0.3 * (phase * 2.1).sin().abs();
+    let loud = bass.clamp(0.0, 1.0);
     let interval = LIFE / WISPS as f32;
     let first = (phase / interval).floor() as i32;
     for j in 0..WISPS {
@@ -402,8 +402,7 @@ fn draw_smoke(window: &mut Window, head_x: f32, cy: f32, phase: f32, color: Hsla
             );
         }
     }
-    // The glow of the playhead, swelling with the song, and its core.
-    let bass = loud * 0.6;
+    // The glow of the playhead, swelling with the bass, and its core.
     let glow = 9. + 8. * bass;
     crate::now_playing::fill_circle(window, head_x, cy, glow, Hsla { a: 0.10, ..color });
     crate::now_playing::fill_circle(window, head_x, cy, glow * 0.62, Hsla { a: 0.20, ..color });
@@ -449,6 +448,7 @@ pub(crate) fn scrubber_on_dark(
         0.0
     };
     let downloaded = snapshot.downloaded.clamp(0.0, 1.0);
+    let bass = view.smoke_bass();
     let fill = div().h_full().rounded_full().w(relative(ratio));
     let fill = if smoking {
         fill.bg(linear_gradient(
@@ -552,6 +552,7 @@ pub(crate) fn scrubber_on_dark(
                             f32::from(area.origin.x) + w * ratio,
                             f32::from(area.origin.y) + h / 2.,
                             phase,
+                            bass,
                             fill_colour,
                         );
                     },
@@ -596,6 +597,7 @@ fn progress_bars(
         0.0
     };
     let downloaded = snapshot.downloaded.clamp(0.0, 1.0);
+    let bass = view.smoke_bass();
     let fill = div().h_full().rounded_full().w(relative(ratio));
     let fill = if smoking {
         fill.bg(linear_gradient(
@@ -713,6 +715,7 @@ fn progress_bars(
                                     f32::from(area.origin.x) + w * ratio,
                                     f32::from(area.origin.y) + h / 2.,
                                     phase,
+                                    bass,
                                     fill_colour,
                                 );
                             },

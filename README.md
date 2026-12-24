@@ -589,3 +589,5 @@ derivative work and is distributed under the same license.
 - M127: the settings window fades a soft edge in under its header while the page scrolls under it or the pointer is over the header, as `underTop`, `headerHovered` and `edgeShown` in MyGo's `ui_settings.go` show it over 180 ms, and it goes away again at the top of the page or once the pointer leaves — done.
 
 - M128: the volume popover's knob darkens a little while the pointer holds it, as `popKnobPressed` in MyGo's `ui_player.go` draws it, and its percentage shows in tabular figures so the digits keep their columns as the wheel or the slider turns it — done.
+
+- M129: the smoke and glow of the progress bar's playhead follow the bass of what actually plays, as the scrubber in MyGo's `ui_player.go` steps `st.level` from `Levels()` and reads `group(0, 6)`: the low bands are smoothed like the equalizers (rising 18 a second, falling 6), loud music sheds more and brighter wisps and swells the glow and core, and quiet or unmeasured music rests small — done.

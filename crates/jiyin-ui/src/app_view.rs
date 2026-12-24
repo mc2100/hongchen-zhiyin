@@ -430,6 +430,9 @@ pub struct AppView {
     /// in MyGo's app hold them.
     row_bars: crate::bars::BarState,
     daily_bars: crate::bars::BarState,
+    /// The spectrum's low bands, smoothed, for the smoke and glow of the
+    /// progress bar's playhead, as `st.level` in `ui_player.go` holds them.
+    scrub_bars: crate::bars::BarState,
     /// Whether the pointer is over the daily card, and how far its covers
     /// have fanned out, from 0 to 1, with the speed they move at and which
     /// spring is the latest, as `fanned` and `stackSpring` in `ui_daily.go`.
@@ -993,6 +996,7 @@ impl AppView {
             scroll_edges: (false, false),
             row_bars: crate::bars::BarState::default(),
             daily_bars: crate::bars::BarState::default(),
+            scrub_bars: crate::bars::BarState::default(),
             daily_hovered: false,
             daily_fan: 0.0,
             daily_fan_v: 0.0,
@@ -5188,6 +5192,13 @@ impl AppView {
         let now = std::time::Instant::now();
         self.row_bars.step(now, levels, live);
         self.daily_bars.step(now, levels, live);
+        self.scrub_bars.step(now, levels, live);
+    }
+
+    /// How loud the low bands of what plays are, from 0 to 1, for the smoke
+    /// and glow of the progress bar's playhead, as `bass` in `ui_player.go`.
+    pub(crate) fn smoke_bass(&self) -> f32 {
+        self.scrub_bars.group(0, 6).clamp(0.0, 1.0)
     }
 
     /// Whether the page shows content under its top strip and player bar, as
