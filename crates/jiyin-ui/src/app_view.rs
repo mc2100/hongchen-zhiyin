@@ -161,6 +161,13 @@ pub struct AppView {
     /// `ui_cover.go` gathers a trackpad's travel until it rests.
     pub(crate) cover_swipe: f32,
     pub(crate) cover_swipe_gen: u64,
+    /// The glare on the cover under the pointer, how bright it is (0 to 1)
+    /// and where the pointer is on the cover, as `shine`, `gx` and `gy` in
+    /// `ui_cover.go` have them.
+    pub(crate) cover_shine: f32,
+    pub(crate) cover_shine_gen: u64,
+    pub(crate) cover_pointer: (f32, f32),
+    pub(crate) cover_origin: Option<Point<Pixels>>,
     /// Where the cover enters from when the song changes, a fraction of
     /// its width, positive from the right and negative from the left,
     /// springing to rest, as `coverSlide` in `ui_cover.go` brings it in.
@@ -855,6 +862,10 @@ impl AppView {
             cover_spring_gen: 0,
             cover_swipe: 0.0,
             cover_swipe_gen: 0,
+            cover_shine: 0.0,
+            cover_shine_gen: 0,
+            cover_pointer: (0.5, 0.5),
+            cover_origin: None,
             cover_enter: 0.0,
             cover_enter_v: 0.0,
             cover_enter_gen: 0,
@@ -5133,6 +5144,42 @@ impl AppView {
         .detach();
     }
 
+    /// Starts the cover's glare fading in or out as the pointer comes onto
+    /// it or leaves, over 300 ms as `shine` in `ui_cover.go` does.
+    pub(crate) fn set_cover_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        let target = if hovered { 1.0 } else { 0.0 };
+        if (self.cover_shine - target).abs() < 0.001 {
+            self.cover_shine = target;
+            return;
+        }
+        self.cover_shine_gen += 1;
+        let generation = self.cover_shine_gen;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.cover_shine_gen != generation {
+                        return false;
+                    }
+                    let step = 16.0 / 300.0;
+                    if view.cover_shine < target {
+                        view.cover_shine = (view.cover_shine + step).min(target);
+                    } else {
+                        view.cover_shine = (view.cover_shine - step).max(target);
+                    }
+                    cx.notify();
+                    (view.cover_shine - target).abs() > 0.0001
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
     /// Springs the cover back to its place after a short drag is let go, as
     /// the cover's swing in `ui_cover.go` settles it; with Reduce Motion on,
     /// it goes back at once.
@@ -7239,6 +7286,16 @@ mod tests {
         assert_eq!(mini_cover_opacity(0.5, true, false), 0.0);
         assert_eq!(mini_cover_opacity(0.5, false, false), 1.0);
         assert_eq!(mini_cover_opacity(0.5, true, true), 1.0);
+        // The cover's glare is a core of light fading out in rings.
+        use crate::now_playing::{glare_rings, GLARE_RINGS};
+        let rings = glare_rings(400., 64., 90., 0.26);
+        assert!(rings[0].0 > rings[GLARE_RINGS - 1].0);
+        assert!((rings[GLARE_RINGS - 1].0 - 64.).abs() < 0.01);
+        assert!(rings.iter().all(|ring| ring.1 > 0.0 && ring.1 <= 1.0));
+        assert!(rings.iter().map(|ring| ring.1).sum::<f32>() > 0.2);
+        assert!(glare_rings(400., 64., 90., 0.0)
+            .iter()
+            .all(|ring| ring.1 == 0.0));
         // The page's scroll edges fade in and out over 180 ms.
         use super::edge_step;
         let mut edge = 0.0;

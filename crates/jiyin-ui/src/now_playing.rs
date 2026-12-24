@@ -46,6 +46,33 @@ fn lighten(color: Hsla, amount: f32) -> Hsla {
     })
 }
 
+/// How many rings make the glare under the pointer on the cover.
+pub(crate) const GLARE_RINGS: usize = 12;
+
+/// The rings that make the cover's glare under the pointer, from the outer
+/// edge in: each one's radius and how much light it adds, as `glareShader`
+/// in `ui_cover.go` draws a light with a bright core and a soft falloff.
+pub(crate) fn glare_rings(
+    size: f32,
+    core: f32,
+    sigma: f32,
+    alpha: f32,
+) -> [(f32, f32); GLARE_RINGS] {
+    let mut rings = [(0.0, 0.0); GLARE_RINGS];
+    let outer = (core + sigma * 2.4).min(size.max(core + 1.0));
+    let mut prev = 0.0f32;
+    for (i, ring) in rings.iter_mut().enumerate() {
+        let f = 1.0 - i as f32 / (GLARE_RINGS as f32 - 1.0);
+        let r = core + (outer - core) * f;
+        let d = (r - core).max(0.0);
+        let want = alpha * (-(d * d) / (2.0 * sigma * sigma)).exp();
+        let step = ((want - prev) / (1.0 - prev).max(1e-3)).clamp(0.0, 1.0);
+        *ring = (r, step);
+        prev = want;
+    }
+    rings
+}
+
 /// Now Playing's backdrop for the fog experiment, as `settings.Fog` asks: the
 /// cover's deep and rich colors wash the room, and soft blobs of its glow
 /// drift up through them as the song plays, fading as they rise.
@@ -629,6 +656,9 @@ fn body(
             cover_box(image, cover_size, theme, player_style, snapshot),
             cover_size,
             cover_offset,
+            view.cover_shine,
+            view.cover_pointer,
+            player_style,
             i18n::tr(lang, "Album Cover"),
             cx,
         ))
@@ -876,9 +906,39 @@ fn drag_cover(
     inner: AnyElement,
     size: f32,
     offset: f32,
+    shine: f32,
+    pointer: (f32, f32),
+    style: PlayerStyle,
     label: &'static str,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
+    let glare = (shine > 0.01 && style == PlayerStyle::Cover).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(px(16.))
+            .overflow_hidden()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |area, _, window, _| {
+                        let w = f32::from(area.size.width);
+                        let h = f32::from(area.size.height);
+                        let cx = f32::from(area.origin.x) + w * pointer.0;
+                        let cy = f32::from(area.origin.y) + h * pointer.1;
+                        for (r, alpha) in glare_rings(w, w * 0.16, w * 0.225, 0.26 * shine) {
+                            if alpha > 0.001 {
+                                fill_circle(window, cx, cy, r, white(alpha));
+                            }
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    });
+    let entity = cx.entity();
     div()
         .id("np-cover")
         .relative()
@@ -886,6 +946,12 @@ fn drag_cover(
         .flex_shrink_0()
         .cursor_pointer()
         .aria_label(label)
+        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+            view.set_cover_hover(*hovered, cx);
+        }))
+        .on_prepaint(move |bounds, _, cx| {
+            entity.update(cx, |view, _| view.cover_origin = Some(bounds.origin));
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {
@@ -905,6 +971,18 @@ fn drag_cover(
         )
         .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
             if !event.dragging() {
+                // The glare follows the pointer across the cover, as `gx`
+                // and `gy` in `ui_cover.go` do.
+                if let Some(origin) = view.cover_origin {
+                    let x = (f32::from(event.position.x - origin.x) / size).clamp(0.0, 1.0);
+                    let y = (f32::from(event.position.y - origin.y) / size).clamp(0.0, 1.0);
+                    if (view.cover_pointer.0 - x).abs() > 0.002
+                        || (view.cover_pointer.1 - y).abs() > 0.002
+                    {
+                        view.cover_pointer = (x, y);
+                        cx.notify();
+                    }
+                }
                 return;
             }
             let Some(drag) = view.cover_drag.as_mut() else {
@@ -973,7 +1051,8 @@ fn drag_cover(
                 .relative()
                 .left(px(offset))
                 .opacity(1.0 - 0.6 * (offset.abs() / size).min(1.0))
-                .child(inner),
+                .child(inner)
+                .children(glare),
         )
         .into_any_element()
 }
