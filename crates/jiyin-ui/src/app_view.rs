@@ -161,6 +161,16 @@ pub struct AppView {
     /// `ui_cover.go` gathers a trackpad's travel until it rests.
     pub(crate) cover_swipe: f32,
     pub(crate) cover_swipe_gen: u64,
+    /// Where the cover enters from when the song changes, a fraction of
+    /// its width, positive from the right and negative from the left,
+    /// springing to rest, as `coverSlide` in `ui_cover.go` brings it in.
+    pub(crate) cover_enter: f32,
+    pub(crate) cover_enter_v: f32,
+    pub(crate) cover_enter_gen: u64,
+    /// The song the cover showed last, to tell which way the next one
+    /// slides in from.
+    pub(crate) cover_track: String,
+    pub(crate) cover_at: i32,
     /// Which pane it shows beside its cover.
     pub(crate) now_pane: now_playing::NowPane,
     /// Where the words are scrolled, and the line they were brought to.
@@ -659,6 +669,32 @@ impl AppView {
                         view.radio_failed(failure, cx);
                     }
                     let snapshot = view.player.snapshot();
+                    // The next song's cover slides in from the side the
+                    // queue moved towards, as the cover's slide in
+                    // `ui_cover.go` brings it in.
+                    let track_key = snapshot
+                        .track
+                        .as_ref()
+                        .map(|track| {
+                            format!("{}\0{}", track.source.as_deref().unwrap_or(""), track.id)
+                        })
+                        .unwrap_or_default();
+                    if track_key != view.cover_track {
+                        let changed = !view.cover_track.is_empty() && !track_key.is_empty();
+                        view.cover_track = track_key;
+                        if changed && view.now_playing && !cx.reduce_motion() {
+                            let dir = if view.cover_at >= 0
+                                && snapshot.at >= 0
+                                && snapshot.at < view.cover_at
+                            {
+                                -1.0
+                            } else {
+                                1.0
+                            };
+                            view.slide_cover(dir, cx);
+                        }
+                        view.cover_at = snapshot.at;
+                    }
                     // A heart's burst lasts three quarters of a second, as
                     // `burstTime` in `ui_like.go` holds it.
                     let burst_active = view.like_burst.as_ref().is_some_and(|(_, started)| {
@@ -797,6 +833,11 @@ impl AppView {
             cover_spring_gen: 0,
             cover_swipe: 0.0,
             cover_swipe_gen: 0,
+            cover_enter: 0.0,
+            cover_enter_v: 0.0,
+            cover_enter_gen: 0,
+            cover_track: String::new(),
+            cover_at: -1,
             now_pane: if settings.lyrics_stage {
                 now_playing::NowPane::Stage
             } else {
@@ -4866,6 +4907,42 @@ impl AppView {
         .detach();
     }
 
+    /// Brings the cover in from the side the song changed toward, as the
+    /// cover's slide in `ui_cover.go` does: from the right going on, from
+    /// the left going back, on a spring to rest.
+    pub(crate) fn slide_cover(&mut self, dir: f32, cx: &mut Context<Self>) {
+        self.cover_enter = dir * 0.5;
+        self.cover_enter_v = 0.0;
+        self.cover_enter_gen += 1;
+        let generation = self.cover_enter_gen;
+        cx.notify();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.cover_enter_gen != generation {
+                        return false;
+                    }
+                    let (value, velocity) = crate::now_playing::slide_step(
+                        view.cover_enter,
+                        view.cover_enter_v,
+                        0.016,
+                    );
+                    view.cover_enter = value;
+                    view.cover_enter_v = velocity;
+                    cx.notify();
+                    value != 0.0 || velocity != 0.0
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
     /// Gathers two fingers' travel across the cover, and lets it go once
     /// they rest for `swipeRest`, as the cover's scroll in `ui_cover.go`
     /// flings it to the next song or the one before, or lets it fall back.
@@ -6963,6 +7040,30 @@ mod tests {
         ));
         assert_eq!(swipe_offset(-size * 0.25, size), -size * 0.25);
         assert!(swipe_offset(-size, size).abs() < size);
+        // The cover slides in to rest from either side.
+        use crate::now_playing::slide_step;
+        let mut value = 0.5;
+        let mut velocity = 0.0;
+        for _ in 0..400 {
+            let (next, speed) = slide_step(value, velocity, 0.016);
+            value = next;
+            velocity = speed;
+            if value == 0.0 && velocity == 0.0 {
+                break;
+            }
+        }
+        assert_eq!((value, velocity), (0.0, 0.0));
+        let mut left = -0.5;
+        let mut speed = 0.0;
+        for _ in 0..400 {
+            let (next, v) = slide_step(left, speed, 0.016);
+            left = next;
+            speed = v;
+            if left == 0.0 && speed == 0.0 {
+                break;
+            }
+        }
+        assert_eq!((left, speed), (0.0, 0.0));
         // The spring settles exactly at rest.
         let mut offset = 120.0;
         let mut velocity = -400.0;

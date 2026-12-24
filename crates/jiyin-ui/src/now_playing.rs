@@ -560,7 +560,9 @@ fn body(
         .cover_drag
         .map(|drag| drag.offset)
         .or_else(|| view.cover_spring.map(|(offset, _)| offset))
-        .unwrap_or_else(|| swipe_offset(view.cover_swipe, cover_size));
+        .unwrap_or_else(|| {
+            swipe_offset(view.cover_swipe, cover_size) + view.cover_enter * cover_size
+        });
     let status = if snapshot.loading {
         i18n::tr(lang, "Buffering…").to_string()
     } else {
@@ -734,6 +736,21 @@ pub(crate) fn swipe_release(swipe: f32, size: f32) -> CoverRelease {
         CoverRelease::Prev
     } else {
         CoverRelease::Settle
+    }
+}
+
+/// One step of a cover sliding in to rest from a fraction of its width
+/// away, under `coverSlide`'s spring, resting exactly once it is all but
+/// there.
+pub(crate) fn slide_step(value: f32, velocity: f32, dt: f32) -> (f32, f32) {
+    let dt = dt.clamp(0.0, 0.032);
+    let accel = -220.0 * value - 20.0 * velocity;
+    let velocity = velocity + accel * dt;
+    let value = value + velocity * dt;
+    if value.abs() < 0.002 && velocity.abs() < 0.02 {
+        (0.0, 0.0)
+    } else {
+        (value, velocity)
     }
 }
 
