@@ -290,6 +290,11 @@ pub struct Settings {
     pub cache_mb: u64,
     /// Where the volume was left, from 0 to 1, as `settings.Volume` keeps it.
     pub volume: f32,
+    /// Whether lyrics show on the stage, Folia's style, when Now Playing
+    /// opens or the bar's lyrics button is pressed, as `LyricsStage` in
+    /// `settings.go` keeps it.
+    #[serde(rename = "lyricsStage", default, skip_serializing_if = "is_false")]
+    pub lyrics_stage: bool,
     /// How the stage sets its lyrics, as `StageStyle` in `settings.go` keeps
     /// it: Flow, which is left out of the file, Steps or Tilt.
     #[serde(
@@ -375,6 +380,7 @@ impl Default for Settings {
             normalize: true,
             cache_mb: 2048,
             volume: 0.8,
+            lyrics_stage: false,
             stage_style: StageStyle::Flow,
             stage_sparks: false,
             player_style: PlayerStyle::Cover,
@@ -711,6 +717,16 @@ mod tests {
         let settings: Settings =
             serde_json::from_str(r#"{"stageSparks":true}"#).expect("settings");
         assert!(settings.stage_sparks);
+        // Lyrics show on the stage only once chosen, as MyGo's LyricsStage
+        // keeps the choice for the next song.
+        assert!(!Settings::default().lyrics_stage);
+        let stage: Settings =
+            serde_json::from_str(r#"{"lyricsStage":true}"#).expect("settings");
+        assert!(stage.lyrics_stage);
+        let json = serde_json::to_string(&stage).expect("settings");
+        assert!(json.contains(r#""lyricsStage":true"#));
+        let json = serde_json::to_string(&Settings::default()).expect("settings");
+        assert!(!json.contains("lyricsStage"));
         // The player style reads as MyGo writes it, and Cover is left out.
         assert_eq!(Settings::default().player_style, PlayerStyle::Cover);
         let vinyl: Settings =

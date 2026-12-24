@@ -242,7 +242,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
             view.now_pane = NowPane::Queue;
         }
     } else if view.now_pane == NowPane::Show {
-        view.now_pane = NowPane::Lyrics;
+        view.now_pane = view.lyrics_pane_chosen();
     }
     let can_comments = snapshot
         .track
@@ -1461,8 +1461,7 @@ fn pane_tabs(
                 .text_color(if selected { white(1.0) } else { white(0.55) })
                 .child(label)
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    view.now_pane = pane;
-                    cx.notify();
+                    view.choose_pane(pane, cx);
                 }))
                 .into_any_element()
         }))

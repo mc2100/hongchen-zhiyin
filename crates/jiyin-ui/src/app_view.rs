@@ -782,7 +782,11 @@ impl AppView {
             now_anim_open: false,
             now_anim_gen: 0,
             cover_drag: None,
-            now_pane: now_playing::NowPane::default(),
+            now_pane: if settings.lyrics_stage {
+                now_playing::NowPane::Stage
+            } else {
+                now_playing::NowPane::default()
+            },
             now_scroll: ScrollHandle::new(),
             now_lyric_track: String::new(),
             now_lyric_at: None,
@@ -2553,6 +2557,34 @@ impl AppView {
         cx.notify();
     }
 
+    /// The pane of lyrics the listener chose last, as `lyricsPaneChosen` in
+    /// `ui_nowplaying.go` answers: the stage or the words.
+    pub(crate) fn lyrics_pane_chosen(&self) -> now_playing::NowPane {
+        if self.settings.lyrics_stage {
+            now_playing::NowPane::Stage
+        } else {
+            now_playing::NowPane::Lyrics
+        }
+    }
+
+    /// Shows pane `pane` in Now Playing, remembering lyrics or the stage,
+    /// whichever was chosen, for the next song, as `choosePane` in
+    /// `ui_nowplaying.go` does.
+    pub(crate) fn choose_pane(&mut self, pane: now_playing::NowPane, cx: &mut Context<Self>) {
+        self.now_pane = pane;
+        if matches!(
+            pane,
+            now_playing::NowPane::Lyrics | now_playing::NowPane::Stage
+        ) {
+            let stage = pane == now_playing::NowPane::Stage;
+            if self.settings.lyrics_stage != stage {
+                self.settings.lyrics_stage = stage;
+                self.settings.save();
+            }
+        }
+        cx.notify();
+    }
+
     /// Takes how Now Playing shows the song playing, and keeps it, as the
     /// Now Playing Style setting in `ui_settings.go` does.
     pub(crate) fn set_player_style(&mut self, style: PlayerStyle, cx: &mut Context<Self>) {
@@ -2904,8 +2936,7 @@ impl AppView {
                         .is_some_and(|track| self.track_can(track, "comments"));
                     let panes = now_playing::panes(episode, comments);
                     if let Some((pane, _)) = panes.get(number.saturating_sub(1)) {
-                        self.now_pane = *pane;
-                        cx.notify();
+                        self.choose_pane(*pane, cx);
                         return true;
                     }
                     false

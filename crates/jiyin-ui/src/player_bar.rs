@@ -835,7 +835,7 @@ fn right_controls(
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if has_track {
                         view.now_playing = true;
-                        view.now_pane = crate::now_playing::NowPane::Lyrics;
+                        view.now_pane = view.lyrics_pane_chosen();
                         cx.notify();
                     }
                 })),

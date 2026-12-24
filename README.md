@@ -571,3 +571,5 @@ derivative work and is distributed under the same license.
 - M118: the progress bar seeks once, where the pointer lets it go, as `scrubState` in MyGo's `ui_player.go` seeks on release: pressing and dragging only holds the bar and clock under the pointer, even off the thin bar, and letting go seeks there once, kept a second short of the end so it never plays the next song — done.
 
 - M119: a progress bar the pointer holds stays thick and keeps its knob showing even when the pointer strays off the thin bar, and its smoke holds still until it is let go, as `held` and `!st.held` in MyGo's `ui_player.go` scrubber do — done.
+
+- M120: Now Playing remembers whether lyrics or the stage was chosen last, as `LyricsStage`, `lyricsPaneChosen` and `choosePane` in MyGo's `settings.go` and `ui_nowplaying.go` do: choosing either tab, or its shortcut, keeps the choice in settings, the app opens on it, the bar's lyrics button goes to it, and a song after an episode returns to it — done.
