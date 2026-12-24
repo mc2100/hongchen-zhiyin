@@ -583,3 +583,5 @@ derivative work and is distributed under the same license.
 - M124: Now Playing's tabs and close button show only while the pointer is in its window, fading in and out over 200 ms as `reveal` in MyGo's `ui_nowplaying.go` does: opening it from the bar, its lyrics or queue button, or the L key brings them in at once, and moving the pointer out of the window fades them away until it comes back — done.
 
 - M125: the parts of Now Playing rise into place one after another as it opens, as `npRise` in MyGo's `ui_nowplaying.go` staggers them: the title and artists first, then the scrubber and the times, the controls, and the volume, each fading in and lifting 24 DIPs over four tenths of the opening, and all gone the other way as it closes — done.
+
+- M126: the page's scroll edges fade in and out over 180 ms rather than snapping, and the top edge shows while the pointer is over the top strip even with nothing under it, as `edgeShown` and `pageTop` in MyGo's `ui_main.go` animate them; opening Now Playing fades both away — done.

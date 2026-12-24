@@ -177,6 +177,15 @@ pub struct AppView {
     pub(crate) np_pointer_in: bool,
     pub(crate) np_reveal: f32,
     pub(crate) np_reveal_gen: u64,
+    /// How far the page's scroll edges have faded in, as `edgeShown` in
+    /// `ui_main.go` shows them over 180 ms while content lies under a bar
+    /// or the pointer is over the top strip.
+    pub(crate) edge_top: f32,
+    pub(crate) edge_bottom: f32,
+    pub(crate) top_bar_hovered: bool,
+    pub(crate) edge_gen: u64,
+    pub(crate) edge_animating: bool,
+    pub(crate) edge_target: (f32, f32),
     /// Which pane it shows beside its cover.
     pub(crate) now_pane: now_playing::NowPane,
     /// Where the words are scrolled, and the line they were brought to.
@@ -744,6 +753,7 @@ impl AppView {
                         view.scroll_edges = edges;
                         cx.notify();
                     }
+                    view.animate_edges(cx);
                     let bars_active = view.row_bars.active() || view.daily_bars.active();
                     interval = if burst_active
                         || backdrop_fading
@@ -847,6 +857,12 @@ impl AppView {
             np_pointer_in: false,
             np_reveal: 0.0,
             np_reveal_gen: 0,
+            edge_top: 0.0,
+            edge_bottom: 0.0,
+            top_bar_hovered: false,
+            edge_gen: 0,
+            edge_animating: false,
+            edge_target: (0.0, 0.0),
             now_pane: if settings.lyrics_stage {
                 now_playing::NowPane::Stage
             } else {
@@ -4920,6 +4936,83 @@ impl AppView {
         .detach();
     }
 
+    /// Takes whether the pointer is over the page's top strip, which shows
+    /// the top edge even with nothing under it, as `pageTop` in
+    /// `ui_main.go` does.
+    pub(crate) fn set_top_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.top_bar_hovered == hovered {
+            return;
+        }
+        self.top_bar_hovered = hovered;
+        self.animate_edges(cx);
+    }
+
+    /// Fades the page's scroll edges toward what it shows, over 180 ms, as
+    /// `edgeShown` in `ui_main.go` animates them.
+    pub(crate) fn animate_edges(&mut self, cx: &mut Context<Self>) {
+        let (under_top, under_bottom) = self.scroll_edges();
+        let target_top = if (under_top || self.top_bar_hovered) && !self.now_playing {
+            1.0
+        } else {
+            0.0
+        };
+        let target_bottom = if under_bottom && !self.now_playing {
+            1.0
+        } else {
+            0.0
+        };
+        if self.edge_top == target_top && self.edge_bottom == target_bottom {
+            if self.edge_animating {
+                self.edge_animating = false;
+                self.edge_gen += 1;
+            }
+            return;
+        }
+        if self.edge_animating && self.edge_target == (target_top, target_bottom) {
+            return;
+        }
+        self.edge_target = (target_top, target_bottom);
+        self.edge_animating = true;
+        self.edge_gen += 1;
+        let generation = self.edge_gen;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.edge_gen != generation {
+                        return false;
+                    }
+                    let (under_top, under_bottom) = view.scroll_edges();
+                    let target_top =
+                        if (under_top || view.top_bar_hovered) && !view.now_playing {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                    let target_bottom = if under_bottom && !view.now_playing {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    view.edge_top = edge_step(view.edge_top, target_top, 0.016);
+                    view.edge_bottom = edge_step(view.edge_bottom, target_bottom, 0.016);
+                    let keep = view.edge_top != target_top || view.edge_bottom != target_bottom;
+                    if !keep {
+                        view.edge_animating = false;
+                    }
+                    cx.notify();
+                    keep
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
     /// Opens Now Playing with its tabs and close button showing, as the
     /// pointer that opened it is in the window.
     pub(crate) fn show_now_playing(&mut self) {
@@ -6224,7 +6317,7 @@ impl Render for AppView {
                                 // While content scrolls under the strip and
                                 // the player bar, a fade softens it where it
                                 // goes under, as MyGo's glass edges do.
-                                .when(under_top && !self.now_playing, |panel| {
+                                .when(self.edge_top > 0.0 && !self.now_playing, |panel| {
                                     panel.child(
                                         div()
                                             .absolute()
@@ -6232,6 +6325,7 @@ impl Render for AppView {
                                             .left_0()
                                             .right_0()
                                             .h(px(18.))
+                                            .opacity(self.edge_top)
                                             .bg(linear_gradient(
                                                 180.,
                                                 linear_color_stop(theme.background, 0.),
@@ -6239,7 +6333,7 @@ impl Render for AppView {
                                             )),
                                     )
                                 })
-                                .when(under_bottom && !self.now_playing, |panel| {
+                                .when(self.edge_bottom > 0.0 && !self.now_playing, |panel| {
                                     panel.child(
                                         div()
                                             .absolute()
@@ -6247,6 +6341,7 @@ impl Render for AppView {
                                             .left_0()
                                             .right_0()
                                             .h(px(18.))
+                                            .opacity(self.edge_bottom)
                                             .bg(linear_gradient(
                                                 180.,
                                                 linear_color_stop(theme.background.opacity(0.), 0.),
@@ -6900,6 +6995,17 @@ fn np_covers(now_playing: bool, now_t: f32, now_pull: f32, now_held: bool) -> bo
 /// `pageScroll` watch in `ui_main.go` reads `Y` and `MaxY`: under the top
 /// only once scrolled down past it, under the player bar while there is more
 /// than `extra` past the bottom.
+/// One 16 ms step of the 180 ms fade the page's scroll edges take, as
+/// `edgeShown` in `ui_main.go` animates them.
+fn edge_step(value: f32, target: f32, dt: f32) -> f32 {
+    let step = dt.clamp(0.0, 0.032) / 0.18;
+    if value < target {
+        (value + step).min(target)
+    } else {
+        (value - step).max(target)
+    }
+}
+
 fn scroll_edges(offset: f32, max: f32, extra: f32) -> (bool, bool) {
     (offset > 0.5, max - offset > extra + 0.5)
 }
@@ -6922,6 +7028,7 @@ fn page_top(view: &AppView, window: &mut Window, cx: &mut Context<AppView>) -> A
     let back = view.can_go_back();
     let forward = view.can_go_forward();
     h_flex()
+        .id("page-top")
         .absolute()
         .top_0()
         .left_0()
@@ -6931,6 +7038,9 @@ fn page_top(view: &AppView, window: &mut Window, cx: &mut Context<AppView>) -> A
         .gap_1()
         .px_3()
         .bg(theme.background)
+        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+            view.set_top_hovered(*hovered, cx);
+        }))
         .when(back, |row| {
             row.child(
                 Button::new("back")
@@ -7095,6 +7205,22 @@ mod tests {
         ));
         assert_eq!(swipe_offset(-size * 0.25, size), -size * 0.25);
         assert!(swipe_offset(-size, size).abs() < size);
+        // The page's scroll edges fade in and out over 180 ms.
+        use super::edge_step;
+        let mut edge = 0.0;
+        let mut steps = 0;
+        while edge < 1.0 {
+            edge = edge_step(edge, 1.0, 0.016);
+            steps += 1;
+            assert!(steps <= 20);
+        }
+        assert_eq!(edge, 1.0);
+        assert_eq!(steps, 12);
+        let mut gone = 1.0;
+        for _ in 0..12 {
+            gone = edge_step(gone, 0.0, 0.016);
+        }
+        assert_eq!(gone, 0.0);
         // The parts of Now Playing rise into place one after another as it
         // opens, and are all there at rest.
         use crate::now_playing::rise_at;
