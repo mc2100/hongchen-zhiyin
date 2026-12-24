@@ -476,9 +476,7 @@ pub(crate) fn scrubber_on_dark(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {
                 if let Some(area) = down_bounds.get() {
-                    let ratio = ratio_at(event.position, area);
-                    view.scrub = Some(ratio);
-                    seek(view, duration, ratio);
+                    view.scrub = Some(ratio_at(event.position, area));
                     cx.notify();
                 }
             }),
@@ -486,28 +484,18 @@ pub(crate) fn scrubber_on_dark(
         .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
             if event.dragging() {
                 if let Some(area) = move_bounds.get() {
-                    let ratio = ratio_at(event.position, area);
-                    view.scrub = Some(ratio);
-                    seek(view, duration, ratio);
+                    view.scrub = Some(ratio_at(event.position, area));
                     cx.notify();
                 }
             }
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|view, _, _, cx| {
-                if view.scrub.take().is_some() {
-                    cx.notify();
-                }
-            }),
+            cx.listener(move |view, _, _, cx| release_scrub(view, duration, cx)),
         )
         .on_mouse_up_out(
             MouseButton::Left,
-            cx.listener(|view, _, _, cx| {
-                if view.scrub.take().is_some() {
-                    cx.notify();
-                }
-            }),
+            cx.listener(move |view, _, _, cx| release_scrub(view, duration, cx)),
         )
         .child(
             div()
@@ -646,9 +634,7 @@ fn progress_bars(
                     MouseButton::Left,
                     cx.listener(move |view, event: &MouseDownEvent, _, cx| {
                         if let Some(area) = down_bounds.get() {
-                            let ratio = ratio_at(event.position, area);
-                            view.scrub = Some(ratio);
-                            seek(view, duration, ratio);
+                            view.scrub = Some(ratio_at(event.position, area));
                             cx.notify();
                         }
                     }),
@@ -656,28 +642,18 @@ fn progress_bars(
                 .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
                     if event.dragging() {
                         if let Some(area) = move_bounds.get() {
-                            let ratio = ratio_at(event.position, area);
-                            view.scrub = Some(ratio);
-                            seek(view, duration, ratio);
+                            view.scrub = Some(ratio_at(event.position, area));
                             cx.notify();
                         }
                     }
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|view, _, _, cx| {
-                        if view.scrub.take().is_some() {
-                            cx.notify();
-                        }
-                    }),
+                    cx.listener(move |view, _, _, cx| release_scrub(view, duration, cx)),
                 )
                 .on_mouse_up_out(
                     MouseButton::Left,
-                    cx.listener(|view, _, _, cx| {
-                        if view.scrub.take().is_some() {
-                            cx.notify();
-                        }
-                    }),
+                    cx.listener(move |view, _, _, cx| release_scrub(view, duration, cx)),
                 )
                 .child(
                     div()
@@ -770,10 +746,21 @@ fn ratio_at(position: Point<Pixels>, area: Bounds<Pixels>) -> f32 {
     ((f32::from(position.x) - f32::from(area.origin.x)) / width).clamp(0.0, 1.0)
 }
 
-/// Seeks to a place in the track, by the fraction of it.
-fn seek(view: &AppView, duration: Duration, ratio: f32) {
-    let millis = duration.as_millis() as f32 * ratio;
-    view.player.seek(Duration::from_millis(millis as u64));
+/// Lets go of a bar the pointer held: seeks once, where it was let go, as
+/// `scrubState` in `ui_player.go` seeks on release rather than as it drags.
+fn release_scrub(view: &mut AppView, duration: Duration, cx: &mut Context<AppView>) {
+    if let Some(ratio) = view.scrub.take() {
+        view.player.seek(seek_target(duration, ratio));
+        cx.notify();
+    }
+}
+
+/// Where a bar let go at `ratio` seeks to: short of the very end by a
+/// second, as `ui_player.go` keeps a scrub from playing the next song.
+pub(crate) fn seek_target(duration: Duration, ratio: f32) -> Duration {
+    let max = duration.saturating_sub(Duration::from_secs(1));
+    let millis = duration.as_millis() as f32 * ratio.clamp(0., 1.);
+    Duration::from_millis(millis as u64).min(max)
 }
 
 /// Where the bar shows the song playing: where the pointer holds the knob

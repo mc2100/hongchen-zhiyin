@@ -6778,6 +6778,20 @@ mod tests {
     }
 
     #[test]
+    fn letting_go_of_the_bar_seeks_short_of_the_end() {
+        use crate::player_bar::seek_target;
+        use std::time::Duration;
+        let total = Duration::from_secs(120);
+        assert_eq!(
+            seek_target(total, 0.6),
+            Duration::from_millis(72_000)
+        );
+        assert_eq!(seek_target(total, 1.0), Duration::from_secs(119));
+        assert_eq!(seek_target(total, 0.0), Duration::ZERO);
+        assert_eq!(seek_target(Duration::from_millis(400), 1.0), Duration::ZERO);
+    }
+
+    #[test]
     fn the_daily_covers_fan_out_with_a_bounce_and_settle() {
         let mut value = 0.0;
         let mut velocity = 0.0;

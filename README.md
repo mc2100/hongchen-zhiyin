@@ -567,3 +567,5 @@ derivative work and is distributed under the same license.
 - M116: the progress bars show what has downloaded, as `Downloaded` in `player.go` and `scrubber` in `ui_player.go` draw it: a song still coming in keeps its share beside the output, the snapshot carries it as `downloaded`, and both the player bar and Now Playing shade the track up to how much has arrived, so what is buffered shows behind what has played — done.
 
 - M117: dragging the progress bar holds its knob and clock where the pointer is, as `scrubState` in MyGo's `ui_player.go` does: while the pointer presses or drags along the bar in the player bar, Now Playing, the stage or the wall, the fill and the times follow the pointer at once, and letting go or leaving clears the hold so they go back to playback — done.
+
+- M118: the progress bar seeks once, where the pointer lets it go, as `scrubState` in MyGo's `ui_player.go` seeks on release: pressing and dragging only holds the bar and clock under the pointer, even off the thin bar, and letting go seeks there once, kept a second short of the end so it never plays the next song — done.
