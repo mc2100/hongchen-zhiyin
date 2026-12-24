@@ -114,6 +114,14 @@ pub struct SettingsWindow {
     scroll: ScrollHandle,
     /// The page and query the scroll belongs to.
     scrolled: (usize, String),
+    /// How far the edge under the header has faded in, as `underTop` and
+    /// `edgeShown` in `ui_settings.go` show it over 180 ms while the page
+    /// scrolls under the header or the pointer is over it.
+    edge: f32,
+    edge_target: f32,
+    edge_gen: u64,
+    edge_animating: bool,
+    header_hovered: bool,
 }
 
 /// What a settings page's scroll belongs to, as the content key in
@@ -146,7 +154,63 @@ impl SettingsWindow {
             _app: observed,
             scroll: ScrollHandle::new(),
             scrolled: (usize::MAX, String::new()),
+            edge: 0.0,
+            edge_target: 0.0,
+            edge_gen: 0,
+            edge_animating: false,
+            header_hovered: false,
         }
+    }
+
+    /// Fades the edge under the header in while the page scrolls under it
+    /// or the pointer is over the header, as `ui_settings.go` does.
+    fn sync_edge(&mut self, cx: &mut Context<Self>) {
+        let under = f32::from(self.scroll.offset().y) > 0.5;
+        let target = if under || self.header_hovered { 1.0 } else { 0.0 };
+        if self.edge == target {
+            if self.edge_animating {
+                self.edge_animating = false;
+                self.edge_gen += 1;
+            }
+            return;
+        }
+        if self.edge_animating && self.edge_target == target {
+            return;
+        }
+        self.edge_target = target;
+        self.edge_animating = true;
+        self.edge_gen += 1;
+        let generation = self.edge_gen;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.edge_gen != generation {
+                        return false;
+                    }
+                    let under = f32::from(view.scroll.offset().y) > 0.5;
+                    let target = if under || view.header_hovered { 1.0 } else { 0.0 };
+                    let step = 0.016f32 / 0.18;
+                    view.edge = if view.edge < target {
+                        (view.edge + step).min(target)
+                    } else {
+                        (view.edge - step).max(target)
+                    };
+                    let keep = view.edge != target;
+                    if !keep {
+                        view.edge_animating = false;
+                    }
+                    cx.notify();
+                    keep
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
     }
 
     /// The name of one of the app's own pages, in the language the app
@@ -380,6 +444,7 @@ impl Render for SettingsWindow {
             self.scroll.set_offset(point(px(0.), px(0.)));
             self.scrolled = key;
         }
+        self.sync_edge(cx);
         let title = if query.is_empty() {
             pages[page].title.clone()
         } else {
@@ -496,6 +561,7 @@ impl Render for SettingsWindow {
             )
             .child(
                 v_flex()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -504,11 +570,18 @@ impl Render for SettingsWindow {
                         // leave, which moves the window where nothing else
                         // does.
                         h_flex()
+                            .id("settings-header")
                             .h(px(crate::TOP_BAR_HEIGHT))
                             .w_full()
                             .flex_shrink_0()
                             .items_center()
                             .pl(px(28.))
+                            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                                if view.header_hovered != *hovered {
+                                    view.header_hovered = *hovered;
+                                    view.sync_edge(cx);
+                                }
+                            }))
                             .child(
                                 div()
                                     .truncate()
@@ -537,6 +610,7 @@ impl Render for SettingsWindow {
                             .gap(px(8.))
                             .track_scroll(&self.scroll)
                             .overflow_y_scrollbar()
+                            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
                             .child(card)
                             .children((!settings_error.is_empty()).then(|| {
                                 div()
@@ -544,7 +618,23 @@ impl Render for SettingsWindow {
                                     .text_color(theme.danger)
                                     .child(settings_error.clone())
                             })),
-                    ),
+                    )
+                    .when(self.edge > 0.0, |column| {
+                        column.child(
+                            div()
+                                .absolute()
+                                .top(px(crate::TOP_BAR_HEIGHT))
+                                .left_0()
+                                .right_0()
+                                .h(px(18.))
+                                .opacity(self.edge)
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(theme.background, 0.),
+                                    linear_color_stop(theme.background.opacity(0.), 1.),
+                                )),
+                        )
+                    }),
             )
     }
 }

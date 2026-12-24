@@ -585,3 +585,5 @@ derivative work and is distributed under the same license.
 - M125: the parts of Now Playing rise into place one after another as it opens, as `npRise` in MyGo's `ui_nowplaying.go` staggers them: the title and artists first, then the scrubber and the times, the controls, and the volume, each fading in and lifting 24 DIPs over four tenths of the opening, and all gone the other way as it closes — done.
 
 - M126: the page's scroll edges fade in and out over 180 ms rather than snapping, and the top edge shows while the pointer is over the top strip even with nothing under it, as `edgeShown` and `pageTop` in MyGo's `ui_main.go` animate them; opening Now Playing fades both away — done.
+
+- M127: the settings window fades a soft edge in under its header while the page scrolls under it or the pointer is over the header, as `underTop`, `headerHovered` and `edgeShown` in MyGo's `ui_settings.go` show it over 180 ms, and it goes away again at the top of the page or once the pointer leaves — done.
