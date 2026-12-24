@@ -575,6 +575,11 @@ fn body(
         format!("-{}", crate::clock(remaining.as_millis() as i64))
     };
 
+    let t = view.now_t;
+    let (title_opacity, title_lift) = rise_at(t, 1.0);
+    let (bar_opacity, bar_lift) = rise_at(t, 2.0);
+    let (controls_opacity, controls_lift) = rise_at(t, 3.0);
+    let (volume_opacity, volume_lift) = rise_at(t, 4.0);
     let column = v_flex()
         .w(px(side))
         .h_full()
@@ -589,6 +594,9 @@ fn body(
         ))
         .child(
             h_flex()
+                .relative()
+                .top(px(title_lift))
+                .opacity(title_opacity)
                 .w_full()
                 .mt(px(36.))
                 .mb(px(18.))
@@ -636,9 +644,18 @@ fn body(
                     )
                 })),
         )
-        .child(scrubber(view, snapshot, 16., accent, view.settings.smoke, cx))
+        .child(
+            div()
+                .relative()
+                .top(px(bar_lift))
+                .opacity(bar_opacity)
+                .child(scrubber(view, snapshot, 16., accent, view.settings.smoke, cx)),
+        )
         .child(
             h_flex()
+                .relative()
+                .top(px(bar_lift))
+                .opacity(bar_opacity)
                 .w_full()
                 .h(px(16.))
                 .items_center()
@@ -663,14 +680,26 @@ fn body(
         )
         .child(
             div()
+                .relative()
+                .top(px(controls_lift))
+                .opacity(controls_opacity)
                 .w_full()
                 .mt(px(14.))
                 .mb(px(18.))
                 .child(controls(snapshot, player, accent, 28.)),
         )
-        .child(volume_row(snapshot, view, cx));
+        .child(
+            div()
+                .relative()
+                .top(px(volume_lift))
+                .opacity(volume_opacity)
+                .child(volume_row(snapshot, view, cx)),
+        );
 
     let pane = v_flex()
+        .relative()
+        .top(px(bar_lift))
+        .opacity(bar_opacity)
         .flex_1()
         .min_w_0()
         .min_h_0()
@@ -743,6 +772,20 @@ pub(crate) fn swipe_release(swipe: f32, size: f32) -> CoverRelease {
     } else {
         CoverRelease::Settle
     }
+}
+
+/// How far the nth part of Now Playing has faded and lifted into place as
+/// it opens, as `npRise` in `ui_nowplaying.go` staggers them: each starts a
+/// little after the one before and comes up over four tenths of the way.
+pub(crate) fn rise_at(t: f32, n: f32) -> (f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        return (1.0, 0.0);
+    }
+    let from = 0.3 + 0.07 * n;
+    let x = ((t - from) / 0.4).clamp(0.0, 1.0);
+    let k = x * x * (3.0 - 2.0 * x);
+    (k, 24.0 * (1.0 - k))
 }
 
 /// One 16 ms step of the fade `reveal` in `ui_nowplaying.go` takes over

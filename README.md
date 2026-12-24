@@ -581,3 +581,5 @@ derivative work and is distributed under the same license.
 - M123: the cover slides in from the side the song changed toward, as the cover's slide in MyGo's `ui_cover.go` brings it in: going on it comes from the right, going back from the left, half its width away and faded, settling on a spring exactly at rest; with Reduce Motion on it appears in place — done.
 
 - M124: Now Playing's tabs and close button show only while the pointer is in its window, fading in and out over 200 ms as `reveal` in MyGo's `ui_nowplaying.go` does: opening it from the bar, its lyrics or queue button, or the L key brings them in at once, and moving the pointer out of the window fades them away until it comes back — done.
+
+- M125: the parts of Now Playing rise into place one after another as it opens, as `npRise` in MyGo's `ui_nowplaying.go` staggers them: the title and artists first, then the scrubber and the times, the controls, and the volume, each fading in and lifting 24 DIPs over four tenths of the opening, and all gone the other way as it closes — done.

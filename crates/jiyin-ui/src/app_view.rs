@@ -7095,6 +7095,16 @@ mod tests {
         ));
         assert_eq!(swipe_offset(-size * 0.25, size), -size * 0.25);
         assert!(swipe_offset(-size, size).abs() < size);
+        // The parts of Now Playing rise into place one after another as it
+        // opens, and are all there at rest.
+        use crate::now_playing::rise_at;
+        assert_eq!(rise_at(0.0, 1.0), (0.0, 24.0));
+        assert_eq!(rise_at(1.0, 1.0), (1.0, 0.0));
+        let (first, _) = rise_at(0.4, 1.0);
+        let (second, _) = rise_at(0.4, 3.0);
+        assert!(first > second);
+        assert_eq!(second, 0.0);
+        assert_eq!(rise_at(0.99, 4.0), (1.0, 0.0));
         // Now Playing's tabs fade in over a fifth of a second and back out.
         use crate::now_playing::reveal_step;
         let mut shown = 0.0;
