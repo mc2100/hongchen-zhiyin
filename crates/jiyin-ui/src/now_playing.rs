@@ -556,7 +556,11 @@ fn body(
     let remaining = snapshot.duration.saturating_sub(position);
     let accent = lighten(theme.primary, 0.35);
     let player_style = view.settings.player_style;
-    let cover_offset = view.cover_drag.map(|drag| drag.offset).unwrap_or(0.0);
+    let cover_offset = view
+        .cover_drag
+        .map(|drag| drag.offset)
+        .or_else(|| view.cover_spring.map(|(offset, _)| offset))
+        .unwrap_or(0.0);
     let status = if snapshot.loading {
         i18n::tr(lang, "Buffering…").to_string()
     } else {
@@ -685,6 +689,43 @@ fn body(
         .into_any_element()
 }
 
+/// What letting go of the cover does: go to the next song or the one before,
+/// or spring back where it was, as `letSwipeGo` and the cover's drag in
+/// `ui_cover.go` decide it.
+pub(crate) enum CoverRelease {
+    Next,
+    Prev,
+    Settle,
+}
+
+/// What a cover dragged `offset` and let go at `velocity` (pixels a second)
+/// does for a cover `size` across, as `ui_cover.go` reads a drag or a flick.
+pub(crate) fn cover_release(offset: f32, velocity: f32, size: f32) -> CoverRelease {
+    let size = size.max(1.0);
+    let flick = velocity.abs() >= size * 2.4;
+    if offset <= -size * 0.4 || (flick && velocity < 0.0 && offset <= -size * 0.12) {
+        CoverRelease::Next
+    } else if offset >= size * 0.4 || (flick && velocity > 0.0 && offset >= size * 0.12) {
+        CoverRelease::Prev
+    } else {
+        CoverRelease::Settle
+    }
+}
+
+/// One step of a cover springing back to rest, under `coverSwing`'s pull
+/// and damping, resting exactly once it is all but there.
+pub(crate) fn settle_step(offset: f32, velocity: f32, dt: f32) -> (f32, f32) {
+    let dt = dt.clamp(0.0, 0.032);
+    let accel = -180.0 * offset - 18.0 * velocity;
+    let velocity = velocity + accel * dt;
+    let offset = offset + velocity * dt;
+    if offset.abs() < 0.5 && velocity.abs() < 8.0 {
+        (0.0, 0.0)
+    } else {
+        (offset, velocity)
+    }
+}
+
 /// The cover under the pointer: dragged across, it swings as it goes, and
 /// flung past two fifths of its width it changes the song, to the left for
 /// the next and to the right for the one before, as `npCover` in
@@ -706,9 +747,14 @@ fn drag_cover(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                view.cover_spring_gen += 1;
+                view.cover_spring = None;
                 view.cover_drag = Some(crate::app_view::CoverDrag {
                     start: f32::from(event.position.x),
                     offset: 0.0,
+                    velocity: 0.0,
+                    last_offset: 0.0,
+                    last: std::time::Instant::now(),
                 });
                 cx.notify();
             }),
@@ -722,7 +768,15 @@ fn drag_cover(
             };
             let delta = f32::from(event.position.x) - drag.start;
             let limit = size * 1.5;
-            drag.offset = delta.clamp(-limit, limit);
+            let offset = delta.clamp(-limit, limit);
+            let now = std::time::Instant::now();
+            let dt = now.duration_since(drag.last).as_secs_f32();
+            if dt > 0.0005 {
+                drag.velocity = (offset - drag.last_offset) / dt;
+                drag.last = now;
+                drag.last_offset = offset;
+            }
+            drag.offset = offset;
             if delta <= -size * 0.4 {
                 view.cover_drag = None;
                 view.player.next();
@@ -735,8 +789,23 @@ fn drag_cover(
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(move |view, _: &MouseUpEvent, _, cx| {
-                if view.cover_drag.take().is_some() {
-                    cx.notify();
+                let Some(drag) = view.cover_drag.take() else {
+                    return;
+                };
+                match cover_release(drag.offset, drag.velocity, size) {
+                    CoverRelease::Next => {
+                        view.player.next();
+                        view.cover_spring = None;
+                        cx.notify();
+                    }
+                    CoverRelease::Prev => {
+                        view.player.prev();
+                        view.cover_spring = None;
+                        cx.notify();
+                    }
+                    CoverRelease::Settle => {
+                        view.settle_cover(drag.offset, drag.velocity, cx.reduce_motion(), cx);
+                    }
                 }
             }),
         )

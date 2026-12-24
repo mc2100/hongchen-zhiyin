@@ -573,3 +573,5 @@ derivative work and is distributed under the same license.
 - M119: a progress bar the pointer holds stays thick and keeps its knob showing even when the pointer strays off the thin bar, and its smoke holds still until it is let go, as `held` and `!st.held` in MyGo's `ui_player.go` scrubber do — done.
 
 - M120: Now Playing remembers whether lyrics or the stage was chosen last, as `LyricsStage`, `lyricsPaneChosen` and `choosePane` in MyGo's `settings.go` and `ui_nowplaying.go` do: choosing either tab, or its shortcut, keeps the choice in settings, the app opens on it, the bar's lyrics button goes to it, and a song after an episode returns to it — done.
+
+- M121: the cover springs back to its place when a short drag is let go, and a quick flick changes the song though it went only a little way, as the cover's drag, swing and `letSwipeGo` in MyGo's `ui_cover.go` do: a drag past two fifths across still goes to the next or previous song, a flick past 2.4 cover widths a second goes at a twelfth across, a short slow drag springs home and settles exactly, and with Reduce Motion on it goes back at once — done.

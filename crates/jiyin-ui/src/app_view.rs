@@ -37,6 +37,9 @@ pub(crate) struct SettingInput {
 pub(crate) struct CoverDrag {
     pub start: f32,
     pub offset: f32,
+    pub velocity: f32,
+    pub last_offset: f32,
+    pub last: Instant,
 }
 
 /// Where the wall is dragged from, and where it was scrolled to then, as
@@ -150,6 +153,10 @@ pub struct AppView {
     now_anim_gen: u64,
     /// The cover being dragged across to change the song, while it is dragged.
     pub(crate) cover_drag: Option<CoverDrag>,
+    /// Where the cover springs back after a short drag is let go, its
+    /// offset and speed, as the cover's swing settles it in `ui_cover.go`.
+    pub(crate) cover_spring: Option<(f32, f32)>,
+    pub(crate) cover_spring_gen: u64,
     /// Which pane it shows beside its cover.
     pub(crate) now_pane: now_playing::NowPane,
     /// Where the words are scrolled, and the line they were brought to.
@@ -782,6 +789,8 @@ impl AppView {
             now_anim_open: false,
             now_anim_gen: 0,
             cover_drag: None,
+            cover_spring: None,
+            cover_spring_gen: 0,
             now_pane: if settings.lyrics_stage {
                 now_playing::NowPane::Stage
             } else {
@@ -4851,6 +4860,54 @@ impl AppView {
         .detach();
     }
 
+    /// Springs the cover back to its place after a short drag is let go, as
+    /// the cover's swing in `ui_cover.go` settles it; with Reduce Motion on,
+    /// it goes back at once.
+    pub(crate) fn settle_cover(
+        &mut self,
+        offset: f32,
+        velocity: f32,
+        reduce_motion: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.cover_spring_gen += 1;
+        if reduce_motion || offset.abs() < 0.5 {
+            self.cover_spring = None;
+            cx.notify();
+            return;
+        }
+        self.cover_spring = Some((offset, velocity));
+        let generation = self.cover_spring_gen;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.cover_spring_gen != generation {
+                        return false;
+                    }
+                    let Some((offset, velocity)) = view.cover_spring else {
+                        return false;
+                    };
+                    let (offset, velocity) =
+                        crate::now_playing::settle_step(offset, velocity, 0.016);
+                    view.cover_spring = if offset == 0.0 && velocity == 0.0 {
+                        None
+                    } else {
+                        Some((offset, velocity))
+                    };
+                    cx.notify();
+                    view.cover_spring.is_some()
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
     /// Steps the equalizers toward the spectrum of what plays, and tells
     /// what a row or the daily card's button draws.
     pub(crate) fn row_bars(&self) -> [f32; crate::bars::BARS] {
@@ -6820,6 +6877,51 @@ mod tests {
         assert_eq!(seek_target(total, 1.0), Duration::from_secs(119));
         assert_eq!(seek_target(total, 0.0), Duration::ZERO);
         assert_eq!(seek_target(Duration::from_millis(400), 1.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn letting_go_of_the_cover_flicks_or_springs_back() {
+        use crate::now_playing::{cover_release, settle_step, CoverRelease};
+        let size = 300.0;
+        assert!(matches!(
+            cover_release(-size * 0.5, 0.0, size),
+            CoverRelease::Next
+        ));
+        assert!(matches!(
+            cover_release(size * 0.5, 0.0, size),
+            CoverRelease::Prev
+        ));
+        // A short drag let go still springs back.
+        assert!(matches!(
+            cover_release(-size * 0.2, -100.0, size),
+            CoverRelease::Settle
+        ));
+        // A flick goes through though it went only a little way.
+        assert!(matches!(
+            cover_release(-size * 0.2, -size * 3.0, size),
+            CoverRelease::Next
+        ));
+        assert!(matches!(
+            cover_release(size * 0.2, size * 3.0, size),
+            CoverRelease::Prev
+        ));
+        // A flick the other way springs back.
+        assert!(matches!(
+            cover_release(-size * 0.2, size * 3.0, size),
+            CoverRelease::Settle
+        ));
+        // The spring settles exactly at rest.
+        let mut offset = 120.0;
+        let mut velocity = -400.0;
+        for _ in 0..400 {
+            let (next, speed) = settle_step(offset, velocity, 0.016);
+            offset = next;
+            velocity = speed;
+            if offset == 0.0 && velocity == 0.0 {
+                break;
+            }
+        }
+        assert_eq!((offset, velocity), (0.0, 0.0));
     }
 
     #[test]
