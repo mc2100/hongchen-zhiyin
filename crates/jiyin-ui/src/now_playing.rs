@@ -360,8 +360,13 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
     // player bar instead; pulled down, it follows the pointer, as
     // `nowPlayingLayer` in `ui_nowplaying.go` has it.
     let t = view.now_t.clamp(0.0, 1.0);
+    let reduce = cx.reduce_motion();
     let grow = view.settings.grow_from_cover;
-    let (left, top, w, h, radius) = if grow {
+    let (left, top, w, h, radius) = if reduce {
+        // With Reduce Motion on it fades in place, as `npStill` in
+        // `ui_nowplaying.go` keeps it.
+        (0., 0., width, height, 0.)
+    } else if grow {
         let from_x = crate::SIDEBAR_WIDTH + 16.;
         let from_y = height - (crate::PLAYER_BAR_HEIGHT + 48.) / 2.;
         let from_size = 48.;
@@ -377,7 +382,11 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
     } else {
         (0., (1.0 - t) * height + view.now_pull, width, height, 0.)
     };
-    let (inner_left, inner_top) = if grow { (-left, -top) } else { (0., 0.) };
+    let (inner_left, inner_top) = if grow && !reduce {
+        (-left, -top)
+    } else {
+        (0., 0.)
+    };
     div()
         .id("now-playing")
         .absolute()
@@ -387,6 +396,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .h(px(h))
         .rounded(px(radius))
         .overflow_hidden()
+        .opacity(if reduce { t } else { 1.0 })
         .bg(ink)
         .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
             view.set_np_pointer(*hovered, cx);
@@ -575,7 +585,7 @@ fn body(
         format!("-{}", crate::clock(remaining.as_millis() as i64))
     };
 
-    let t = view.now_t;
+    let t = if cx.reduce_motion() { 1.0 } else { view.now_t };
     let (title_opacity, title_lift) = rise_at(t, 1.0);
     let (bar_opacity, bar_lift) = rise_at(t, 2.0);
     let (controls_opacity, controls_lift) = rise_at(t, 3.0);

@@ -2896,7 +2896,11 @@ impl AppView {
                         return false;
                     }
                     let target = if view.now_playing { 1.0 } else { 0.0 };
-                    let step = 16.0 / 340.0;
+                    let step = if cx.reduce_motion() {
+                        16.0 / 200.0
+                    } else {
+                        16.0 / 340.0
+                    };
                     if view.now_t < target {
                         view.now_t = (view.now_t + step).min(target);
                     } else if view.now_t > target {
