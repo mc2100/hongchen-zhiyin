@@ -39,6 +39,9 @@ pub(crate) struct Worker {
 struct Job {
     method: String,
     params: Option<String>,
+    /// How long the call may wait for its promise: signing in can take
+    /// minutes, everything else answers quickly.
+    timeout: Duration,
     reply: mpsc::Sender<CallOutcome>,
 }
 
@@ -64,7 +67,7 @@ impl Worker {
                     let _ = ready_tx.send(Ok(()));
                     while let Ok(job) = rx.recv() {
                         let outcome = if exports.contains(&job.method) {
-                            match state.execute(&job.method, job.params.as_deref()) {
+                            match state.execute(&job.method, job.params.as_deref(), job.timeout) {
                                 Ok(json) => CallOutcome::Json(json),
                                 Err(err) => CallOutcome::Failed(err),
                             }
@@ -97,6 +100,7 @@ impl Worker {
             .send(Job {
                 method: method.to_string(),
                 params,
+                timeout,
                 reply,
             })
             .map_err(|_| SourceError::message("the plugin stopped; try again"))?;
@@ -175,7 +179,12 @@ impl RuntimeState {
         })
     }
 
-    fn execute(&mut self, method: &str, params: Option<&str>) -> Result<String, SourceError> {
+    fn execute(
+        &mut self,
+        method: &str,
+        params: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, SourceError> {
         self.ctx.with(|ctx| {
             let ns = self.ns.clone().restore(&ctx).map_err(qerr)?;
             let function: Function = ns.get(method).map_err(qerr)?;
@@ -185,8 +194,7 @@ impl RuntimeState {
             };
             let host_call: Function = ctx.globals().get("__hostCall").map_err(qerr)?;
             let promise: Promise = host_call.call((function, arg)).map_err(qerr)?;
-            let settled = pump(&ctx, &promise, Duration::from_secs(30))
-                .map_err(SourceError::message)?;
+            let settled = pump(&ctx, &promise, timeout).map_err(SourceError::message)?;
             let envelope = settled.into_object().ok_or_else(|| {
                 SourceError::message("the plugin answered what isn't an object")
             })?;
@@ -1041,9 +1049,16 @@ fn native_fetch(
     let status_text = response.status_text().to_string();
     let final_url = response.get_url().to_string();
     let mut out_headers = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for name in response.headers_names() {
-        if let Some(value) = response.header(&name) {
-            out_headers.push((name, value.to_string()));
+        // A header may come more than once: `Set-Cookie` always does when the
+        // server sets several cookies, and each line matters on its own.
+        // `headers_names` lists a repeated name each time, so take it once.
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        for value in response.all(&name) {
+            out_headers.push((name.clone(), value.to_string()));
         }
     }
     let body = response
@@ -1067,8 +1082,21 @@ fn response_object<'js>(
     object.set("statusText", response.status_text)?;
     object.set("url", response.url)?;
     let headers = Object::new(ctx.clone())?;
+    // One value stays a string, as it always did; several become an array so
+    // the script side can tell `getSetCookie()` about every line.
+    let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
     for (name, value) in response.headers {
-        headers.set(name, value)?;
+        match grouped.iter_mut().find(|(seen, _)| *seen == name) {
+            Some((_, values)) => values.push(value),
+            None => grouped.push((name, vec![value])),
+        }
+    }
+    for (name, values) in grouped {
+        if values.len() == 1 {
+            headers.set(name, values.into_iter().next().unwrap_or_default())?;
+        } else {
+            headers.set(name, values)?;
+        }
     }
     object.set("headers", headers)?;
     object.set("body", response.body)?;
@@ -1235,24 +1263,88 @@ const PRELUDE: &str = r#"
     constructor(init) {
       this._map = {};
       if (init && typeof init.forEach === "function" && !Array.isArray(init)) {
-        init.forEach((v, k) => this.set(k, v));
+        init.forEach((v, k) => this.append(k, v));
+      } else if (init && Array.isArray(init)) {
+        for (const [k, v] of init) this.append(k, v);
       } else if (init) {
-        for (const k of Object.keys(init)) this.set(k, init[k]);
+        for (const k of Object.keys(init)) {
+          const v = init[k];
+          if (Array.isArray(v)) for (const one of v) this.append(k, one);
+          else this.append(k, v);
+        }
       }
     }
-    set(k, v) { this._map[String(k).toLowerCase()] = String(v); }
-    append(k, v) { this.set(k, this.get(k) ? this.get(k) + ", " + v : v); }
-    get(k) { const v = this._map[String(k).toLowerCase()]; return v === undefined ? null : v; }
-    has(k) { return Object.prototype.hasOwnProperty.call(this._map, String(k).toLowerCase()); }
+    _lines(k) {
+      const key = String(k).toLowerCase();
+      return Object.prototype.hasOwnProperty.call(this._map, key) ? this._map[key] : null;
+    }
+    set(k, v) { this._map[String(k).toLowerCase()] = [String(v)]; }
+    append(k, v) {
+      const key = String(k).toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(this._map, key)) this._map[key] = [];
+      this._map[key].push(String(v));
+    }
+    get(k) { const lines = this._lines(k); return lines ? lines.join(", ") : null; }
+    getSetCookie() { const lines = this._lines("set-cookie"); return lines ? lines.slice() : []; }
+    has(k) { return this._lines(k) !== null; }
     delete(k) { delete this._map[String(k).toLowerCase()]; }
-    forEach(cb, thisArg) { for (const k of Object.keys(this._map)) cb.call(thisArg, this._map[k], k, this); }
-    entries() { return Object.entries(this._map)[Symbol.iterator](); }
+    forEach(cb, thisArg) { for (const k of Object.keys(this._map)) cb.call(thisArg, this._map[k].join(", "), k, this); }
+    entries() { return Object.keys(this._map).map(k => [k, this._map[k].join(", ")])[Symbol.iterator](); }
     keys() { return Object.keys(this._map)[Symbol.iterator](); }
-    values() { return Object.values(this._map)[Symbol.iterator](); }
+    values() { return Object.keys(this._map).map(k => this._map[k].join(", "))[Symbol.iterator](); }
     [Symbol.iterator]() { return this.entries(); }
-    toObject() { return Object.assign({}, this._map); }
+    toObject() {
+      const out = {};
+      for (const k of Object.keys(this._map)) {
+        out[k] = k === "set-cookie" ? this._map[k].slice() : this._map[k].join(", ");
+      }
+      return out;
+    }
   }
   g.Headers = Headers;
+
+  class AbortSignal {
+    constructor() {
+      this.aborted = false;
+      this.reason = undefined;
+      this.onabort = null;
+      this._listeners = [];
+    }
+    addEventListener(type, fn) {
+      if (type === "abort" && typeof fn === "function") this._listeners.push(fn);
+    }
+    removeEventListener(type, fn) {
+      if (type === "abort") this._listeners = this._listeners.filter(f => f !== fn);
+    }
+    throwIfAborted() {
+      if (this.aborted) throw this.reason || abortError();
+    }
+    _fire() {
+      const event = { type: "abort", target: this, currentTarget: this };
+      if (typeof this.onabort === "function") {
+        try { this.onabort(event); } catch (e) { console.error(e); }
+      }
+      for (const fn of this._listeners.slice()) {
+        try { fn(event); } catch (e) { console.error(e); }
+      }
+    }
+  }
+  function abortError() {
+    const err = new Error("The operation was aborted");
+    err.name = "AbortError";
+    return err;
+  }
+  class AbortController {
+    constructor() { this.signal = new AbortSignal(); }
+    abort(reason) {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      this.signal.reason = reason === undefined ? abortError() : reason;
+      this.signal._fire();
+    }
+  }
+  g.AbortSignal = AbortSignal;
+  g.AbortController = AbortController;
 
   class Response {
     constructor(r) {
@@ -1280,6 +1372,10 @@ const PRELUDE: &str = r#"
     init = init || {};
     return new Promise((ok, bad) => {
       try {
+        if (init.signal && init.signal.aborted) {
+          bad(init.signal.reason || abortError());
+          return;
+        }
         const url = typeof input === "string" ? input : String(input);
         const headers = {};
         if (init.headers && typeof init.headers.forEach === "function") init.headers.forEach((v, k) => headers[k] = String(v));

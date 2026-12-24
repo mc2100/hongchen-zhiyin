@@ -237,13 +237,30 @@ pub fn latest_version(repo: &str) -> Result<String, InstallError> {
 /// Installs the latest of a plugin's GitHub repository, by `owner/repo`.
 pub fn install_repo(repo: &str, plugins_dir: &Path) -> Result<Installed, InstallError> {
     let repo = parse_repo(repo)?;
-    let archive = download_repo(&repo)?;
+    let (archive, version) = download_repo(&repo)?;
+    // Every install unpacks into a folder of its own: one left behind by an
+    // earlier install would sit beside the new plugin and hide its root.
     let tmp = temp_dir(plugins_dir);
-    fs::create_dir_all(&tmp)?;
-    let zip_path = tmp.join("plugin.zip");
-    fs::write(&zip_path, &archive)?;
-    let node = extract_into(&zip_path, &tmp)?;
-    install_dir(&node, plugins_dir)
+    let result = (|| {
+        fs::create_dir_all(&tmp)?;
+        let zip_path = tmp.join("plugin.zip");
+        fs::write(&zip_path, &archive)?;
+        let node = extract_into(&zip_path, &tmp)?;
+        let installed = install_dir(&node, plugins_dir)?;
+        // Where it came from, so the app can ask GitHub about newer versions
+        // and updating replaces the right plugin, as `Origin` in
+        // `plugin_install.go` records.
+        write_origin(
+            &installed.dir,
+            &Origin {
+                repo: repo.clone(),
+                version,
+            },
+        )?;
+        Ok(installed)
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    result
 }
 
 fn install_pending(pending: &Pending, plugins_dir: &Path) -> Result<Installed, InstallError> {
@@ -383,10 +400,15 @@ fn extract_into(zip: &Path, into: &Path) -> Result<PathBuf, InstallError> {
 }
 
 fn temp_dir(base: &Path) -> PathBuf {
-    base.join(format!(".jiyin-install-{}", std::process::id()))
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    base.join(format!(".jiyin-install-{}-{n}", std::process::id()))
 }
 
-fn download_repo(repo: &str) -> Result<Vec<u8>, InstallError> {
+/// Downloads a repository's newest archive and answers it with the version
+/// it is for: the latest release's tag, or the default branch's name.
+fn download_repo(repo: &str) -> Result<(Vec<u8>, String), InstallError> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(600))
         .user_agent("jiyin")
@@ -439,7 +461,6 @@ fn download_repo(repo: &str) -> Result<Vec<u8>, InstallError> {
         }
         Err(err) => return Err(InstallError::Message(format!("GitHub is unreachable: {err}"))),
     };
-    let _ = version;
     let mut request = agent.get(&zip_url);
     if let Some(token) = &token {
         if zip_url.starts_with("https://api.github.com/") {
@@ -454,7 +475,7 @@ fn download_repo(repo: &str) -> Result<Vec<u8>, InstallError> {
         .into_reader()
         .take(MAX_ARCHIVE)
         .read_to_end(&mut out)?;
-    Ok(out)
+    Ok((out, version))
 }
 
 #[cfg(test)]

@@ -352,6 +352,10 @@ pub struct AppView {
     pub(crate) account_busy: Vec<bool>,
     /// Whether the account menu at the foot of the sidebar is open.
     pub(crate) account_open: bool,
+    /// Whether the source switcher at the top of the sidebar is open.
+    pub(crate) source_open: bool,
+    /// Where the source switcher was drawn last, which its list drops from.
+    pub(crate) source_bounds: Option<Bounds<Pixels>>,
     /// A source said it needs the listener to sign in for what was asked.
     pub(crate) needs_sign_in: Vec<bool>,
     asked_sign_in: Vec<bool>,
@@ -962,6 +966,8 @@ impl AppView {
             account_asked: vec![false; source_count],
             account_busy: vec![false; source_count],
             account_open: false,
+            source_open: false,
+            source_bounds: None,
             needs_sign_in: vec![false; source_count],
             asked_sign_in: vec![false; source_count],
             needs_setup: vec![false; source_count],

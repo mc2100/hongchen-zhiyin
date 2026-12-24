@@ -5,6 +5,13 @@
 use gpui_kit::*;
 
 fn main() {
+    let boot = std::time::Instant::now();
+    macro_rules! mark {
+        ($label:expr) => {
+            eprintln!("[boot] {:>5}ms {}", boot.elapsed().as_millis(), $label)
+        };
+    }
+    mark!("enter");
     // A plugin asks to open a page in the listener's browser through the same
     // shell the app itself would.
     jiyin_plugin::set_open_url(|url| jiyin_platform::open_url(&url));
@@ -28,6 +35,7 @@ fn main() {
     // arguments and any copy started after this one, as `mygo.App` does with
     // its scheme.
     jiyin_platform::register_url_scheme(jiyin_platform::LINK_SCHEME);
+    mark!("scheme registered");
     let (link_tx, link_rx) = std::sync::mpsc::channel();
     if let Some(link) = initial_link {
         let _ = link_tx.send(link);
@@ -36,6 +44,7 @@ fn main() {
         let _ = link_tx.send(link);
     });
     let app = jiyin_app::App::load(data_dir.join("plugins"), data_dir.clone());
+    mark!("app loaded");
     let sources = app.sources.clone();
     let player = app.player.clone();
     gpui_kit::application()
@@ -78,6 +87,7 @@ fn main() {
                     if let Some(handle) = handle {
                         jiyin_platform::set_window_icon(handle);
                     }
+                    mark!("window closure");
                     let view = cx.new(|cx| {
                         jiyin_ui::AppView::new(
                             sources.clone(),
@@ -88,6 +98,7 @@ fn main() {
                             cx,
                         )
                     });
+                    mark!("view created");
                     // The system's Now Playing shows what plays, and its
                     // buttons drive the player. Where the desktop gives the
                     // app no card, the keyboard's own keys drive it instead.
@@ -217,6 +228,7 @@ fn main() {
                         }
                     })
                     .detach();
+                    mark!("closures set up");
                     view
                 }
             });

@@ -154,6 +154,90 @@ fn runs_plugins_written_in_typescript() {
 }
 
 #[test]
+fn keeps_every_cookie_and_abort_controllers() {
+    // NetEase Cloud Music's plugin sends every request through an
+    // AbortController and reads each Set-Cookie line on its own, so the
+    // runtime has to answer both the way a browser does.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "jiyin-plugin-cookies-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2).flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = "{\"ok\":true}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: a=1; Path=/; HttpOnly\r\nSet-Cookie: b=2; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    std::fs::write(
+        dir.join("plugin.json"),
+        r#"{
+            "id": "cookie-test",
+            "name": "Cookie Test",
+            "main": "index.js",
+            "permissions": { "network": ["127.0.0.1"] }
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("index.js"),
+        format!(
+            r#"
+            export async function cookies() {{
+              const controller = new AbortController();
+              let fired = false;
+              controller.signal.addEventListener("abort", () => {{ fired = true; }});
+              const timer = setTimeout(() => controller.abort(), 5000);
+              const response = await fetch("http://127.0.0.1:{port}/login", {{
+                signal: controller.signal,
+                headers: {{ "Content-Type": "application/json" }}
+              }});
+              clearTimeout(timer);
+              const lines = response.headers.getSetCookie();
+              const body = await response.json();
+              const made = new Headers([["Set-Cookie", "x=1"], ["Set-Cookie", "y=2"]]);
+              controller.abort();
+              return {{
+                lines,
+                body,
+                made: made.getSetCookie(),
+                aborted: controller.signal.aborted,
+                fired,
+                content: response.headers.get("content-type"),
+              }};
+            }}
+            "#
+        ),
+    )
+    .unwrap();
+    let data = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "jiyin-plugin-cookies-data-{}",
+        std::process::id()
+    ));
+    let plugin = Plugin::load(&dir, &data).unwrap();
+    let got: serde_json::Value = serde_json::from_str(&plugin.call_export("cookies", None).unwrap()).unwrap();
+    assert_eq!(got["lines"], serde_json::json!(["a=1; Path=/; HttpOnly", "b=2; Path=/"]));
+    assert_eq!(got["made"], serde_json::json!(["x=1", "y=2"]));
+    assert_eq!(got["body"]["ok"], true);
+    assert_eq!(got["aborted"], true);
+    assert_eq!(got["fired"], true);
+    assert_eq!(got["content"], "application/json");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
 fn runs_what_plugins_expect() {
     jiyin_plugin::set_app_version("999.0.0");
     jiyin_plugin::set_language("zh-CN");

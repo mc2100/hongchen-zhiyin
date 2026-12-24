@@ -1,5 +1,6 @@
-//! The sidebar: the app's name, the source showing and its navigation, and
-//! the sources to switch between. The measurements follow `ui_sidebar.go`.
+//! The sidebar: the source switcher, the search field, the source's
+//! navigation, the listener's playlists and the account. The measurements
+//! follow `ui_main.go` and `ui_account.go`.
 
 use crate::{i18n, AppView, Route, SIDEBAR_WIDTH};
 use gpui_kit::assets::IconName;
@@ -13,7 +14,6 @@ use jiyin_core::{NavItem, Playlist};
 
 pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
     let theme = cx.theme().clone();
-    let info = &view.infos[view.active];
     let mut items: Vec<AnyElement> = navigation(view)
         .into_iter()
         .filter_map(|nav| {
@@ -53,21 +53,20 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
             cx,
         ));
     }
-    let sources: Vec<AnyElement> = view
+    // The sources there is a choice between. The switcher at the top of the
+    // sidebar is a line of text, not a list, and only shows once there is
+    // another, as `sourceSwitcher` in `ui_main.go` decides.
+    let sources: Vec<(usize, String)> = view
         .infos
         .iter()
         .enumerate()
         .filter(|(index, _)| view.plugin_enabled(*index))
-        .map(|(index, info)| {
-            let name = info.name.clone();
-            source_row(index, name, view.active == index, &theme, cx)
-        })
+        .map(|(index, info)| (index, info.name.clone()))
         .collect();
     let navigation_list = v_flex()
         .id("sidebar-nav")
         .flex_1()
         .min_h_0()
-        .px(px(14.))
         .gap_1()
         .children(items)
         .track_scroll(&view.nav_scroll)
@@ -86,75 +85,195 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         None
     };
 
+    let mut top: Vec<AnyElement> = Vec::new();
+    if sources.len() > 1 {
+        top.push(source_switcher(view, &sources, &theme, cx));
+    }
+    // The search field keeps 14 below it before the navigation starts, as
+    // `searchField` in `ui_suggest.go` sets its margin.
+    top.push(
+        div()
+            .mb(px(14.))
+            .child(search_field(view, &theme, cx))
+            .into_any_element(),
+    );
+
+    // The sources to pick from, drawn over the rest of the sidebar once the
+    // switcher is open so the navigation and the account never cover it.
+    let menu = if view.source_open && sources.len() > 1 {
+        view.source_bounds
+            .map(|bounds| deferred(source_menu(view, &sources, bounds, &theme, cx)))
+    } else {
+        None
+    };
+
+    // The sidebar has no border of its own and no strip above it: the search
+    // field sits at the top, under the switcher once there is one, and the
+    // window moves by the strip over the pages.
     v_flex()
+        .relative()
         .w(px(SIDEBAR_WIDTH))
         .h_full()
         .flex_shrink_0()
         .bg(theme.sidebar)
-        .border_r_1()
-        .border_color(theme.sidebar_border)
-        .child(
-            v_flex()
-                .px(px(14.))
-                .pt(px(14.))
-                .pb_3()
-                .gap_1()
-                // There is no title bar above the sidebar: where the name
-                // sits is where the window is moved by, as MyGo leaves it.
-                .window_control_area(WindowControlArea::Drag)
-                .child(
-                    div()
-                        .text_lg()
-                        .font_bold()
-                        .text_color(theme.foreground)
-                        .child("jiyin"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .truncate()
-                        .child(info.name.clone()),
-                ),
-        )
-        // Another source is another library, and sits under the name, where
-        // MyGo keeps its switcher, only once there is a choice to make.
-        .when(sources.len() > 1, |column| {
-            column.child(
-                v_flex()
-                    .px(px(14.))
-                    .pb_2()
-                    .gap_1()
-                    .children(sources),
-            )
-        })
-        .child(
-            div()
-                .px(px(14.))
-                .pb(px(14.))
-                .child(search_field(view, &theme, cx)),
-        )
+        .px(px(14.))
+        .pt(px(14.))
+        .pb(px(14.))
+        .gap(px(4.))
+        .children(top)
         .child(navigation_list)
+        .child(plugins_row(view, &theme, cx))
         .child(
             v_flex()
                 .relative()
-                .px(px(14.))
-                .pb(px(14.))
-                .pt_2()
-                .gap_1()
-                .border_t_1()
-                .border_color(theme.sidebar_border)
-                .child(plugins_row(view, &theme, cx))
+                .gap(px(4.))
                 .child(account_row(view, &theme, cx))
                 .when(view.account_open && view.account().is_some(), |footer| {
                     footer.child(account_menu(view, &theme, cx))
                 }),
         )
+        .when_some(menu, |root, menu| root.child(menu))
         .when_some(popup, |root, popup| root.child(popup))
 }
 
-/// The search field atop the sidebar, with the icon it starts with and the
-/// button that clears it, as `searchField` in `ui_suggest.go` draws it.
+/// The line atop the sidebar that opens the list of sources, as
+/// `sourceSwitcher` in `ui_main.go` draws it: one line of text in the muted
+/// ink with a pair of chevrons, and the hover and open colors of a button.
+fn source_switcher(
+    view: &AppView,
+    sources: &[(usize, String)],
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    assert!(sources.len() > 1);
+    let open = view.source_open;
+    let theme = theme.clone();
+    let hover = theme.secondary;
+    let entity = cx.entity();
+    let current = view
+        .infos
+        .get(view.active)
+        .map(|info| info.name.clone())
+        .unwrap_or_default();
+    div()
+        .id("source")
+        .h_flex()
+        .h(px(24.))
+        .px(px(7.))
+        .gap(px(4.))
+        .items_center()
+        .rounded(px(7.))
+        .ml(px(-7.))
+        .max_w(px(SIDEBAR_WIDTH - 28.))
+        .cursor_pointer()
+        .when(open, |row| row.bg(theme.secondary))
+        .hover(move |row| row.bg(hover))
+        .text_color(if open {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        })
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.5))
+                .font_semibold()
+                .child(current),
+        )
+        .child(
+            Icon::new(IconName::ChevronsUpDown)
+                .size(px(11.))
+                .flex_shrink_0()
+                .text_color(theme.muted_foreground.opacity(0.52)),
+        )
+        .on_prepaint(move |bounds, _, cx| {
+            entity.update(cx, |view, _| view.source_bounds = Some(bounds));
+        })
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.source_open = !view.source_open;
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// The list the switcher drops: every source on a row 30 tall with a check by
+/// the active one, on a popover panel that may run past the sidebar's right
+/// edge, as `sourceSwitcher` in `ui_main.go` draws it.
+fn source_menu(
+    view: &AppView,
+    sources: &[(usize, String)],
+    bounds: Bounds<Pixels>,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let theme = theme.clone();
+    let (fill, edge) = popover_colors(&theme);
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for (index, name) in sources {
+        let active = *index == view.active;
+        let pick = *index;
+        let theme = theme.clone();
+        let hover = theme.secondary_active;
+        let check = theme.foreground;
+        let text = theme.foreground;
+        rows.push(
+            h_flex()
+                .id(("source-option", *index))
+                .h(px(30.))
+                .px(px(8.))
+                .gap(px(8.))
+                .items_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(move |row| row.bg(hover))
+                .child(
+                    Icon::new(IconName::Check)
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .text_color(if active {
+                            check
+                        } else {
+                            check.opacity(0.)
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(text)
+                        .child(name.clone()),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.source_open = false;
+                    view.set_source(pick, cx);
+                }))
+                .into_any_element(),
+        );
+    }
+    v_flex()
+        .absolute()
+        .left(bounds.origin.x)
+        .top(bounds.bottom() + px(6.))
+        .min_w(px(180.))
+        .max_w(px(SIDEBAR_WIDTH + 60.))
+        .p(px(5.))
+        .gap(px(1.))
+        .rounded(px(12.))
+        .bg(fill)
+        .border_1()
+        .border_color(edge)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(8.), ink(0, 0, 0, 0.2))
+                .blur_radius(px(24.))
+                .spread_radius(px(-4.)),
+        ])
+        .occlude()
+        .children(rows)
+        .into_any_element()
+}
 fn search_field(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let query = view.search.read(cx).value().trim().to_string();
     let clearable = !query.is_empty() || view.last_search.is_some();
@@ -478,8 +597,10 @@ fn search_row(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let theme = theme.clone();
-    let accent = theme.sidebar_accent;
+    let hover = theme.secondary;
     let selected = view.route == route;
+    // A selected item sits on `p.press` with its icon in the accent and its
+    // text still in `p.text`, as `navItem` in `ui_main.go` draws it.
     div()
         .id("search-results")
         .h_flex()
@@ -488,18 +609,22 @@ fn search_row(
         .px(px(10.))
         .gap(px(10.))
         .items_center()
-        .rounded(theme.radius)
+        .rounded(px(8.))
         .cursor_pointer()
         .when(selected, |row| row.bg(theme.sidebar_accent))
-        .hover(move |row| row.bg(accent))
+        .hover(move |row| row.bg(hover))
         .text_size(px(13.5))
         .font_medium()
-        .text_color(if selected {
-            theme.primary
-        } else {
-            theme.sidebar_foreground
-        })
-        .child(Icon::new(IconName::Search).size(px(17.)))
+        .text_color(theme.sidebar_foreground)
+        .child(
+            Icon::new(IconName::Search)
+                .size(px(17.))
+                .text_color(if selected {
+                    theme.primary
+                } else {
+                    theme.sidebar_foreground
+                }),
+        )
         .child(div().truncate().child(view.t("Search Results")))
         .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)))
         .into_any_element()
@@ -527,7 +652,6 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
     }
     if let Some(account) = view.account().cloned() {
         let open = view.account_open;
-        let accent = theme.sidebar_accent;
         return h_flex()
             .id("account")
             .h(px(40.))
@@ -537,8 +661,8 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
             .items_center()
             .rounded(px(10.))
             .cursor_pointer()
-            .when(open, |row| row.bg(accent))
-            .hover(move |row| row.bg(accent))
+            .when(open, |row| row.bg(theme.secondary_active))
+            .hover(move |row| row.bg(theme.secondary))
             .child(avatar(account.image_url.as_deref(), 26., theme))
             .child(
                 div()
@@ -563,7 +687,6 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
     }
     if can_sign_in {
         let label = i18n::sign_in_to(view.lang, &name);
-        let accent = theme.sidebar_accent;
         return h_flex()
             .id("account")
             .h(px(40.))
@@ -573,7 +696,7 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
             .items_center()
             .rounded(px(10.))
             .cursor_pointer()
-            .hover(move |row| row.bg(accent))
+            .hover(move |row| row.bg(theme.secondary))
             .child(
                 div()
                     .size(px(26.))
@@ -690,9 +813,9 @@ fn account_menu(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> Any
     v_flex()
         .id("account-menu")
         .absolute()
-        .left(px(8.))
-        .right(px(8.))
-        .bottom(px(48.))
+        .left(px(0.))
+        .right(px(0.))
+        .bottom(px(46.))
         .p(px(5.))
         .gap(px(1.))
         .rounded(px(12.))
@@ -762,7 +885,7 @@ fn account_menu_item(
 /// T("Plugins"), route{page: pagePlugins})` in `ui_main.go` stands.
 fn plugins_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let selected = view.route == Route::Plugins;
-    let accent = theme.sidebar_accent;
+    let hover = theme.secondary;
     div()
         .id("plugins")
         .h_flex()
@@ -771,18 +894,22 @@ fn plugins_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
         .px(px(10.))
         .gap(px(10.))
         .items_center()
-        .rounded(theme.radius)
+        .rounded(px(8.))
         .cursor_pointer()
         .when(selected, |row| row.bg(theme.sidebar_accent))
-        .hover(move |row| row.bg(accent))
+        .hover(move |row| row.bg(hover))
         .text_size(px(13.5))
         .font_medium()
-        .text_color(if selected {
-            theme.primary
-        } else {
-            theme.sidebar_foreground
-        })
-        .child(Icon::new(IconName::Plug).size(px(17.)))
+        .text_color(theme.sidebar_foreground)
+        .child(
+            Icon::new(IconName::Plug)
+                .size(px(17.))
+                .text_color(if selected {
+                    theme.primary
+                } else {
+                    theme.sidebar_foreground
+                }),
+        )
         .child(div().truncate().child(view.t("Plugins")))
         .on_click(cx.listener(|view, _, _, cx| view.go(Route::Plugins, cx)))
         .into_any_element()
@@ -792,7 +919,7 @@ fn plugins_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
 fn settings_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let selected = view.route == Route::Settings;
     let theme = theme.clone();
-    let accent = theme.sidebar_accent;
+    let hover = theme.secondary;
     div()
         .id("settings")
         .h_flex()
@@ -801,18 +928,22 @@ fn settings_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> Any
         .px(px(10.))
         .gap(px(10.))
         .items_center()
-        .rounded(theme.radius)
+        .rounded(px(8.))
         .cursor_pointer()
         .when(selected, |row| row.bg(theme.sidebar_accent))
-        .hover(move |row| row.bg(accent))
+        .hover(move |row| row.bg(hover))
         .text_size(px(13.5))
         .font_medium()
-        .text_color(if selected {
-            theme.primary
-        } else {
-            theme.sidebar_foreground
-        })
-        .child(Icon::new(IconName::Settings).size(px(17.)))
+        .text_color(theme.sidebar_foreground)
+        .child(
+            Icon::new(IconName::Settings)
+                .size(px(17.))
+                .text_color(if selected {
+                    theme.primary
+                } else {
+                    theme.sidebar_foreground
+                }),
+        )
         .child(div().truncate().child(view.t("Settings")))
         .on_click(cx.listener(|view, _, _, cx| view.open_settings(cx)))
         .into_any_element()
@@ -833,7 +964,7 @@ fn nav_row(
     };
     let icon = nav_icon(nav);
     let theme = theme.clone();
-    let accent = theme.sidebar_accent;
+    let hover = theme.secondary;
     let target = route.clone();
     div()
         .id(SharedString::from(format!("nav-{title}")))
@@ -843,18 +974,22 @@ fn nav_row(
         .px(px(10.))
         .gap(px(10.))
         .items_center()
-        .rounded(theme.radius)
+        .rounded(px(8.))
         .cursor_pointer()
         .when(selected, |row| row.bg(theme.sidebar_accent))
-        .hover(move |row| row.bg(accent))
+        .hover(move |row| row.bg(hover))
         .text_size(px(13.5))
         .font_medium()
-        .text_color(if selected {
-            theme.primary
-        } else {
-            theme.sidebar_foreground
-        })
-        .child(Icon::new(icon).size(px(17.)))
+        .text_color(theme.sidebar_foreground)
+        .child(
+            Icon::new(icon)
+                .size(px(17.))
+                .text_color(if selected {
+                    theme.primary
+                } else {
+                    theme.sidebar_foreground
+                }),
+        )
         .child(div().truncate().child(title))
         .on_click(cx.listener(move |view, _, _, cx| view.go(target.clone(), cx)))
         .into_any_element()
@@ -946,7 +1081,7 @@ fn playlist_list(
     for playlist in lists {
         let route = Route::Playlist(playlist.id.clone());
         let selected = view.route == route && !view.now_playing;
-        let hover = theme.sidebar_accent;
+        let hover = theme.secondary;
         let id = SharedString::from(format!("playlist-{id}-{}", playlist.id));
         let name = playlist.name.clone();
         let image = playlist.image_url.clone();
@@ -979,16 +1114,12 @@ fn playlist_list(
             .px(px(8.))
             .gap(px(10.))
             .items_center()
-            .rounded(theme.radius)
+            .rounded(px(8.))
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_accent))
             .hover(move |row| row.bg(hover))
             .text_size(px(13.))
-            .text_color(if selected {
-                theme.primary
-            } else {
-                theme.sidebar_foreground
-            })
+            .text_color(theme.sidebar_foreground)
             .child(cover)
             .child(div().truncate().child(name))
             .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)));
@@ -1073,40 +1204,6 @@ fn saved_menu(
             ),
         )
     }
-}
-
-fn source_row(
-    index: usize,
-    name: String,
-    selected: bool,
-    theme: &Theme,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    let theme = theme.clone();
-    let accent = theme.sidebar_accent;
-    div()
-        .id(("source", index))
-        .h_flex()
-        .w_full()
-        .h(px(34.))
-        .px(px(10.))
-        .gap(px(10.))
-        .items_center()
-        .rounded(theme.radius)
-        .cursor_pointer()
-        .when(selected, |row| row.bg(theme.sidebar_accent))
-        .hover(move |row| row.bg(accent))
-        .text_size(px(13.5))
-        .font_medium()
-        .text_color(if selected {
-            theme.primary
-        } else {
-            theme.sidebar_foreground
-        })
-        .child(Icon::new(IconName::Folder).size(px(17.)))
-        .child(div().truncate().child(name))
-        .on_click(cx.listener(move |view, _, _, cx| view.set_source(index, cx)))
-        .into_any_element()
 }
 
 /// The entries of the sidebar's navigation, as `sidebarItems` in `ui_main.go`
