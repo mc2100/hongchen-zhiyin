@@ -157,6 +157,10 @@ pub struct AppView {
     /// offset and speed, as the cover's swing settles it in `ui_cover.go`.
     pub(crate) cover_spring: Option<(f32, f32)>,
     pub(crate) cover_spring_gen: u64,
+    /// How far two fingers have swiped across the cover, as `swipe` in
+    /// `ui_cover.go` gathers a trackpad's travel until it rests.
+    pub(crate) cover_swipe: f32,
+    pub(crate) cover_swipe_gen: u64,
     /// Which pane it shows beside its cover.
     pub(crate) now_pane: now_playing::NowPane,
     /// Where the words are scrolled, and the line they were brought to.
@@ -791,6 +795,8 @@ impl AppView {
             cover_drag: None,
             cover_spring: None,
             cover_spring_gen: 0,
+            cover_swipe: 0.0,
+            cover_swipe_gen: 0,
             now_pane: if settings.lyrics_stage {
                 now_playing::NowPane::Stage
             } else {
@@ -4860,6 +4866,36 @@ impl AppView {
         .detach();
     }
 
+    /// Gathers two fingers' travel across the cover, and lets it go once
+    /// they rest for `swipeRest`, as the cover's scroll in `ui_cover.go`
+    /// flings it to the next song or the one before, or lets it fall back.
+    pub(crate) fn swipe_cover(&mut self, swipe: f32, size: f32, cx: &mut Context<Self>) {
+        self.cover_swipe = swipe;
+        self.cover_swipe_gen += 1;
+        let generation = self.cover_swipe_gen;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(140))
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cover_swipe_gen != generation {
+                    return;
+                }
+                let swipe = view.cover_swipe;
+                view.cover_swipe = 0.0;
+                match crate::now_playing::swipe_release(swipe, size) {
+                    crate::now_playing::CoverRelease::Next => view.player.next(),
+                    crate::now_playing::CoverRelease::Prev => view.player.prev(),
+                    crate::now_playing::CoverRelease::Settle => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Springs the cover back to its place after a short drag is let go, as
     /// the cover's swing in `ui_cover.go` settles it; with Reduce Motion on,
     /// it goes back at once.
@@ -6910,6 +6946,23 @@ mod tests {
             cover_release(-size * 0.2, size * 3.0, size),
             CoverRelease::Settle
         ));
+        // A swipe past three tenths across changes the song, held back past
+        // half the cover's width.
+        use crate::now_playing::{swipe_offset, swipe_release};
+        assert!(matches!(
+            swipe_release(-size * 0.4, size),
+            CoverRelease::Next
+        ));
+        assert!(matches!(
+            swipe_release(size * 0.4, size),
+            CoverRelease::Prev
+        ));
+        assert!(matches!(
+            swipe_release(-size * 0.1, size),
+            CoverRelease::Settle
+        ));
+        assert_eq!(swipe_offset(-size * 0.25, size), -size * 0.25);
+        assert!(swipe_offset(-size, size).abs() < size);
         // The spring settles exactly at rest.
         let mut offset = 120.0;
         let mut velocity = -400.0;

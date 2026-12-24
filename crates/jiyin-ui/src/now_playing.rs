@@ -560,7 +560,7 @@ fn body(
         .cover_drag
         .map(|drag| drag.offset)
         .or_else(|| view.cover_spring.map(|(offset, _)| offset))
-        .unwrap_or(0.0);
+        .unwrap_or_else(|| swipe_offset(view.cover_swipe, cover_size));
     let status = if snapshot.loading {
         i18n::tr(lang, "Buffering…").to_string()
     } else {
@@ -712,6 +712,31 @@ pub(crate) fn cover_release(offset: f32, velocity: f32, size: f32) -> CoverRelea
     }
 }
 
+/// How far a swipe of `swipe` pixels moves the cover of `size` across, held
+/// back past half its width as `rubber` in `ui_cover.go` holds it.
+pub(crate) fn swipe_offset(swipe: f32, size: f32) -> f32 {
+    let size = size.max(1.0);
+    let edge = size * 0.5;
+    if swipe.abs() <= edge {
+        swipe
+    } else {
+        swipe.signum() * (edge + (swipe.abs() - edge) * 0.3)
+    }
+}
+
+/// What letting a swipe go does, as `letSwipeGo` in `ui_cover.go` decides:
+/// a swipe past three tenths of the cover's width changes the song.
+pub(crate) fn swipe_release(swipe: f32, size: f32) -> CoverRelease {
+    let size = size.max(1.0);
+    if swipe <= -size * 0.3 {
+        CoverRelease::Next
+    } else if swipe >= size * 0.3 {
+        CoverRelease::Prev
+    } else {
+        CoverRelease::Settle
+    }
+}
+
 /// One step of a cover springing back to rest, under `coverSwing`'s pull
 /// and damping, resting exactly once it is all but there.
 pub(crate) fn settle_step(offset: f32, velocity: f32, dt: f32) -> (f32, f32) {
@@ -749,6 +774,8 @@ fn drag_cover(
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {
                 view.cover_spring_gen += 1;
                 view.cover_spring = None;
+                view.cover_swipe_gen += 1;
+                view.cover_swipe = 0.0;
                 view.cover_drag = Some(crate::app_view::CoverDrag {
                     start: f32::from(event.position.x),
                     offset: 0.0,
@@ -809,6 +836,21 @@ fn drag_cover(
                 }
             }),
         )
+        .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+            if view.cover_drag.is_some() {
+                return;
+            }
+            let ScrollDelta::Pixels(delta) = event.delta else {
+                return;
+            };
+            let dx = f32::from(delta.x);
+            let dy = f32::from(delta.y);
+            if dx == 0.0 || (view.cover_swipe == 0.0 && dx.abs() <= dy.abs()) {
+                return;
+            }
+            let next = view.cover_swipe - dx;
+            view.swipe_cover(next, size, cx);
+        }))
         .child(
             div()
                 .relative()
