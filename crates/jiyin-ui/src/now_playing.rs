@@ -551,7 +551,8 @@ fn body(
         ),
         None => div().into_any_element(),
     };
-    let position = snapshot.position;
+    let position =
+        player_bar::shown_position(snapshot.position, snapshot.duration, view.scrub);
     let remaining = snapshot.duration.saturating_sub(position);
     let accent = lighten(theme.primary, 0.35);
     let player_style = view.settings.player_style;
@@ -623,7 +624,7 @@ fn body(
                     )
                 })),
         )
-        .child(scrubber(snapshot, 16., accent, view.settings.smoke, cx))
+        .child(scrubber(view, snapshot, 16., accent, view.settings.smoke, cx))
         .child(
             h_flex()
                 .w_full()
@@ -1144,6 +1145,7 @@ fn stroke_line(
 /// The seek bar alone, as MyGo draws it on Now Playing: no clock beside it,
 /// the times under it.
 fn scrubber(
+    view: &AppView,
     snapshot: &Snapshot,
     height: f32,
     accent: Hsla,
@@ -1156,6 +1158,7 @@ fn scrubber(
         ..accent
     };
     player_bar::scrubber_on_dark(
+        view,
         snapshot,
         height,
         white(0.18),
@@ -2778,9 +2781,10 @@ fn stage_bar(
             .bg(white(0.08))
             .into_any_element(),
     };
+    let shown = player_bar::shown_position(snapshot.position, snapshot.duration, view.scrub);
     let time = format!(
         "{} / {}",
-        crate::clock(snapshot.position.as_millis() as i64),
+        crate::clock(shown.as_millis() as i64),
         crate::clock(snapshot.duration.as_millis() as i64)
     );
     v_flex()
@@ -2790,6 +2794,7 @@ fn stage_bar(
         .pb(px(28.))
         .gap(px(10.))
         .child(scrubber(
+            view,
             snapshot,
             14.,
             lighten(theme.primary, 0.35),
@@ -3002,7 +3007,7 @@ fn wall(
         .pt(px(NP_TABS_HEIGHT))
         .child(wall_song(view, snapshot, theme, lang, song_height, cx))
         .child(grid)
-        .child(wall_bar(snapshot, player, theme, view.settings.smoke, cx))
+        .child(wall_bar(view, snapshot, player, theme, view.settings.smoke, cx))
         .into_any_element()
 }
 
@@ -3205,6 +3210,7 @@ fn wall_song(
 /// The controls along the foot of the wall: where the song is, the transport
 /// between how far it has gone and how far it has left.
 fn wall_bar(
+    view: &AppView,
     snapshot: &Snapshot,
     player: &Player,
     theme: &Theme,
@@ -3212,14 +3218,15 @@ fn wall_bar(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let accent = lighten(theme.primary, 0.35);
-    let remaining = snapshot.duration.saturating_sub(snapshot.position);
+    let position = player_bar::shown_position(snapshot.position, snapshot.duration, view.scrub);
+    let remaining = snapshot.duration.saturating_sub(position);
     v_flex()
         .w_full()
         .flex_shrink_0()
         .px(px(48.))
         .pb(px(24.))
         .gap(px(10.))
-        .child(scrubber(snapshot, 14., accent, smoke, cx))
+        .child(scrubber(view, snapshot, 14., accent, smoke, cx))
         .child(
             h_flex()
                 .w_full()
@@ -3231,7 +3238,7 @@ fn wall_bar(
                             .text_size(px(11.5))
                             .font_features(crate::tabular())
                             .text_color(white(0.5))
-                            .child(crate::clock(snapshot.position.as_millis() as i64)),
+                            .child(crate::clock(position.as_millis() as i64)),
                     ),
                 )
                 .child(

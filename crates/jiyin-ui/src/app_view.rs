@@ -217,6 +217,10 @@ pub struct AppView {
     pub(crate) volume_open: bool,
     pub(crate) volume_bounds: Option<Bounds<Pixels>>,
     pub(crate) player_bar_bounds: Option<Bounds<Pixels>>,
+    /// Where the pointer holds a scrubber's knob, from 0 to 1, so the bar
+    /// and its clock follow the pointer while it drags, as `scrubState` in
+    /// `ui_player.go` holds its time.
+    pub(crate) scrub: Option<f32>,
     /// The volume before Now Playing's speaker muted it.
     pub(crate) muted_from: f32,
     /// The next page of the albums the listener saved is on its way, and why
@@ -815,6 +819,7 @@ impl AppView {
             volume_open: false,
             volume_bounds: None,
             player_bar_bounds: None,
+            scrub: None,
             muted_from: 0.0,
             saved_albums_loading: false,
             saved_albums_error: String::new(),
@@ -6754,6 +6759,23 @@ pub(crate) fn window_controls(
 mod tests {
     use super::{np_covers, page_extra, scroll_edges};
     use crate::Route;
+
+    #[test]
+    fn a_scrubbed_bar_shows_where_the_pointer_holds_it() {
+        use crate::player_bar::shown_position;
+        use std::time::Duration;
+        let playing = Duration::from_secs(30);
+        let total = Duration::from_secs(120);
+        assert_eq!(shown_position(playing, total, None), playing);
+        assert_eq!(
+            shown_position(playing, total, Some(0.5)),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            shown_position(playing, total, Some(2.0)),
+            Duration::from_secs(120)
+        );
+    }
 
     #[test]
     fn the_daily_covers_fan_out_with_a_bounce_and_settle() {
