@@ -437,7 +437,8 @@ pub(crate) fn scrubber_on_dark(
     smoke: bool,
     cx: &mut Context<AppView>,
 ) -> Stateful<Div> {
-    let smoking = smoking(smoke, snapshot);
+    let held = view.scrub.is_some();
+    let smoking = smoking(smoke, snapshot) && !held;
     let phase = snapshot.position.as_secs_f32();
     let total = snapshot.duration.as_millis() as i64;
     let shown = shown_position(snapshot.position, snapshot.duration, view.scrub);
@@ -505,6 +506,7 @@ pub(crate) fn scrubber_on_dark(
                 .rounded_full()
                 .bg(track_colour)
                 .group_hover(group.clone(), |bar| bar.h(px(6.)))
+                .when(held, |bar| bar.h(px(6.)))
                 .when(downloaded > 0.0 && downloaded < 1.0, |track| {
                     track.child(
                         div()
@@ -534,7 +536,8 @@ pub(crate) fn scrubber_on_dark(
                         .blur_radius(px(3.))
                         .spread_radius(px(0.)),
                 ])
-                .group_hover(group, |knob| knob.opacity(1.)),
+                .group_hover(group, |knob| knob.opacity(1.))
+                .when(held, |knob| knob.opacity(1.)),
         )
         .when(smoking, |bar| {
             bar.child(
@@ -580,7 +583,8 @@ fn progress_bars(
     smoke: bool,
     cx: &mut Context<AppView>,
 ) -> Div {
-    let smoking = smoking(smoke, snapshot);
+    let held = view.scrub.is_some();
+    let smoking = smoking(smoke, snapshot) && !held;
     let phase = snapshot.position.as_secs_f32();
     let total = snapshot.duration.as_millis() as i64;
     let shown = shown_position(snapshot.position, snapshot.duration, view.scrub);
@@ -663,6 +667,7 @@ fn progress_bars(
                         .rounded_full()
                         .bg(track_colour)
                         .group_hover(group.clone(), |bar| bar.h(px(6.)))
+                        .when(held, |bar| bar.h(px(6.)))
                         .when(downloaded > 0.0 && downloaded < 1.0, |track| {
                             track.child(
                                 div()
@@ -692,7 +697,8 @@ fn progress_bars(
                                 .blur_radius(px(3.))
                                 .spread_radius(px(0.)),
                         ])
-                        .group_hover(group, |knob| knob.opacity(1.)),
+                        .group_hover(group, |knob| knob.opacity(1.))
+                        .when(held, |knob| knob.opacity(1.)),
                 )
                 .when(smoking, |bar| {
                     bar.child(

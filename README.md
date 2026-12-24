@@ -569,3 +569,5 @@ derivative work and is distributed under the same license.
 - M117: dragging the progress bar holds its knob and clock where the pointer is, as `scrubState` in MyGo's `ui_player.go` does: while the pointer presses or drags along the bar in the player bar, Now Playing, the stage or the wall, the fill and the times follow the pointer at once, and letting go or leaving clears the hold so they go back to playback — done.
 
 - M118: the progress bar seeks once, where the pointer lets it go, as `scrubState` in MyGo's `ui_player.go` seeks on release: pressing and dragging only holds the bar and clock under the pointer, even off the thin bar, and letting go seeks there once, kept a second short of the end so it never plays the next song — done.
+
+- M119: a progress bar the pointer holds stays thick and keeps its knob showing even when the pointer strays off the thin bar, and its smoke holds still until it is let go, as `held` and `!st.held` in MyGo's `ui_player.go` scrubber do — done.
