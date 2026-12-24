@@ -1062,7 +1062,7 @@ fn drag_cover(
 fn cover_box(
     image: Option<String>,
     size: f32,
-    theme: &Theme,
+    _theme: &Theme,
     style: PlayerStyle,
     snapshot: &Snapshot,
 ) -> AnyElement {
@@ -1072,18 +1072,27 @@ fn cover_box(
                 .size(px(size))
                 .rounded(px(16.))
                 .into_any_element(),
+            // While the cover loads, or when there is none: a dark diagonal
+            // gradient with a note, as the `missingFn` box in `ui_cover.go`
+            // draws it.
             None => div()
                 .size(px(size))
                 .flex_shrink_0()
                 .rounded(px(16.))
-                .bg(white(0.08))
+                .border(px(1.))
+                .border_color(white(0.07))
+                .bg(linear_gradient(
+                    160.,
+                    linear_color_stop(Hsla::from(rgb(0x54545c)), 0.),
+                    linear_color_stop(Hsla::from(rgb(0x26262c)), 1.),
+                ))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(
                     Icon::new(IconName::Music)
-                        .size(px(size * 0.2))
-                        .text_color(theme.muted_foreground),
+                        .size(px(size * 0.3))
+                        .text_color(white(0.32)),
                 )
                 .into_any_element(),
         },
