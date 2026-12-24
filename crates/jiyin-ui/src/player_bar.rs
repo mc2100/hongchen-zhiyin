@@ -71,7 +71,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                                 .cursor_pointer()
                                 .aria_label(view.t("Open Now Playing"))
                                 .on_click(cx.listener(|view, _, _, cx| {
-                                    view.now_playing = true;
+                                    view.show_now_playing();
                                     cx.notify();
                                 }))
                                 .child(track_info(&snapshot, &theme, view, cx)),
@@ -834,7 +834,7 @@ fn right_controls(
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if has_track {
-                        view.now_playing = true;
+                        view.show_now_playing();
                         view.now_pane = view.lyrics_pane_chosen();
                         cx.notify();
                     }
@@ -854,7 +854,7 @@ fn right_controls(
                 .child(Icon::new(IconName::ListMusic).size(px(16.)).text_color(muted))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if has_track {
-                        view.now_playing = true;
+                        view.show_now_playing();
                         view.now_pane = crate::now_playing::NowPane::Queue;
                         cx.notify();
                     }

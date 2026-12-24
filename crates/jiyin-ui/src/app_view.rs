@@ -171,6 +171,12 @@ pub struct AppView {
     /// slides in from.
     pub(crate) cover_track: String,
     pub(crate) cover_at: i32,
+    /// Whether the pointer is in the Now Playing window, and how far its
+    /// tabs and close button have faded in or out, as `reveal` in
+    /// `ui_nowplaying.go` shows them only while it is.
+    pub(crate) np_pointer_in: bool,
+    pub(crate) np_reveal: f32,
+    pub(crate) np_reveal_gen: u64,
     /// Which pane it shows beside its cover.
     pub(crate) now_pane: now_playing::NowPane,
     /// Where the words are scrolled, and the line they were brought to.
@@ -838,6 +844,9 @@ impl AppView {
             cover_enter_gen: 0,
             cover_track: String::new(),
             cover_at: -1,
+            np_pointer_in: false,
+            np_reveal: 0.0,
+            np_reveal_gen: 0,
             now_pane: if settings.lyrics_stage {
                 now_playing::NowPane::Stage
             } else {
@@ -2956,7 +2965,11 @@ impl AppView {
                 }
                 "l" => {
                     let has_track = self.player.snapshot().track.is_some();
-                    self.now_playing = !self.now_playing && has_track;
+                    if self.now_playing {
+                        self.now_playing = false;
+                    } else if has_track {
+                        self.show_now_playing();
+                    }
                     cx.notify();
                     true
                 }
@@ -4898,6 +4911,48 @@ impl AppView {
                     view.daily_fan_v = velocity;
                     cx.notify();
                     value != target || velocity != 0.0
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Opens Now Playing with its tabs and close button showing, as the
+    /// pointer that opened it is in the window.
+    pub(crate) fn show_now_playing(&mut self) {
+        self.now_playing = true;
+        self.np_pointer_in = true;
+        self.np_reveal = 1.0;
+        self.np_reveal_gen += 1;
+    }
+
+    /// Fades Now Playing's tabs and close button in while the pointer is in
+    /// the window, and out when it leaves, as `reveal` in
+    /// `ui_nowplaying.go` does over 200 ms.
+    pub(crate) fn set_np_pointer(&mut self, inside: bool, cx: &mut Context<Self>) {
+        if self.np_pointer_in == inside {
+            return;
+        }
+        self.np_pointer_in = inside;
+        self.np_reveal_gen += 1;
+        let generation = self.np_reveal_gen;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.np_reveal_gen != generation {
+                        return false;
+                    }
+                    let target = if view.np_pointer_in { 1.0 } else { 0.0 };
+                    view.np_reveal =
+                        crate::now_playing::reveal_step(view.np_reveal, target, 0.016);
+                    cx.notify();
+                    view.np_reveal != target
                 })
                 .unwrap_or(false);
             if !keep {
@@ -7040,6 +7095,22 @@ mod tests {
         ));
         assert_eq!(swipe_offset(-size * 0.25, size), -size * 0.25);
         assert!(swipe_offset(-size, size).abs() < size);
+        // Now Playing's tabs fade in over a fifth of a second and back out.
+        use crate::now_playing::reveal_step;
+        let mut shown = 0.0;
+        let mut steps = 0;
+        while shown < 1.0 {
+            shown = reveal_step(shown, 1.0, 0.016);
+            steps += 1;
+            assert!(steps <= 20);
+        }
+        assert_eq!(shown, 1.0);
+        assert!(steps >= 12);
+        let mut hidden = 1.0;
+        while hidden > 0.0 {
+            hidden = reveal_step(hidden, 0.0, 0.016);
+        }
+        assert_eq!(hidden, 0.0);
         // The cover slides in to rest from either side.
         use crate::now_playing::slide_step;
         let mut value = 0.5;

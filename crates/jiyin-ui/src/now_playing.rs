@@ -275,6 +275,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .h(px(NP_TABS_HEIGHT))
         .gap(px(6.))
         .items_center()
+        .opacity(view.np_reveal)
         .child(pane_tabs(episode, can_comments, comment_count, view, cx))
         .when(view.now_pane == NowPane::Stage, |row| {
             row.child(div().flex_1()).child(stage_style_button(view, cx))
@@ -378,6 +379,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
     };
     let (inner_left, inner_top) = if grow { (-left, -top) } else { (0., 0.) };
     div()
+        .id("now-playing")
         .absolute()
         .left(px(left))
         .top(px(top))
@@ -386,6 +388,9 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         .rounded(px(radius))
         .overflow_hidden()
         .bg(ink)
+        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+            view.set_np_pointer(*hovered, cx);
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|view, event: &MouseDownEvent, _, _| {
@@ -491,6 +496,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
                                 .size(px(32.))
                                 .rounded_full()
                                 .cursor_pointer()
+                                .opacity(view.np_reveal)
                                 .hover(move |this| this.bg(white(0.12)))
                                 .child(
                                     Icon::new(IconName::ChevronDown)
@@ -736,6 +742,17 @@ pub(crate) fn swipe_release(swipe: f32, size: f32) -> CoverRelease {
         CoverRelease::Prev
     } else {
         CoverRelease::Settle
+    }
+}
+
+/// One 16 ms step of the fade `reveal` in `ui_nowplaying.go` takes over
+/// 200 ms as the pointer enters or leaves Now Playing.
+pub(crate) fn reveal_step(value: f32, target: f32, dt: f32) -> f32 {
+    let step = dt.clamp(0.0, 0.032) / 0.2;
+    if value < target {
+        (value + step).min(target)
+    } else {
+        (value - step).max(target)
     }
 }
 
