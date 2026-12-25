@@ -601,3 +601,11 @@ derivative work and is distributed under the same license.
 - M133: Now Playing's cover has a soft glare under the pointer that follows it across the cover and fades in and out over 300 ms on hover, as `glareShader` and `shine` in MyGo's `ui_cover.go` draw it; the retro players keep none — done.
 
 - M134: while Now Playing's cover loads, or when the song has none, it shows a dark diagonal gradient with a large faint note and a hairline edge, as the `missingFn` box in MyGo's `ui_cover.go` draws it, rather than a flat gray tile — done.
+
+- M135: the source switcher sits atop the sidebar with the current source's icon and name, and the plugin runtime and installer were fixed — done.
+
+- M136: the top bar's back and forward buttons only show when there is somewhere to go back or forward to, the Plugins page and its Installed and Community tabs match the original layout, and the player bar is back to its M135 look — done.
+
+- M137: on Windows, frames repaint as soon as anything changes even right after the window opens or while it is hidden then shown again: the VSync worker in a vendored gpui-fast-windows always wakes, so a request made while the window could not present cannot leave the renderer asleep — done.
+
+- M138: installing a plugin asks first, as `installDialog` in `plugin_install.go` does: a plugin downloaded from GitHub or read from a folder or zip waits as a pending install while the dialog shows its name and version, where it came from, the network it can reach, a warning when it may start programs, and Install or Cancel; cancelling drops the download, and nothing installs or shows an error on the Community page until the listener allows it. The dialog now also sits centred on a dimmed backdrop like the others — done.

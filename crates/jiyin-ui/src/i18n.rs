@@ -237,6 +237,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Open on GitHub" => "在 GitHub 上打开",
         "From this computer" => "来自本机",
         "Can reach any website" => "可访问任何网站",
+        "Asks for no network" => "不请求网络",
+        "Opening the plugin…" => "正在打开插件…",
         "Allowed to start programs" => "已允许启动程序",
         "Allow Programs" => "允许启动程序",
         "Stop Allowing" => "停止允许",
@@ -635,6 +637,38 @@ pub fn install_plugin(language: Language, name: &str) -> String {
         format!("安装 {name}")
     } else {
         format!("Install {name}")
+    }
+}
+
+/// Asking to install a plugin, as `Tf("Install %s?", name and version)` in
+/// `installDialog` writes it.
+pub fn install_question(language: Language, name: &str, version: &str) -> String {
+    let asked = format!("{name} {}", version.trim()).trim().to_string();
+    if language == Language::Chinese {
+        format!("安装 {asked}？")
+    } else {
+        format!("Install {asked}?")
+    }
+}
+
+/// Saying a plugin needs a newer version of the app, as
+/// `Tf("%s needs MyGo Music %s or later. Update MyGo Music first.", ...)` in
+/// `plugin_install.go` writes it.
+pub fn needs_newer_app(language: Language, plugin: &str, version: &str) -> String {
+    if language == Language::Chinese {
+        format!("{plugin} 需要寂音 {version} 或更高版本，请先更新寂音。")
+    } else {
+        format!("{plugin} needs jiyin {version} or later. Update jiyin first.")
+    }
+}
+
+/// Saying where a plugin on its way in came from, as `Tf("From %s", from)`
+/// writes it.
+pub fn install_from(language: Language, from: &str) -> String {
+    if language == Language::Chinese {
+        format!("来自 {from}")
+    } else {
+        format!("From {from}")
     }
 }
 

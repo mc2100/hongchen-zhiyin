@@ -390,18 +390,24 @@ pub struct AppView {
     /// The field that searches the community's plugins.
     pub(crate) community_search: Entity<InputState>,
     _community_search: Subscription,
-    /// The repository being installed, if one is, and why the last one did
-    /// not install.
+    /// The repository or plugin on its way in, if one is, and why the last
+    /// one did not install.
     pub(crate) plugin_installing: Option<String>,
     pub(crate) plugin_install_error: String,
+    /// A plugin downloaded or read and not installed yet, shown in the
+    /// dialog for the listener to allow, as `installer.pending` in
+    /// `plugin_install.go` holds it.
+    pub(crate) plugin_pending: Option<jiyin_plugin::Pending>,
     /// Plugins just installed, taken in on the next draw when a window is at
     /// hand to make their fields.
     pending_plugins: Vec<String>,
-    /// The dialog asking for a GitHub repository to install a plugin from,
-    /// and the field it is typed in, as `installDialog` in
-    /// `plugin_install.go` draws it.
+    /// The dialog asking about a plugin on its way in, as `installDialog` in
+    /// `plugin_install.go` draws it: one downloaded or read, a field to type
+    /// a GitHub repository in, or one from this computer being opened.
     plugin_dialog_open: bool,
-    plugin_repo: Entity<InputState>,
+    /// Whether the dialog asks for a GitHub repository (`installer.github`).
+    plugin_dialog_github: bool,
+    pub(crate) plugin_repo: Entity<InputState>,
     _plugin_repo: Subscription,
     /// What checking each plugin for a newer version came to, the newer
     /// versions found by source ID, those being updated, and why the last
@@ -995,8 +1001,10 @@ impl AppView {
             _community_search: community_subscription,
             plugin_installing: None,
             plugin_install_error: String::new(),
+            plugin_pending: None,
             pending_plugins: Vec::new(),
             plugin_dialog_open: false,
+            plugin_dialog_github: true,
             plugin_repo,
             _plugin_repo: plugin_repo_subscription,
             plugin_checks: HashMap::new(),
@@ -4218,29 +4226,133 @@ impl AppView {
         .detach();
     }
 
-    /// Installs a plugin from its GitHub repository, off the UI thread, and
-    /// takes it in on the next draw: a new plugin, or a new version of one,
-    /// without opening the app again, as `pluginInstalled` in
-    /// `plugin_install.go` does.
-    pub(crate) fn install_plugin(&mut self, repo: &str, cx: &mut Context<Self>) {
-        if self.plugin_installing.is_some() {
+    /// Shows the Plugins page with `repo` in the dialog's field and downloads
+    /// it to ask about it there, unless another plugin is downloading, as
+    /// `installRepo` in `plugin_install.go` does: what Install on a plugin
+    /// from the community does, and a link to install one.
+    pub(crate) fn install_plugin(
+        &mut self,
+        repo: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if repo.is_empty() {
             return;
         }
-        let repo = repo.to_string();
-        let plugins_dir = self.data_dir.join("plugins");
+        self.plugin_repo
+            .update(cx, |state, cx| state.set_value(repo, window, cx));
+        self.cancel_install_pending(cx);
+        self.plugin_dialog_github = true;
+        self.plugin_dialog_open = true;
+        // On the Plugins page, its tab stays; elsewhere the page opens with
+        // Now Playing put away.
+        self.now_playing = false;
+        if self.route == Route::Plugins {
+            cx.notify();
+        } else {
+            self.go(Route::Plugins, cx);
+        }
+        if self.plugin_installing.is_none() {
+            self.fetch_plugin_repo(cx);
+        }
+    }
+
+    /// Opens a link of the app's scheme, as `openLink` and `installRepo` in
+    /// `plugin_install.go` do: one to install a plugin shows the Plugins page
+    /// with its repository in the dialog's field, downloading it to ask about
+    /// it; links to anything else do nothing.
+    pub fn open_link(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = jiyin_plugin::parse_install_link(raw) else {
+            return;
+        };
+        let repo = repo.trim().to_string();
+        self.install_plugin(&repo, window, cx);
+    }
+
+    /// Opens the dialog that asks for a GitHub repository to install a plugin
+    /// from, as `askForRepo` in `plugin_install.go` does.
+    pub(crate) fn open_plugin_dialog(&mut self, cx: &mut Context<Self>) {
+        self.cancel_install_pending(cx);
+        self.plugin_dialog_github = true;
+        self.plugin_install_error.clear();
+        self.plugin_dialog_open = true;
+        cx.notify();
+    }
+
+    /// Puts the dialog away, dropping a plugin not yet allowed and clearing
+    /// what went wrong unless one is on its way in, as closing `installer.open`
+    /// in `installDialog` does.
+    pub(crate) fn close_plugin_dialog(&mut self, cx: &mut Context<Self>) {
+        self.plugin_dialog_open = false;
+        if self.plugin_pending.is_some() {
+            self.cancel_install_pending(cx);
+        }
+        if self.plugin_installing.is_none() {
+            self.plugin_install_error.clear();
+        }
+        cx.notify();
+    }
+
+    /// Forgets the plugin the listener didn't allow, dropping its download.
+    pub(crate) fn cancel_install_pending(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_pending.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Downloads what's written in the dialog's field to ask about it, as
+    /// `installFromRepo` in `plugin_install.go` does.
+    pub(crate) fn fetch_plugin_repo(&mut self, cx: &mut Context<Self>) {
+        let typed = self.plugin_repo.read(cx).value().trim().to_string();
+        let Ok(repo) = jiyin_plugin::parse_repo(&typed) else {
+            self.plugin_install_error = self
+                .t("Write a repository as owner/repo, or its address on GitHub")
+                .to_string();
+            cx.notify();
+            return;
+        };
         self.plugin_installing = Some(repo.clone());
         self.plugin_install_error.clear();
+        self.cancel_install_pending(cx);
         cx.notify();
+        let plugins_dir = self.data_dir.join("plugins");
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    jiyin_plugin::install_repo(&repo, &plugins_dir)
-                })
+                .background_spawn(async move { jiyin_plugin::fetch_repo(&repo, &plugins_dir) })
                 .await;
             this.update(cx, |view, cx| {
                 view.plugin_installing = None;
                 match result {
+                    Ok(pending) => view.plugin_pending = Some(pending),
+                    Err(error) => view.plugin_install_error = plugin_failure(view, &error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Installs the plugin the listener allowed, as `confirmInstall` in
+    /// `plugin_install.go` does: a new plugin, or a new version of one,
+    /// taken in on the next draw without opening the app again.
+    pub(crate) fn confirm_install(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.plugin_pending.take() else {
+            return;
+        };
+        self.plugin_installing = Some(pending.repo.clone());
+        cx.notify();
+        let plugins_dir = self.data_dir.join("plugins");
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { jiyin_plugin::confirm(&pending, &plugins_dir) })
+                .await;
+            this.update_in(cx, |view, window, cx| {
+                view.plugin_installing = None;
+                match result {
                     Ok(installed) => {
+                        view.plugin_repo
+                            .update(cx, |state, cx| state.set_value("", window, cx));
                         let id = installed.manifest.id().to_string();
                         view.pending_plugins.push(id.clone());
                         view.plugin_dialog_open = false;
@@ -4261,71 +4373,27 @@ impl AppView {
         .detach();
     }
 
-    /// Opens a link of the app's scheme, as `openLink` and `installRepo` in
-    /// `plugin_install.go` do: one to install a plugin shows the Plugins page
-    /// with its repository in the dialog's field, asking to install it there;
-    /// links to anything else do nothing.
-    pub fn open_link(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = jiyin_plugin::parse_install_link(raw) else {
-            return;
-        };
-        if repo.is_empty() {
-            return;
-        }
-        self.plugin_repo
-            .update(cx, |state, cx| state.set_value(repo, window, cx));
-        self.plugin_dialog_open = true;
-        self.plugin_install_error.clear();
-        if self.route != Route::Plugins {
-            self.go(Route::Plugins, cx);
-        } else {
-            cx.notify();
-        }
-    }
-
-    /// Opens the dialog that asks for a GitHub repository to install a plugin
-    /// from, as `askForRepo` in `plugin_install.go` does.
-    pub(crate) fn open_plugin_dialog(&mut self, cx: &mut Context<Self>) {
-        self.plugin_dialog_open = true;
-        self.plugin_install_error.clear();
-        cx.notify();
-    }
-
-    /// Puts the dialog asking for a repository away, letting an install on
-    /// its way finish.
-    pub(crate) fn close_plugin_dialog(&mut self, cx: &mut Context<Self>) {
-        self.plugin_dialog_open = false;
-        if self.plugin_installing.is_none() {
-            self.plugin_install_error.clear();
-        }
-        cx.notify();
-    }
-
-    /// Installs the plugin at the repository typed in the dialog.
+    /// Submits the repository typed in the dialog, as the field's form and
+    /// its Install button do.
     pub(crate) fn submit_plugin_repo(&mut self, cx: &mut Context<Self>) {
         if self.plugin_installing.is_some() {
             return;
         }
-        let typed = self.plugin_repo.read(cx).value().trim().to_string();
-        let Ok(repo) = jiyin_plugin::parse_repo(&typed) else {
-            self.plugin_install_error = self
-                .t("Write a repository as owner/repo, or its address on GitHub")
-                .to_string();
-            cx.notify();
+        if self.plugin_repo.read(cx).value().trim().is_empty() {
             return;
-        };
-        self.install_plugin(&repo, cx);
+        }
+        self.fetch_plugin_repo(cx);
     }
 
-    /// Asks for a plugin's folder with the desktop's picker and installs it
-    /// from there, off the UI thread, as `installFromDisk` in
+    /// Asks for a plugin's folder with the desktop's picker and reads it
+    /// from there, to ask about it, as `installFromDisk` in
     /// `plugin_install.go` does.
     pub(crate) fn install_plugin_from_folder(&mut self, cx: &mut Context<Self>) {
         self.install_plugin_from_disk(false, cx);
     }
 
-    /// Asks for a zip of a plugin with the desktop's picker and installs it
-    /// from there, off the UI thread, as `installFromDisk` in
+    /// Asks for a zip of a plugin with the desktop's picker and reads it
+    /// from there, to ask about it, as `installFromDisk` in
     /// `plugin_install.go` does.
     pub(crate) fn install_plugin_from_zip(&mut self, cx: &mut Context<Self>) {
         self.install_plugin_from_disk(true, cx);
@@ -4335,10 +4403,6 @@ impl AppView {
         if self.plugin_installing.is_some() {
             return;
         }
-        self.plugin_installing = Some(String::new());
-        self.plugin_install_error.clear();
-        cx.notify();
-        let plugins_dir = self.data_dir.join("plugins");
         let title = self.t("Install a Plugin").to_string();
         let filter = self.t("Zip Archive").to_string();
         cx.spawn(async move |this, cx| {
@@ -4352,39 +4416,30 @@ impl AppView {
                 })
                 .await;
             let Some(path) = picked else {
-                this.update(cx, |view, cx| {
-                    view.plugin_installing = None;
-                    cx.notify();
-                })
-                .ok();
                 return;
             };
+            this.update(cx, |view, cx| {
+                view.cancel_install_pending(cx);
+                view.plugin_dialog_github = false;
+                view.plugin_installing = Some(String::new());
+                view.plugin_install_error.clear();
+                view.plugin_dialog_open = true;
+                cx.notify();
+            })
+            .ok();
             let result = cx
                 .background_spawn(async move {
                     let path = std::path::Path::new(&path);
-                    if zip {
-                        jiyin_plugin::install_zip(path, &plugins_dir)
-                    } else {
-                        jiyin_plugin::install_dir(path, &plugins_dir)
-                    }
+                    jiyin_plugin::inspect(path)
                 })
                 .await;
             this.update(cx, |view, cx| {
                 view.plugin_installing = None;
                 match result {
-                    Ok(installed) => {
-                        let id = installed.manifest.id().to_string();
-                        view.pending_plugins.push(id.clone());
-                        view.show_installed(&id, cx);
-                        let message =
-                            format!("{}: {}", view.t("Installed"), installed.manifest.info.name);
-                        view.toast(message, cx);
-                    }
-                    Err(error) => {
-                        view.plugin_install_error = plugin_failure(view, &error);
-                        cx.notify();
-                    }
+                    Ok(pending) => view.plugin_pending = Some(pending),
+                    Err(error) => view.plugin_install_error = plugin_failure(view, &error),
                 }
+                cx.notify();
             })
             .ok();
         })
@@ -6088,6 +6143,13 @@ fn plugin_failure(view: &AppView, error: &jiyin_plugin::InstallError) -> String 
     if text.contains("no such public repository on GitHub") {
         return view.t("There's no such public repository on GitHub").to_string();
     }
+    // `*plugin.NeedsNewerApp` in `installError`: the plugin needs a newer app.
+    if let Some((plugin, version)) = text
+        .split_once(" needs jiyin ")
+        .and_then(|(plugin, rest)| rest.strip_suffix(" or later").map(|v| (plugin, v)))
+    {
+        return i18n::needs_newer_app(view.lang, plugin, version);
+    }
     text
 }
 
@@ -6582,20 +6644,27 @@ fn naming_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> An
         .into_any_element()
 }
 
-/// The dialog asking for a GitHub repository to install a plugin from, as
-/// `installDialog` in `plugin_install.go` draws it.
+/// The dialog asking about a plugin on its way in, as `installDialog` in
+/// `plugin_install.go` draws it: one downloaded or read and not yet allowed,
+/// with where it came from and what it asks for; a field to type a GitHub
+/// repository in; or one from this computer being opened.
 fn plugin_install_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
-    let title = view.t("Install from GitHub");
-    let description =
-        view.t("A repository with a plugin, as owner/repo or its address on GitHub");
+    let lang = view.lang;
     let cancel = view.t("Cancel");
     let busy = view.plugin_installing.is_some();
-    let repo = view.plugin_repo.read(cx).value().trim().to_string();
-    let disabled = busy || repo.is_empty();
-    let action = if busy {
-        view.t("Downloading…")
-    } else {
-        view.t("Install")
+    let heading = |text: String| {
+        div()
+            .text_size(px(17.))
+            .font_bold()
+            .text_color(theme.foreground)
+            .child(text)
+    };
+    let notice = |text: String| {
+        div()
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .text_color(theme.muted_foreground)
+            .child(text)
     };
     let mut panel = v_flex()
         .id("plugin-install")
@@ -6617,62 +6686,104 @@ fn plugin_install_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView
                 view.close_plugin_dialog(cx);
                 cx.stop_propagation();
             }
-        }))
-        .child(
-            div()
-                .text_size(px(17.))
-                .font_bold()
-                .text_color(theme.foreground)
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(px(13.))
-                .text_color(theme.muted_foreground)
-                .child(description),
-        )
-        .child(Input::new(&view.plugin_repo).w_full().text_size(px(14.)));
-    if busy {
-        panel = panel.child(
-            div()
-                .text_size(px(13.))
-                .text_color(theme.muted_foreground)
-                .child(view.t("Downloading…")),
-        );
+        }));
+    // The button that lets the plugin in, where the dialog has one: what it
+    // says, whether it is disabled, and what it does.
+    type DialogAction = fn(&mut AppView, &mut Context<AppView>);
+    let mut confirm: Option<(String, bool, DialogAction)> = None;
+    if let Some(pending) = &view.plugin_pending {
+        let name = pending.manifest.info.name.clone();
+        panel = panel
+            .child(heading(i18n::install_question(lang, &name, &pending.version)))
+            .child(notice(i18n::install_from(lang, &pending.from())));
+        let permissions = &pending.manifest.permissions;
+        let reach = if permissions.network.iter().any(|host| host == "*") {
+            view.t("Can reach any website").to_string()
+        } else if !permissions.network.is_empty() {
+            i18n::can_reach(lang, &permissions.network.join(", "))
+        } else {
+            view.t("Asks for no network").to_string()
+        };
+        panel = panel.child(notice(reach));
+        if !permissions.process.is_empty() {
+            panel = panel.child(notice(i18n::programs_warning(lang, &permissions.process.0)));
+        }
+        confirm = Some((
+            i18n::install_plugin(lang, &name),
+            busy,
+            |view: &mut AppView, cx: &mut Context<AppView>| view.confirm_install(cx),
+        ));
+    } else if view.plugin_dialog_github {
+        let description =
+            view.t("A repository with a plugin, as owner/repo or its address on GitHub");
+        let repo = view.plugin_repo.read(cx).value().trim().to_string();
+        let disabled = busy || repo.is_empty();
+        let action = if busy {
+            view.t("Downloading…")
+        } else {
+            view.t("Install")
+        };
+        panel = panel
+            .child(heading(view.t("Install from GitHub").to_string()))
+            .child(notice(description.to_string()))
+            .child(Input::new(&view.plugin_repo).w_full().text_size(px(14.)));
+        confirm = Some((
+            action.to_string(),
+            disabled,
+            |view: &mut AppView, cx: &mut Context<AppView>| view.submit_plugin_repo(cx),
+        ));
+    } else {
+        // One from this computer on its way in, or what went wrong with it.
+        panel = panel.child(heading(view.t("Install a Plugin").to_string()));
+        if busy {
+            panel = panel.child(notice(view.t("Opening the plugin…").to_string()));
+        }
     }
     if !view.plugin_install_error.is_empty() {
         panel = panel.child(
             div()
-                .text_size(px(13.))
-                .text_color(theme.danger)
+                .text_size(px(12.5))
+                .line_height(px(17.5))
+                .text_color(theme.primary)
                 .child(view.plugin_install_error.clone()),
         );
     }
-    panel
-        .child(
-            h_flex()
-                .justify_end()
-                .gap(px(10.))
-                .mt(px(8.))
-                .child(dialog_button(
-                    "plugin-install-cancel",
-                    cancel,
-                    false,
-                    false,
-                    theme,
-                    cx,
-                    |view, cx| view.close_plugin_dialog(cx),
-                ))
-                .child(dialog_button(
-                    "plugin-install-submit",
-                    action,
-                    true,
-                    disabled,
-                    theme,
-                    cx,
-                    |view, cx| view.submit_plugin_repo(cx),
-                )),
-        )
+    let mut buttons = h_flex()
+        .justify_end()
+        .gap(px(10.))
+        .mt(px(8.))
+        .child(dialog_button(
+            "plugin-install-cancel",
+            cancel,
+            false,
+            false,
+            theme,
+            cx,
+            |view, cx| view.close_plugin_dialog(cx),
+        ));
+    if let Some((label, disabled, act)) = confirm {
+        buttons = buttons.child(dialog_button(
+            "plugin-install-submit",
+            label,
+            true,
+            disabled,
+            theme,
+            cx,
+            act,
+        ));
+    }
+    div()
+        .id("dialog-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(crate::sidebar::ink(0, 0, 0, 0.35))
+        .occlude()
+        .child(panel.child(buttons))
         .into_any_element()
 }
 
@@ -7021,13 +7132,14 @@ fn qr_matrix(text: &str) -> Option<(usize, Vec<bool>)> {
 /// accent for what does the thing, subtle for what closes it.
 fn dialog_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
     disabled: bool,
     theme: &Theme,
     cx: &mut Context<AppView>,
     act: fn(&mut AppView, &mut Context<AppView>),
 ) -> AnyElement {
+    let label: SharedString = label.into();
     let (bg, fg, hover) = if primary {
         (theme.primary, theme.primary_foreground, theme.primary_hover)
     } else {

@@ -50,6 +50,12 @@ pub struct Pending {
     /// The folder or zip it came from, when it came from this machine.
     pub path: PathBuf,
     pub manifest: Manifest,
+    /// `owner/repo` it was downloaded from, when it came from GitHub; empty
+    /// from this machine.
+    pub repo: String,
+    /// The release's tag or the default branch it was downloaded from, when it
+    /// came from GitHub; empty from this machine.
+    pub version: String,
     /// Where it is now; a zip is unpacked under `tmp`.
     root: PathBuf,
     tmp: Option<PathBuf>,
@@ -58,6 +64,15 @@ pub struct Pending {
 impl Pending {
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Where it came from, as `Tf("From %s", from)` names it: its repository
+    /// on GitHub, or the folder or zip on this computer.
+    pub fn from(&self) -> String {
+        if !self.repo.is_empty() {
+            return self.repo.clone();
+        }
+        self.path.display().to_string()
     }
 }
 
@@ -152,6 +167,8 @@ pub fn inspect(path: &Path) -> Result<Pending, InstallError> {
         return Ok(Pending {
             path: path.to_path_buf(),
             manifest,
+            repo: String::new(),
+            version: String::new(),
             root,
             tmp: None,
         });
@@ -165,9 +182,61 @@ pub fn inspect(path: &Path) -> Result<Pending, InstallError> {
     Ok(Pending {
         path: path.to_path_buf(),
         manifest,
+        repo: String::new(),
+        version: String::new(),
         root,
         tmp: Some(tmp),
     })
+}
+
+/// Downloads a plugin's GitHub repository to a folder of its own beside the
+/// installed plugins, and reads what it holds, without installing it: what
+/// `fetchPlugin` in `plugin_install.go` answers, for the listener to allow the
+/// plugin and what it asks for first. Dropping what comes back throws the
+/// download away.
+pub fn fetch_repo(repo: &str, plugins_dir: &Path) -> Result<Pending, InstallError> {
+    let repo = parse_repo(repo)?;
+    let (archive, version) = download_repo(&repo)?;
+    // Every download unpacks into a folder of its own: one left behind by an
+    // earlier one would sit beside the new plugin and hide its root.
+    let tmp = temp_dir(plugins_dir);
+    let result = (|| {
+        fs::create_dir_all(&tmp)?;
+        let zip_path = tmp.join("plugin.zip");
+        fs::write(&zip_path, &archive)?;
+        let root = find_root(&tmp)
+            .ok_or_else(|| InstallError::Message("the plugin has no plugin.json".into()))?;
+        let manifest = read_manifest(&root)?;
+        Ok(Pending {
+            path: PathBuf::new(),
+            manifest,
+            repo: repo.clone(),
+            version: version.clone(),
+            root,
+            tmp: Some(tmp.clone()),
+        })
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    result
+}
+
+/// Installs a plugin that was checked and allowed, recording where it came
+/// from when it came from GitHub, as `Pending.Install` in
+/// `plugin_install.go` does.
+pub fn confirm(pending: &Pending, plugins_dir: &Path) -> Result<Installed, InstallError> {
+    let installed = install_pending(pending, plugins_dir)?;
+    if !pending.repo.is_empty() {
+        write_origin(
+            &installed.dir,
+            &Origin {
+                repo: pending.repo.clone(),
+                version: pending.version.clone(),
+            },
+        )?;
+    }
+    Ok(installed)
 }
 
 /// Installs a plugin from a folder, replacing one of the same ID.
@@ -234,33 +303,11 @@ pub fn latest_version(repo: &str) -> Result<String, InstallError> {
     }
 }
 
-/// Installs the latest of a plugin's GitHub repository, by `owner/repo`.
+/// Installs the latest of a plugin's GitHub repository, by `owner/repo`,
+/// without asking first.
 pub fn install_repo(repo: &str, plugins_dir: &Path) -> Result<Installed, InstallError> {
-    let repo = parse_repo(repo)?;
-    let (archive, version) = download_repo(&repo)?;
-    // Every install unpacks into a folder of its own: one left behind by an
-    // earlier install would sit beside the new plugin and hide its root.
-    let tmp = temp_dir(plugins_dir);
-    let result = (|| {
-        fs::create_dir_all(&tmp)?;
-        let zip_path = tmp.join("plugin.zip");
-        fs::write(&zip_path, &archive)?;
-        let node = extract_into(&zip_path, &tmp)?;
-        let installed = install_dir(&node, plugins_dir)?;
-        // Where it came from, so the app can ask GitHub about newer versions
-        // and updating replaces the right plugin, as `Origin` in
-        // `plugin_install.go` records.
-        write_origin(
-            &installed.dir,
-            &Origin {
-                repo: repo.clone(),
-                version,
-            },
-        )?;
-        Ok(installed)
-    })();
-    let _ = fs::remove_dir_all(&tmp);
-    result
+    let pending = fetch_repo(repo, plugins_dir)?;
+    confirm(&pending, plugins_dir)
 }
 
 fn install_pending(pending: &Pending, plugins_dir: &Path) -> Result<Installed, InstallError> {

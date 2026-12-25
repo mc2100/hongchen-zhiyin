@@ -259,15 +259,6 @@ fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyEle
             )
             .into_any_element(),
     );
-    if !view.plugin_install_error.is_empty() {
-        children.push(
-            div()
-                .text_size(px(13.))
-                .text_color(theme.danger)
-                .child(view.plugin_install_error.clone())
-                .into_any_element(),
-        );
-    }
     if view.community_loading && view.community_listings.is_empty() {
         let bones: Vec<AnyElement> = (0..6)
             .map(|_| {
@@ -398,10 +389,16 @@ fn listing_card(
             .origin_repo()
             .is_some_and(|repo| repo.eq_ignore_ascii_case(&listing.repo))
     });
-    let busy = view
-        .plugin_installing
-        .as_deref()
-        .is_some_and(|repo| repo.eq_ignore_ascii_case(&listing.repo));
+    // Busy only while the dialog's field still names this repository, as
+    // `in.busy && strings.EqualFold(in.repo.Get(), repo)` reads in
+    // `listingCard`.
+    let busy = view.plugin_installing.is_some()
+        && view
+            .plugin_repo
+            .read(cx)
+            .value()
+            .trim()
+            .eq_ignore_ascii_case(&listing.repo);
     let name = if listing.name.is_empty() {
         listing.repo.clone()
     } else {
@@ -444,8 +441,8 @@ fn listing_card(
             .disabled(busy)
             .tooltip(label.clone())
             .accessibility_label(label)
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.install_plugin(&repo, cx);
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.install_plugin(&repo, window, cx);
             }))
             .into_any_element()
     };
