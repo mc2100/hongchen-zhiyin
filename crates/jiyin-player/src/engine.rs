@@ -56,6 +56,10 @@ pub(crate) enum Command {
     Next,
     Prev,
     Jump(usize),
+    /// Takes the tracks at places in the play order out of the queue.
+    Remove(Vec<usize>),
+    /// Takes out every track after the one playing.
+    ClearUpcoming,
     Toggle,
     Seek(Duration),
     SeekLanded {
@@ -461,6 +465,24 @@ impl Engine {
                 if let Some(position) = self.queue.position_of(index) {
                     self.load(position, true, Duration::ZERO, 0, 0);
                 }
+            }
+            Command::Remove(places) => {
+                self.queue.remove(&places);
+                self.refresh_order();
+                self.refill();
+                if self.out.is_some() {
+                    self.get_ahead();
+                }
+                self.sync();
+            }
+            Command::ClearUpcoming => {
+                self.queue.clear_upcoming();
+                self.refresh_order();
+                self.refill();
+                if self.out.is_some() {
+                    self.get_ahead();
+                }
+                self.sync();
             }
             Command::Toggle => self.toggle(),
             Command::Seek(position) => self.seek(position),

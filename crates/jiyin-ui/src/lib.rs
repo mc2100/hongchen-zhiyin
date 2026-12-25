@@ -6,6 +6,7 @@
 //! settings a source asks for, which is how a plugin is set up.
 
 mod app_view;
+pub mod agents;
 mod artwork;
 mod bars;
 mod detail;

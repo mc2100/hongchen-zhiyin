@@ -204,6 +204,12 @@ pub struct AppView {
     /// Where the words are easing to, as `AnimateTo` in the original slides
     /// the active line into place instead of jumping.
     pub(crate) now_lyric_target: Option<f32>,
+    /// The coding agents listening on the loopback port, and what they ask
+    /// the window to do; `None` when the listener couldn't start.
+    pub(crate) agents: Option<Arc<crate::agents::AgentHost>>,
+    pub(crate) agent_rx: Option<std::sync::mpsc::Receiver<crate::agents::AgentUiCall>>,
+    pub(crate) agent_rev: u64,
+    pub(crate) agent_seen: u64,
     /// Where the wall is scrolled, and the song it last brought to the middle.
     pub(crate) wall_scroll: ScrollHandle,
     pub(crate) wall_at: Option<String>,
@@ -541,6 +547,8 @@ impl AppView {
         player: Player,
         data_dir: PathBuf,
         system_language: &'static str,
+        agents: Option<Arc<crate::agents::AgentHost>>,
+        agent_rx: Option<std::sync::mpsc::Receiver<crate::agents::AgentUiCall>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -737,10 +745,38 @@ impl AppView {
             loop {
                 cx.background_executor().timer(interval).await;
                 let alive = this.update(cx, |view, cx| {
+                    // Coding agents reach the window here, even while it's
+                    // hidden: their bridge waits on these replies.
+                    let agent_pending = view.pump_agent_calls(cx);
+                    if let Some(host) = view.agents.clone() {
+                        let rev = host.state.rev();
+                        if rev != view.agent_rev {
+                            view.agent_rev = rev;
+                            let activity = host.state.activity();
+                            for entry in activity.iter().rev() {
+                                if entry.stamp > view.agent_seen {
+                                    view.agent_seen = entry.stamp;
+                                    let zh = view.lang == crate::settings::Language::Chinese;
+                                    let what = crate::agents::localize_activity(&entry.what, zh);
+                                    let message = if zh {
+                                        format!("{}：{}", entry.who, what)
+                                    } else {
+                                        format!("{}: {}", entry.who, what)
+                                    };
+                                    view.toast(message, cx);
+                                }
+                            }
+                            cx.notify();
+                        }
+                    }
                     if !view.window_visible {
                         // Nothing this loop does can reach a screen: wait
                         // until the window is shown again.
-                        interval = Duration::from_millis(400);
+                        interval = if agent_pending || view.agents.is_some() {
+                            Duration::from_millis(50)
+                        } else {
+                            Duration::from_millis(400)
+                        };
                         return;
                     }
                     for failure in view.player.take_failures() {
@@ -974,6 +1010,10 @@ impl AppView {
             now_lyric_track: String::new(),
             now_lyric_at: None,
             now_lyric_target: None,
+            agent_rev: agents.as_ref().map(|h| h.state.rev()).unwrap_or(0),
+            agent_seen: 1,
+            agents,
+            agent_rx,
             wall_scroll: ScrollHandle::new(),
             wall_at: None,
             queue_scroll: ScrollHandle::new(),
@@ -1916,14 +1956,24 @@ impl AppView {
     /// playing, or after asking the source for songs to start it with, as
     /// `playStation` in `ui_radio.go` does.
     pub(crate) fn play_station(&mut self, station: Station, cx: &mut Context<Self>) {
-        let Some(source) = self.sources.get(self.active).cloned() else {
+        self.play_station_at(self.active, station, cx);
+    }
+
+    /// Like `play_station`, for the source at `index`, whether or not it is
+    /// the one open in the sidebar.
+    pub(crate) fn play_station_at(
+        &mut self,
+        index: usize,
+        station: Station,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.sources.get(index).cloned() else {
             return;
         };
         if !source.can("stations") || !source.can("stationNext") {
             return;
         }
-        let index = self.active;
-        let source_id = self.infos[self.active].id.clone();
+        let source_id = self.infos[index].id.clone();
         let name = crate::radio_name(&source_id, &station.id, &station.name);
         let snapshot = self.player.snapshot();
         if snapshot.radio == name {
@@ -2372,6 +2422,134 @@ impl AppView {
     /// Takes the listener's choice of hot comments, and keeps it for next run.
     /// Takes whether the progress bars trail smoke while music plays, keeps
     /// it, as the smoke setting in `ui_settings.go` does.
+    /// Takes what coding agents have asked the window to do since the last
+    /// frame, as the original's `waitForAgentCall` loop does on its UI
+    /// thread.
+    pub(crate) fn pump_agent_calls(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut pending = false;
+        let mut calls = Vec::new();
+        if let Some(rx) = self.agent_rx.as_ref() {
+            while let Ok(call) = rx.try_recv() {
+                calls.push(call);
+            }
+        }
+        let mut replies: Vec<(std::sync::mpsc::Sender<Result<String, String>>, Result<String, String>)> =
+            Vec::new();
+        for call in calls {
+            match call {
+                crate::agents::AgentUiCall::Show { view, reply } => {
+                    pending = true;
+                    let result = self.agent_show(&view, cx);
+                    replies.push((reply, result));
+                }
+                crate::agents::AgentUiCall::Volume(volume) => {
+                    pending = true;
+                    if (self.settings.volume - volume).abs() > 1e-4 {
+                        self.settings.volume = volume;
+                        self.settings.save();
+                    }
+                }
+                crate::agents::AgentUiCall::Liked { source, id, reply } => {
+                    pending = true;
+                    let index = self
+                        .sources
+                        .iter()
+                        .position(|s| s.info().id == source);
+                    let liked = index.and_then(|index| {
+                        if !self.sources[index].can("like") {
+                            return None;
+                        }
+                        self.liked.get(index).and_then(|map| map.get(&id)).copied()
+                    });
+                    let _ = reply.send(liked);
+                }
+                crate::agents::AgentUiCall::PlayStation {
+                    source,
+                    station,
+                    reply,
+                } => {
+                    pending = true;
+                    let result = match self.sources.iter().position(|s| s.info().id == source) {
+                        Some(index) => {
+                            self.play_station_at(index, station, cx);
+                            Ok(())
+                        }
+                        None => Err(format!(
+                            "no source {source:?} in the music player: list_sources lists them"
+                        )),
+                    };
+                    let _ = reply.send(result);
+                }
+                crate::agents::AgentUiCall::LibraryChanged { source, playlist } => {
+                    pending = true;
+                    if let Some(index) = self.sources.iter().position(|s| s.info().id == source) {
+                        self.library_changed(index, playlist, cx);
+                    }
+                }
+                crate::agents::AgentUiCall::LikedSet { source, id, liked } => {
+                    pending = true;
+                    if let Some(index) = self.sources.iter().position(|s| s.info().id == source) {
+                        if let Some(map) = self.liked.get_mut(index) {
+                            map.insert(id, liked);
+                        }
+                        if self.active == index && self.route == Route::Liked {
+                            self.forget_source_pages(index);
+                            self.reload_page(cx);
+                        }
+                        cx.notify();
+                    }
+                }
+            }
+        }
+        for (reply, result) in replies {
+            let _ = reply.send(result);
+        }
+        pending
+    }
+
+    fn agent_show(&mut self, view: &str, cx: &mut Context<Self>) -> Result<String, String> {
+        match view {
+            "" | "main" => {
+                if self.now_playing {
+                    self.now_playing = false;
+                    self.start_now_animation(cx);
+                }
+                cx.notify();
+                Ok("Jiyin Music is in front.".into())
+            }
+            "now_playing" | "lyrics" | "queue" => {
+                if self.player.snapshot().track.is_none() {
+                    return Err("nothing is playing, so Now Playing has nothing to show".into());
+                }
+                if view == "lyrics" {
+                    self.now_pane = self.lyrics_pane_chosen();
+                } else if view == "queue" {
+                    self.now_pane = now_playing::NowPane::Queue;
+                }
+                if !self.now_playing {
+                    self.now_playing = true;
+                    self.start_now_animation(cx);
+                }
+                cx.notify();
+                Ok("Jiyin Music is in front.".into())
+            }
+            other => Err(format!(
+                "view is main, now_playing, lyrics or queue, not {other:?}"
+            )),
+        }
+    }
+
+    /// Takes whether coding agents may use the app over MCP and keeps it, as
+    /// `setAgents` in `agents.go` does.
+    pub(crate) fn set_agents(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.agents == on {
+            return;
+        }
+        self.settings.agents = on;
+        self.settings.save();
+        cx.notify();
+    }
+
     pub(crate) fn set_smoke(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings.smoke == on {
             return;
@@ -5601,6 +5779,68 @@ impl AppView {
 
     /// Asks the source for its playlists, which the sidebar lists, off the UI
     /// thread like a page, keeping what it listed meanwhile.
+    /// A coding agent made or changed a playlist at the source at `index`:
+/// forgets what the app kept of that source and reads its playlists again,
+/// reloading the playlist page showing if it is the one changed.
+    pub(crate) fn library_changed(
+        &mut self,
+        index: usize,
+        playlist: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.sources.get(index).cloned() else {
+            return;
+        };
+        let Some(info) = self.infos.get(index).cloned() else {
+            return;
+        };
+        if !source.can("playlists") {
+            return;
+        }
+        let id = info.id.clone();
+        let showed = self.active == index
+            && match &self.page {
+                Some(PageData::Playlist(page)) => playlist
+                    .as_deref()
+                    .map(|want| page.id == want)
+                    .unwrap_or(false),
+                _ => false,
+            };
+        self.forget_source_pages(index);
+        self.source_playlists.touched(&id, Instant::now());
+        self.lists_seq += 1;
+        let request = self.lists_seq;
+        self.lists_pending.insert(id.clone(), request);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { source.playlists() })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.lists_pending.get(&id).copied() != Some(request) {
+                    return;
+                }
+                view.lists_pending.remove(&id);
+                if let Ok(lists) = result {
+                    view.source_playlists.put(&id, lists.clone(), Instant::now());
+                    if view
+                        .infos
+                        .get(view.active)
+                        .is_some_and(|info| info.id == id)
+                    {
+                        view.playlists = lists;
+                    }
+                }
+                if showed && view.active == index {
+                    view.reload_page(cx);
+                } else {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn load_playlists(&mut self, cx: &mut Context<Self>) {
         let index = self.active;
         let Some(source) = self.sources.get(index).cloned() else {

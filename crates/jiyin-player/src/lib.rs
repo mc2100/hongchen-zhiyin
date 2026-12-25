@@ -294,6 +294,17 @@ impl Player {
         self.send(engine::Command::Jump(index));
     }
 
+    /// Takes the tracks at `places` in the play order out of the queue; the
+    /// one playing stays.
+    pub fn remove_from_queue(&self, places: Vec<usize>) {
+        self.send(engine::Command::Remove(places));
+    }
+
+    /// Takes out of the queue every track after the one playing.
+    pub fn clear_upcoming(&self) {
+        self.send(engine::Command::ClearUpcoming);
+    }
+
     /// Pauses, or plays on.
     pub fn toggle_play(&self) {
         self.send(engine::Command::Toggle);

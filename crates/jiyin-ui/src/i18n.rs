@@ -124,6 +124,35 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Light" => "浅色",
         "Dark" => "深色",
         "Experiments" => "实验性功能",
+        "Coding Agents" => "编程智能体",
+        "Let Coding Agents Play Music" => "允许编程智能体控制音乐",
+        "Agents such as Claude Code, Codex and Cursor can see what's playing, play and queue songs, like them and make playlists, through MCP on this computer" => {
+            "Claude Code、Codex、Cursor 等智能体可以通过本机的 MCP 查看正在播放的内容、播放歌曲、加入队列、标记喜欢和创建歌单"
+        }
+        "Connected" => "已连接",
+        "Agents" => "智能体",
+        "No agent is connected. Agents connect as they start, once Jiyin Music is added to them." => {
+            "还没有智能体连接。将寂音音乐添加到智能体后，它们会在启动时自动连接。"
+        }
+        "Try asking an agent to “play something calm while I refactor”, “tell me about this song” or “make a playlist of 90s Britpop”." => {
+            "试着对智能体说：“重构的时候放点舒缓的音乐”“介绍一下这首歌”或“做一个 90 年代英伦摇滚歌单”。"
+        }
+        "Adding…" => "正在添加…",
+        "Checking…" => "正在检查…",
+        "Added from another place: add it again to use this app" => {
+            "已从其他位置添加：重新添加以使用当前应用"
+        }
+        "Start a new session of it to use Jiyin Music" => "开启新会话即可使用寂音音乐",
+        "Not added yet" => "尚未添加",
+        "Added" => "已添加",
+        "Add" => "添加",
+        "Update" => "更新",
+        "Other Agents" => "其他智能体",
+        "Add a server over stdio that runs this command, or paste the JSON into the agent's MCP settings" => {
+            "添加一个通过 stdio 运行此命令的服务器，或将 JSON 粘贴到智能体的 MCP 设置中"
+        }
+        "Copy JSON" => "复制 JSON",
+        "Copied" => "已复制",
         "Fog Backdrop" => "烟雾背景",
         "Smoke on the Progress Bar" => "进度条烟雾特效",
         "The progress bar turns into a light trailing smoke, moving with the music. Uses a little more power." => {

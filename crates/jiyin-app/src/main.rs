@@ -86,6 +86,12 @@ fn main() {
     // shell the app itself would.
     jiyin_plugin::set_open_url(|url| jiyin_platform::open_url(&url));
     let data_dir = jiyin_platform::data_dir();
+    // `<app> mcp`: an agent's bridge to the running app, speaking MCP on
+    // stdin and stdout, before anything touches the window or the single
+    // instance lock.
+    if std::env::args().skip(1).any(|arg| arg == "mcp") {
+        std::process::exit(jiyin_ui::agents::run_bridge(&data_dir));
+    }
     let initial_link = jiyin_platform::link_from_args();
     // Another copy already runs: this one leaves before touching anything,
     // handing over the link it was started with, if it has one.
@@ -117,6 +123,16 @@ fn main() {
     mark!("app loaded");
     let sources = app.sources.clone();
     let player = app.player.clone();
+    // Coding agents reach the app on a loopback port, as `startAgents` in
+    // `agents.go` opens it; their window calls arrive on the ticker.
+    let (agent_tx, agent_rx) = std::sync::mpsc::channel();
+    let agents = jiyin_ui::agents::start(
+        player.clone(),
+        sources.clone(),
+        data_dir.clone(),
+        agent_tx,
+    );
+    let agent_rx = std::sync::Mutex::new(Some(agent_rx));
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
@@ -150,6 +166,8 @@ fn main() {
                 let sources = sources.clone();
                 let player = player.clone();
                 let data_dir = data_dir.clone();
+                let agents = agents.clone();
+                let agent_rx = agent_rx.lock().ok().and_then(|mut rx| rx.take());
                 move |window, cx| {
                     let handle = window_handle(window);
                     // The window shows the app's own icon, which the
@@ -164,6 +182,8 @@ fn main() {
                             player.clone(),
                             data_dir.clone(),
                             jiyin_platform::system_language(),
+                            agents,
+                            agent_rx,
                             window,
                             cx,
                         )

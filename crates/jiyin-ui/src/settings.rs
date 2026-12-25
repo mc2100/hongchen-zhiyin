@@ -337,6 +337,10 @@ pub struct Settings {
     /// `GrowFromCover` in `settings.go` keeps it.
     #[serde(rename = "growFromCover", default)]
     pub grow_from_cover: bool,
+    /// Whether coding agents may use the app over MCP, as `Agents` in
+    /// `settings.go` keeps it.
+    #[serde(rename = "agents", default, skip_serializing_if = "is_false")]
+    pub agents: bool,
     /// When plugins were last checked for new versions, once a day, as
     /// `PluginsChecked` in `settings.go` keeps it (RFC 3339, absent when
     /// never).
@@ -396,6 +400,7 @@ impl Default for Settings {
             smoke: false,
             fog_backdrop: false,
             grow_from_cover: false,
+            agents: false,
             plugins_checked: None,
             plugin_updates: HashMap::new(),
             update_checks: true,

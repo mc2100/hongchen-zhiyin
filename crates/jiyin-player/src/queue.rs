@@ -189,6 +189,60 @@ impl Queue {
         self.at = self.at.min(self.tracks.len() as i32 - 1);
     }
 
+    /// Takes the tracks at `places` in the play order out of the queue, but
+    /// the one playing, which plays on, as `Player.Remove` in MyGo's
+    /// `queue.go` does.
+    pub fn remove(&mut self, places: &[usize]) {
+        if self.order.is_empty() {
+            return;
+        }
+        let mut drop = vec![false; self.tracks.len()];
+        for &k in places {
+            if k < self.order.len() && k as i32 != self.at {
+                drop[self.order[k]] = true;
+            }
+        }
+        if !drop.iter().any(|d| *d) {
+            return;
+        }
+        // Where each kept track goes in the new queue.
+        let mut moved = vec![-1i32; self.tracks.len()];
+        let old = std::mem::take(&mut self.tracks);
+        let mut tracks = Vec::with_capacity(old.len());
+        for (i, track) in old.into_iter().enumerate() {
+            if drop[i] {
+                continue;
+            }
+            moved[i] = tracks.len() as i32;
+            tracks.push(track);
+        }
+        let old_order = std::mem::take(&mut self.order);
+        let mut order = Vec::with_capacity(tracks.len());
+        let mut at = self.at;
+        for (k, &i) in old_order.iter().enumerate() {
+            let to = moved[i];
+            if to < 0 {
+                if (k as i32) < self.at {
+                    at -= 1;
+                }
+                continue;
+            }
+            order.push(to as usize);
+        }
+        self.tracks = tracks;
+        self.order = order;
+        self.at = at;
+    }
+
+    /// Takes out of the queue every track after the one playing.
+    pub fn clear_upcoming(&mut self) {
+        if self.at < 0 {
+            return;
+        }
+        let places: Vec<usize> = ((self.at as usize + 1)..self.order.len()).collect();
+        self.remove(&places);
+    }
+
     pub fn shuffle(&self) -> bool {
         self.shuffle
     }
@@ -355,5 +409,24 @@ mod tests {
         assert_eq!(queue.tracks().len(), 2);
         assert_eq!(queue.current().unwrap().id, "b");
         assert_eq!(queue.next_position(), None);
+    }
+
+    #[test]
+    fn remove_drops_places_but_keeps_the_current() {
+        let mut q = Queue::default();
+        q.replace(vec![track("a"), track("b"), track("c"), track("d")], Some(2));
+        q.remove(&[0, 2]);
+        assert_eq!(ids(&q), vec!["b", "c", "d"]);
+        assert_eq!(q.current().unwrap().id, "c");
+        assert_eq!(q.at(), 1);
+    }
+
+    #[test]
+    fn clear_upcoming_keeps_what_has_played_and_the_current() {
+        let mut q = Queue::default();
+        q.replace(vec![track("a"), track("b"), track("c"), track("d")], Some(1));
+        q.clear_upcoming();
+        assert_eq!(ids(&q), vec!["a", "b"]);
+        assert_eq!(q.current().unwrap().id, "b");
     }
 }

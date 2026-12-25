@@ -66,6 +66,13 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
     // reaches 6 past the padding on either side (`Margin(0, -6)`,
     // `Padding(0, 6)`), so the bar it lays along its right edge sits in
     // that gutter, clear of the rows.
+    // Every row keeps its own height when the playlists run past the sidebar:
+    // the list scrolls rather than squeezing the navigation and the rows
+    // above it, as Go's ScrollView keeps its children's sizes.
+    let items: Vec<AnyElement> = items
+        .into_iter()
+        .map(|item| div().flex_shrink_0().child(item).into_any_element())
+        .collect();
     let scroller = v_flex()
         .id("sidebar-nav")
         .size_full()

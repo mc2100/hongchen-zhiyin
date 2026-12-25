@@ -439,7 +439,7 @@ fn smoke_overlay(ratio: f32, height: f32, phase: f32, bass: f32, color: Hsla) ->
                 .opacity((alpha * 1.4).clamp(0.0, 1.0)),
         );
     }
-    let core = 3.2 * (1. + 0.25 * bass);
+    let core = 4.0 * (1. + 0.25 * bass);
     layer.child(
         div()
             .absolute()
@@ -576,7 +576,7 @@ pub(crate) fn scrubber_on_dark(
                 .when(held, |knob| knob.opacity(1.)),
         )
         .when(smoking, |bar| {
-            bar.child(smoke_overlay(ratio, 4.0, phase, bass, fill_colour))
+            bar.child(smoke_overlay(ratio, height, phase, bass, fill_colour))
         })
         .child(
             canvas(
@@ -719,7 +719,7 @@ fn progress_bars(
                         .when(held, |knob| knob.opacity(1.)),
                 )
                 .when(smoking, |bar| {
-                    bar.child(smoke_overlay(ratio, 4.0, phase, bass, fill_colour))
+                    bar.child(smoke_overlay(ratio, 14.0, phase, bass, fill_colour))
                 })
                 .child(
                     canvas(
