@@ -207,6 +207,9 @@ pub struct AppView {
     /// Where the queue is scrolled, and the row last brought into view.
     pub(crate) queue_scroll: ScrollHandle,
     pub(crate) queue_at: i32,
+    /// Where an episode's description is scrolled, as `showPane` in
+    /// `ui_nowplaying.go` scrolls its `ScrollView`.
+    pub(crate) show_scroll: ScrollHandle,
     /// Where the wall is dragged from, while the pointer drags it, and
     /// whether that drag moved it: a tile let go of after a drag stays a
     /// pan rather than playing its song.
@@ -384,8 +387,8 @@ pub struct AppView {
     pub(crate) community_loading: bool,
     pub(crate) community_more: bool,
     pub(crate) community_error: String,
-    community_loaded: bool,
-    community_query: String,
+    pub(crate) community_loaded: bool,
+    pub(crate) community_query: String,
     community_generation: u64,
     /// The field that searches the community's plugins.
     pub(crate) community_search: Entity<InputState>,
@@ -586,8 +589,26 @@ impl AppView {
             &community_search,
             window,
             |view, _, event, _, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => view.load_community(true, cx),
+                InputEvent::Change => {
+                    // Emptied by its button or by hand, the list is of them
+                    // all again, as `ui.Watch(d.query.Get)` in
+                    // `communitySearch` reloads it.
+                    let raw = view.community_search.read(cx).value().to_string();
+                    if raw.trim().is_empty() && !view.community_query.is_empty() {
+                        view.load_community(true, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    // Only a search that differs from the one shown goes out,
+                    // as `OnSubmit` in `communitySearch` asks.
+                    let q = view.community_search.read(cx).value().trim().to_string();
+                    if q != view.community_query {
+                        view.load_community(true, cx);
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
                 _ => {}
             },
         );
@@ -902,6 +923,7 @@ impl AppView {
             wall_at: None,
             queue_scroll: ScrollHandle::new(),
             queue_at: -1,
+            show_scroll: ScrollHandle::new(),
             wall_drag: None,
             wall_dragged: false,
             search,
@@ -1097,6 +1119,9 @@ impl AppView {
         // The colors are MyGo's `paletteFor`, not the kit's: the app and the
         // music it shows look like the app it is a copy of.
         Theme::update(cx, |theme| paint_mygo_theme(theme, dark));
+        // The kit's own scrollbars (in dialogs and other drawers) keep the
+        // bar MyGo draws over every scroll area.
+        crate::scrollbar::install_theme(cx, dark);
     }
 
     /// The field of a source's text setting, if it has one.
@@ -4224,6 +4249,27 @@ impl AppView {
             .ok();
         })
         .detach();
+    }
+
+    /// Asks for the next page of the community once its foot is in view, as
+    /// `pageFoot` in `ui_plugins.go` does through `InView`: the foot shows
+    /// once the list is scrolled within 800 of its end.
+    pub(crate) fn community_in_view_more(&mut self, cx: &mut Context<Self>) {
+        if !self.community_more
+            || self.community_loading
+            || !self.community_error.is_empty()
+            || self.community_listings.is_empty()
+        {
+            return;
+        }
+        let offset = -f32::from(self.page_scroll.offset().y);
+        let max = f32::from(self.page_scroll.max_offset().y);
+        // The room under the foot: the page's bottom padding (the player bar
+        // and 48) and the foot's 56, then the 800 the foot watches within.
+        let ahead = crate::PLAYER_BAR_HEIGHT + 48. + 56. + 800.;
+        if max - offset <= ahead {
+            self.load_community(false, cx);
+        }
     }
 
     /// Shows the Plugins page with `repo` in the dialog's field and downloads

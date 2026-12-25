@@ -267,6 +267,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Install" => "安装",
         "Search Plugins" => "搜索插件",
         "No plugins yet" => "暂无插件",
+        "No plugins found for “%s”" => "没有找到与“%s”相关的插件",
         "Couldn't load the plugins" => "无法加载插件",
         "Plugins made by others bring music from more places. Install only those you trust." => {
             "由其他人制作的插件，可以带来更多地方的音乐。请只安装你信任的插件。"

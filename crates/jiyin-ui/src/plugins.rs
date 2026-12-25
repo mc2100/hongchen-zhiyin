@@ -61,22 +61,26 @@ pub(crate) fn render(
         )
         .child(div().ml(px(-8.)).child(install_menu(view, cx)))
         .into_any_element()];
+    // As `pageFoot` in `ui_plugins.go` asks for the next page of the
+    // community once it is in view, the list scrolls on into it.
     if view.plugins_community {
-        children.push(community(view, theme, cx));
-        return v_flex().gap(px(12.)).children(children).into_any_element();
+        view.community_in_view_more(cx);
+        children.push(community(view, window, theme, cx));
+        return v_flex().children(children).into_any_element();
     }
+    let mut cards: Vec<AnyElement> = Vec::new();
     for index in 0..view.sources.len() {
         let info = &view.infos[index];
         let marked = view.plugin_marked.as_deref() == Some(info.id.as_str());
         if info.id == "local" {
-            children.push(local_card(view, index, theme, cx));
+            cards.push(local_card(view, index, theme, cx));
         } else {
             let anchor = if marked {
                 Some(view.plugin_scroll_anchor.clone())
             } else {
                 None
             };
-            children.push(plugin_card(view, index, info, theme, marked, anchor, cx));
+            cards.push(plugin_card(view, index, info, theme, marked, anchor, cx));
         }
     }
     if view.plugin_reveal
@@ -88,7 +92,9 @@ pub(crate) fn render(
         view.plugin_scroll_anchor.scroll_to(window, cx);
         view.plugin_reveal = false;
     }
-    v_flex().gap(px(12.)).children(children).into_any_element()
+    // `ui.Column().Key("installed").Style(style.Gap(12))`.
+    children.push(v_flex().gap(px(12.)).children(cards).into_any_element());
+    v_flex().children(children).into_any_element()
 }
 
 /// One of the Plugins page's tabs, to show it, as `segmented` in
@@ -215,163 +221,283 @@ fn install_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
 /// The plugins the community publishes on GitHub: what a search finds, or
 /// all of them, as cards to install each, more loading as asked, as
 /// `communityPlugins` in `ui_plugins.go` draws them.
-fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
-    let lang = view.lang;
-    let query = view.community_search.read(cx).value().to_string();
+fn community(
+    view: &AppView,
+    window: &mut Window,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
     let mut children: Vec<AnyElement> = Vec::new();
+    // The description and the search field sit on one row 18 above the
+    // cards (`Margin(0, 0, 18, 0)` in `communityPlugins`).
     children.push(
         h_flex()
             .w_full()
             .gap(px(16.))
             .items_center()
+            .mb(px(18.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
+                    .line_height(relative(1.45))
                     .text_color(theme.muted_foreground)
                     .child(view.t(
                         "Plugins made by others bring music from more places. Install only those you trust.",
                     )),
             )
-            .child(
-                h_flex()
-                    .w(px(250.))
-                    .flex_shrink_0()
-                    .gap(px(4.))
-                    .items_center()
-                    .child(Input::new(&view.community_search).w_full())
-                    .when(!query.is_empty(), |row| {
-                        row.child(
-                            Button::new("community-clear")
-                                .ghost()
-                                .icon(Icon::new(IconName::X).size(px(13.)))
-                                .tooltip(view.t("Clear Search"))
-                                .accessibility_label(view.t("Clear Search"))
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.community_search.update(cx, |state, cx| {
-                                        state.set_value("", window, cx)
-                                    });
-                                    view.load_community(true, cx);
-                                })),
-                        )
-                    }),
-            )
+            .child(community_search(view, theme, window, cx))
             .into_any_element(),
     );
+    // `style.Columns(Repeat(a.columns(260), Fr(1))), GapX(16), GapY(16)`:
+    // the columns share the row evenly, as the source lays them out.
+    let content = crate::content_width(window);
+    let inner = (content - 2. * crate::PAGE_PAD).max(0.);
+    let cols = crate::columns(content, 260.);
+    let card_w = ((inner - 16. * (cols as f32 - 1.)) / cols as f32).max(96.);
     if view.community_loading && view.community_listings.is_empty() {
-        let bones: Vec<AnyElement> = (0..6)
-            .map(|_| {
+        // `case 0`: six bones 150 high, laid out as the cards are.
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut row: Vec<AnyElement> = Vec::with_capacity(cols);
+        for index in 0..6 {
+            row.push(
                 div()
-                    .w(px(260.))
+                    .w(px(card_w))
                     .h(px(150.))
+                    .flex_shrink_0()
                     .rounded(px(14.))
                     .bg(theme.muted)
-                    .into_any_element()
-            })
-            .collect();
-        children.push(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap(px(16.))
-                .children(bones)
-                .into_any_element(),
-        );
-    } else if view.community_listings.is_empty() {
-        let (title, detail) = if !view.community_error.is_empty() {
-            (
-                view.t("Couldn't load the plugins").to_string(),
-                Some(view.community_error.clone()),
-            )
-        } else {
-            (view.t("No plugins yet").to_string(), None)
-        };
+                    .into_any_element(),
+            );
+            if row.len() == cols || index == 5 {
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .gap(px(16.))
+                        .children(row.drain(..))
+                        .into_any_element(),
+                );
+            }
+        }
+        children.push(v_flex().w_full().gap(px(16.)).children(rows).into_any_element());
+    } else if view.community_listings.is_empty() && !view.community_error.is_empty() {
+        // `case 1`: what went wrong, 13 and muted in the middle, with Retry.
         children.push(
             v_flex()
                 .w_full()
                 .items_center()
-                .gap(px(10.))
-                .py(px(48.))
+                .gap(px(12.))
+                .py(px(40.))
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .font_medium()
+                        .text_size(px(13.))
                         .text_color(theme.muted_foreground)
-                        .child(title),
+                        .child(view.community_error.clone()),
                 )
-                .children(detail.map(|detail| {
-                    div()
-                        .max_w(px(420.))
-                        .text_center()
-                        .text_size(px(12.5))
-                        .text_color(theme.muted_foreground)
-                        .child(detail)
-                        .into_any_element()
-                }))
-                .when(!view.community_error.is_empty(), |block| {
-                    block.child(
-                        Button::new("community-retry")
-                            .label(view.t("Retry"))
-                            .on_click(cx.listener(|view, _, _, cx| view.load_community(true, cx))),
-                    )
-                })
+                .child(
+                    Button::new("community-retry")
+                        .label(view.t("Retry"))
+                        .on_click(cx.listener(|view, _, _, cx| view.load_community(true, cx))),
+                )
+                .into_any_element(),
+        );
+    } else if view.community_listings.is_empty() {
+        // `case 3` and `case 4`: nothing found for what was searched, or none.
+        let empty = if view.community_query.is_empty() {
+            view.t("No plugins yet").to_string()
+        } else {
+            view.t("No plugins found for “%s”")
+                .replace("%s", &view.community_query)
+        };
+        children.push(
+            div()
+                .py(px(40.))
+                .self_center()
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child(empty)
                 .into_any_element(),
         );
     } else {
-        let cards: Vec<AnyElement> = view
-            .community_listings
-            .iter()
-            .map(|listing| listing_card(view, listing, theme, cx))
-            .collect();
-        children.push(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap(px(16.))
-                .children(cards)
-                .into_any_element(),
-        );
-        if !view.community_error.is_empty() {
-            children.push(
+        // `case 5`: the cards in the grid, then `pageFoot`.
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut row: Vec<AnyElement> = Vec::with_capacity(cols);
+        for listing in &view.community_listings {
+            row.push(listing_card(view, listing, card_w, theme, cx));
+            if row.len() == cols {
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .gap(px(16.))
+                        .children(row.drain(..))
+                        .into_any_element(),
+                );
+            }
+        }
+        if !row.is_empty() {
+            rows.push(
                 h_flex()
-                    .gap(px(10.))
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme.danger)
-                            .child(view.community_error.clone()),
-                    )
-                    .child(
-                        Button::new("community-more-retry")
-                            .label(view.t("Retry"))
-                            .ghost()
-                            .on_click(cx.listener(|view, _, _, cx| view.load_community(false, cx))),
-                    )
+                    .w_full()
+                    .gap(px(16.))
+                    .children(row.drain(..))
                     .into_any_element(),
             );
         }
+        children.push(v_flex().w_full().gap(px(16.)).children(rows).into_any_element());
+        // One row 56 high in the middle, 12 apart: the loading word, or
+        // what went wrong with Retry; in view it asks for the next page.
+        let mut foot: Vec<AnyElement> = Vec::new();
         if view.community_loading {
-            children.push(
+            foot.push(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(12.5))
                     .text_color(theme.muted_foreground)
                     .child(view.t("Loading…"))
                     .into_any_element(),
             );
-        } else if view.community_more {
-            children.push(
-                Button::new("community-more")
-                    .label(view.t("Load more"))
-                    .ghost()
+        } else if !view.community_error.is_empty() {
+            foot.push(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.muted_foreground)
+                    .child(view.community_error.clone())
+                    .into_any_element(),
+            );
+            foot.push(
+                Button::new("community-more-retry")
+                    .label(view.t("Retry"))
                     .on_click(cx.listener(|view, _, _, cx| view.load_community(false, cx)))
                     .into_any_element(),
             );
         }
-        let _ = lang;
+        children.push(
+            h_flex()
+                .id("community-foot")
+                .w_full()
+                .h(px(56.))
+                .gap(px(12.))
+                .items_center()
+                .justify_center()
+                .children(foot)
+                .into_any_element(),
+        );
     }
-    v_flex().w_full().gap(px(18.)).children(children).into_any_element()
+    v_flex().w_full().children(children).into_any_element()
+}
+
+/// The field that searches the plugins on GitHub as Enter is pressed, as
+/// `communitySearch` in `ui_plugins.go` draws it: 240 by 30, round 8, one
+/// border, a magnifier inside at 9 and the clear button at the end.
+fn community_search(
+    view: &AppView,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let query = view.community_search.read(cx).value().to_string();
+    let clearable = !query.is_empty();
+    let focused = view
+        .community_search
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
+    let dark = theme.background.l < 0.5;
+    let accent = theme.accent;
+    let faint = if dark {
+        crate::sidebar::ink(255, 255, 255, 0.3)
+    } else {
+        crate::sidebar::ink(0, 0, 0, 0.3)
+    };
+    let field = h_flex()
+        .relative()
+        .w(px(240.))
+        .h(px(30.))
+        .flex_shrink_0()
+        .rounded(px(8.))
+        .border_1()
+        .when(focused, |field| {
+            // Focused: the page's own color, a ring of the accent 3 wide at
+            // a quarter, and the accent at 60% on the border.
+            field
+                .bg(theme.background)
+                .border_color(accent.opacity(0.6))
+                .shadow(vec![BoxShadow {
+                    color: accent.opacity(0.25),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3.),
+                    inset: false,
+                }])
+        })
+        .when(!focused, |field| {
+            field.bg(theme.muted).border_color(theme.border)
+        })
+        .child(
+            Input::new(&view.community_search)
+                .appearance(false)
+                .cleanable(false)
+                .h_full()
+                .w_full()
+                .pl(px(29.))
+                .pr(px(if clearable { 28. } else { 10. }))
+                .text_size(px(13.)),
+        )
+        .child(
+            // The magnifier, 13 by 13 at 9 from the left and 8.5 from the top.
+            div().absolute().left(px(9.)).top(px(8.5)).child(
+                Icon::new(IconName::Search)
+                    .size(px(13.))
+                    .text_color(theme.muted_foreground),
+            ),
+        )
+        .when(clearable, |field| {
+            // The clear button: 22 by 22 at the end, 4 in; its round is 14
+            // by 14, faint until hovered and muted then, the X cut out of
+            // it in the field's color.
+            field.child(
+                div()
+                    .id("community-clear")
+                    .group("community-clear")
+                    .absolute()
+                    .right(px(4.))
+                    .top(px(4.))
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, _, window, cx| {
+                            // Emptied, the field's own Change reloads the
+                            // whole list, as it does when it is emptied by hand.
+                            view.community_search.update(cx, |state, cx| {
+                                state.set_value("", window, cx)
+                            });
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .rounded(px(7.))
+                            .bg(faint)
+                            .group_hover("community-clear", move |style| {
+                                style.bg(theme.muted_foreground)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::X)
+                                    .size(px(8.))
+                                    .text_color(theme.background),
+                            ),
+                    ),
+            )
+        });
+    field.into_any_element()
 }
 
 /// A plugin on GitHub: who made it and what it does, a link to its
@@ -380,6 +506,7 @@ fn community(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyEle
 fn listing_card(
     view: &AppView,
     listing: &jiyin_plugin::Listing,
+    width: f32,
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
@@ -430,14 +557,15 @@ fn listing_card(
             )
             .into_any_element()
     } else {
+        // What it says is Install, or Downloading… while it goes;
+        // `Label(Tf("Install %s", name))` names the button it is.
         Button::new(SharedString::from(format!("install:{}", listing.repo)))
             .label(if busy {
                 view.t("Downloading…")
             } else {
-                label.as_str()
+                view.t("Install")
             })
-            .when(!busy, |button| button.primary())
-            .when(busy, |button| button.ghost())
+            .primary()
             .disabled(busy)
             .tooltip(label.clone())
             .accessibility_label(label)
@@ -447,7 +575,7 @@ fn listing_card(
             .into_any_element()
     };
     v_flex()
-        .w(px(260.))
+        .w(px(width))
         .flex_shrink_0()
         .gap(px(10.))
         .p(px(16.))
@@ -491,8 +619,9 @@ fn listing_card(
         .child(
             div()
                 .w_full()
-                .min_h(px(36.))
+                .min_h(px(35.))
                 .line_clamp(2)
+                .line_height(relative(1.4))
                 .text_size(px(12.5))
                 .text_color(theme.muted_foreground)
                 .child(description),
@@ -502,10 +631,9 @@ fn listing_card(
                 .gap(px(8.))
                 .items_center()
                 .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
-                        .child("★"),
+                    Icon::new(IconName::Star)
+                        .size(px(13.))
+                        .text_color(theme.muted_foreground.opacity(0.55)),
                 )
                 .child(
                     div()

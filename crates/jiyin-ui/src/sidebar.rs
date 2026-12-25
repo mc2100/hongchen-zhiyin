@@ -6,7 +6,6 @@ use crate::{i18n, AppView, Route, SIDEBAR_WIDTH};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -63,14 +62,31 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .filter(|(index, _)| view.plugin_enabled(*index))
         .map(|(index, info)| (index, info.name.clone()))
         .collect();
-    let navigation_list = v_flex()
+    // The navigation scrolls as Go's `sidebar` scrolls it: the scroll box
+    // reaches 6 past the padding on either side (`Margin(0, -6)`,
+    // `Padding(0, 6)`), so the bar it lays along its right edge sits in
+    // that gutter, clear of the rows.
+    let scroller = v_flex()
         .id("sidebar-nav")
-        .flex_1()
+        .size_full()
         .min_h_0()
         .gap_1()
+        .px(px(6.))
         .children(items)
         .track_scroll(&view.nav_scroll)
-        .overflow_y_scrollbar()
+        .overflow_y_scroll();
+    let navigation_list = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .mx(px(-6.))
+        .child(scroller)
+        .child(crate::scrollbar::vertical(
+            "sidebar-nav-bar",
+            &view.nav_scroll,
+            crate::scrollbar::BarInsets::default(),
+        ))
         .into_any_element();
 
     // The list under the search field, once there is something to list and

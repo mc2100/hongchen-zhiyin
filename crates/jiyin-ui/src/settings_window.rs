@@ -12,7 +12,6 @@ use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -599,25 +598,37 @@ impl Render for SettingsWindow {
                             .child(close_button(&theme, cx)),
                     )
                     .child(
-                        v_flex()
-                            .id("settings-page")
+                        div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .px(px(28.))
-                            .pt(px(24.))
-                            .pb(px(32.))
-                            .gap(px(8.))
-                            .track_scroll(&self.scroll)
-                            .overflow_y_scrollbar()
-                            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
-                            .child(card)
-                            .children((!settings_error.is_empty()).then(|| {
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(theme.danger)
-                                    .child(settings_error.clone())
-                            })),
+                            .child(
+                                v_flex()
+                                    .id("settings-page")
+                                    .size_full()
+                                    .px(px(28.))
+                                    .pt(px(24.))
+                                    .pb(px(32.))
+                                    .gap(px(8.))
+                                    .track_scroll(&self.scroll)
+                                    .overflow_y_scroll()
+                                    .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
+                                    .child(card)
+                                    .children((!settings_error.is_empty()).then(|| {
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(theme.danger)
+                                            .child(settings_error.clone())
+                                    })),
+                            )
+                            .child(
+                                crate::scrollbar::vertical(
+                                    "settings-page-bar",
+                                    &self.scroll,
+                                    crate::scrollbar::BarInsets::default(),
+                                ),
+                            ),
                     )
                     .when(self.edge > 0.0, |column| {
                         column.child(

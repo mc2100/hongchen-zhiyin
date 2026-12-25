@@ -9,7 +9,6 @@ use crate::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::ContextMenuExt;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -336,26 +335,60 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         }
         None => {}
     }
-    scroll_page(children, &view.page_scroll)
+    let (pad_x, bottom_pad) = page_insets(&view.route);
+    scroll_page(children, &view.page_scroll, pad_x, bottom_pad)
 }
 
-fn scroll_page(children: Vec<AnyElement>, handle: &ScrollHandle) -> AnyElement {
-    v_flex()
+/// The horizontal padding and the room left under the content, as the page
+/// in `ui_*.go` that draws the route sets them: the card pages (plugins,
+/// podcasts, radio) inset by the whole `pagePad` themselves, the list pages
+/// leave 12 of it to their rows and end 32 above the player bar, while Home
+/// ends 48 above it.
+fn page_insets(route: &Route) -> (f32, f32) {
+    match route {
+        Route::Plugins | Route::Shows | Route::Stations => (PAGE_PAD, PLAYER_BAR_HEIGHT + 48.),
+        Route::Home => (PAGE_PAD - 12., PLAYER_BAR_HEIGHT + 48.),
+        _ => (PAGE_PAD - 12., PLAYER_BAR_HEIGHT + 32.),
+    }
+}
+
+fn scroll_page(
+    children: Vec<AnyElement>,
+    handle: &ScrollHandle,
+    pad_x: f32,
+    bottom_pad: f32,
+) -> AnyElement {
+    let scroller = v_flex()
         .id("page-scroll")
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
+        .size_full()
         // A page insets its content by 12 within the page's padding, as
         // `browseRows` in `ui_browse.go` does: a list's rows carry that 12
         // themselves, and the room under the bars is the page's alone.
-        .px(px(PAGE_PAD - 12.))
+        .px(px(pad_x))
         // The strip and the player float over the page, which scrolls under
         // them: its content starts below the one and ends above the other.
-        .pt(px(TOP_BAR_HEIGHT + 8.))
-        .pb(px(PLAYER_BAR_HEIGHT + 16.))
+        .pt(px(TOP_BAR_HEIGHT + 12.))
+        .pb(px(bottom_pad))
         .children(children)
         .track_scroll(handle)
-        .overflow_y_scrollbar()
+        .overflow_y_scroll();
+    div()
+        .relative()
+        // The page panel around this is a block, where `flex_1` does
+        // nothing: the box has to fill the panel outright so the area that
+        // scrolls gets the height of the window, not of its content, and
+        // the bar laid over it stops at the player bar.
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .child(scroller)
+        // `ScrollbarInsets(style.Pad(top, 0, bottom, 0))`: the bar runs
+        // from under the top strip to above the player bar.
+        .child(crate::scrollbar::vertical(
+            "page-scroll-bar",
+            handle,
+            crate::scrollbar::BarInsets::new(TOP_BAR_HEIGHT, PLAYER_BAR_HEIGHT, 0.),
+        ))
         .into_any_element()
 }
 

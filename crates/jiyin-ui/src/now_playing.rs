@@ -778,7 +778,7 @@ fn body(
         .child(div().h(px(NP_COVER_TOP)).flex_shrink_0())
         .child(match view.now_pane {
             NowPane::Lyrics => lyrics_pane(view, snapshot, lang, height, window, cx),
-            NowPane::Show => show_pane(snapshot, lang),
+            NowPane::Show => show_pane(snapshot, lang, view),
             NowPane::Comments => comments_pane(view, theme, lang, cx),
             _ => queue(snapshot, player, lang, view, window, cx),
         });
@@ -1786,7 +1786,7 @@ fn pane_tabs(
 
 /// What an episode is about, in place of a song's lyrics, as `showPane` in
 /// `ui_podcast.go` draws it.
-fn show_pane(snapshot: &Snapshot, lang: Language) -> AnyElement {
+fn show_pane(snapshot: &Snapshot, lang: Language, view: &AppView) -> AnyElement {
     let description = snapshot
         .track
         .as_ref()
@@ -1795,21 +1795,36 @@ fn show_pane(snapshot: &Snapshot, lang: Language) -> AnyElement {
         .filter(|text| !text.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| i18n::tr(lang, "This episode has no description").to_string());
-    v_flex()
-        .id("np-show")
+    // `ui.ScrollView().Key(tr.ID).Style(style.Grow(1), style.Padding(4, 12, 48, 0))`.
+    div()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
-        .pt(px(4.))
-        .pr(px(12.))
-        .pb(px(48.))
-        .overflow_y_scroll()
         .child(
-            div()
-                .text_size(px(15.))
-                .line_height(px(25.5))
-                .text_color(white(0.75))
-                .child(description),
+            v_flex()
+                .id("np-show")
+                .size_full()
+                .pt(px(4.))
+                .pr(px(12.))
+                .pb(px(48.))
+                .track_scroll(&view.show_scroll)
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(25.5))
+                        .text_color(white(0.75))
+                        .child(description),
+                ),
+        )
+        .child(
+            crate::scrollbar::vertical(
+                "np-show-bar",
+                &view.show_scroll,
+                crate::scrollbar::BarInsets::default(),
+            )
+            .on_dark(true),
         )
         .into_any_element()
 }
@@ -1937,18 +1952,31 @@ fn comments_pane(
             );
         }
         column = column.child(
-            v_flex()
-                .id("np-comments")
+            div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .gap(px(2.))
-                .pt(px(4.))
-                .pr(px(8.))
-                .pb(px(48.))
-                .track_scroll(&view.comments.scroll)
-                .overflow_y_scrollbar()
-                .children(rows),
+                .child(
+                    v_flex()
+                        .id("np-comments")
+                        .size_full()
+                        .gap(px(2.))
+                        .pt(px(4.))
+                        .pr(px(8.))
+                        .pb(px(48.))
+                        .track_scroll(&view.comments.scroll)
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .child(
+                    crate::scrollbar::vertical(
+                        "np-comments-bar",
+                        &view.comments.scroll,
+                        crate::scrollbar::BarInsets::default(),
+                    )
+                    .on_dark(true),
+                ),
         );
     } else if loading || (!loaded && err.is_empty()) {
         column = column.child(
@@ -2300,9 +2328,7 @@ fn lyrics_pane(
     // them lies, and can bring the one sung down.
     let scroll = v_flex()
         .id("np-lyrics")
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .size_full()
         .gap(px(6.))
         .overflow_y_scroll()
         .track_scroll(&view.now_scroll)
@@ -2333,7 +2359,21 @@ fn lyrics_pane(
     } else {
         view.now_lyric_at = None;
     }
-    scroll.into_any_element()
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(scroll)
+        .child(
+            crate::scrollbar::vertical(
+                "np-lyrics-bar",
+                &view.now_scroll,
+                crate::scrollbar::BarInsets::default(),
+            )
+            .on_dark(true),
+        )
+        .into_any_element()
 }
 
 /// One line of the words: sung lit and large, the rest dim, with its
@@ -3259,7 +3299,10 @@ fn wall(
         .pl(px(pad))
         .pr(px(pad))
         .track_scroll(&view.wall_scroll)
-        .overflow_scrollbar()
+        // The wall in `ui_wall.go` is a clipped plane with no bars: the
+        // pointer and the wheel move it, and nothing is drawn over its covers.
+        .overflow_x_scroll()
+        .overflow_y_scroll()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|view, event: &MouseDownEvent, _, cx| {
@@ -3693,17 +3736,29 @@ fn queue(
         .enumerate()
         .map(|(row, &index)| queue_row(snapshot, row, index, player, view, cx))
         .collect();
-    v_flex()
+    let scroller = v_flex()
         .id("np-queue")
-        .w_full()
-        .flex_1()
-        .min_h_0()
+        .size_full()
         .gap(px(2.))
         .py(px(8.))
         .pb(px(40.))
         .track_scroll(&view.queue_scroll)
         .children(rows)
-        .overflow_y_scrollbar()
+        .overflow_y_scroll();
+    div()
+        .relative()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .child(scroller)
+        .child(
+            crate::scrollbar::vertical(
+                "np-queue-bar",
+                &view.queue_scroll,
+                crate::scrollbar::BarInsets::default(),
+            )
+            .on_dark(true),
+        )
         .into_any_element()
 }
 

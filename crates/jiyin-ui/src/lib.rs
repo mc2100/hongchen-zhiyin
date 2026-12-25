@@ -16,6 +16,7 @@ mod page_cache;
 mod player_bar;
 mod plugins;
 mod search;
+mod scrollbar;
 mod settings;
 mod settings_page;
 mod settings_window;
