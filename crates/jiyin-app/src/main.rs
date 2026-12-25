@@ -4,7 +4,77 @@
 
 use gpui_kit::*;
 
+/// Counts what the process holds on the heap, only when asked to
+/// (`JIYIN_MEM=1`), so a memory report is a measurement and not a guess.
+/// Copies straight to the system allocator otherwise: one relaxed load.
+struct TrackedAllocator;
+
+static TRACK_HEAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LIVE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PEAK_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn note_alloc(size: usize) {
+    use std::sync::atomic::Ordering;
+    let live = LIVE_BYTES.fetch_add(size, Ordering::Relaxed) + size;
+    if live > PEAK_BYTES.load(Ordering::Relaxed) {
+        PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+    }
+}
+
+unsafe impl std::alloc::GlobalAlloc for TrackedAllocator {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let pointer = unsafe { std::alloc::System.alloc(layout) };
+        if !pointer.is_null() && TRACK_HEAP.load(std::sync::atomic::Ordering::Relaxed) {
+            note_alloc(layout.size());
+        }
+        pointer
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let pointer = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        if !pointer.is_null() && TRACK_HEAP.load(std::sync::atomic::Ordering::Relaxed) {
+            note_alloc(layout.size());
+        }
+        pointer
+    }
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(pointer, layout) };
+        if TRACK_HEAP.load(std::sync::atomic::Ordering::Relaxed) {
+            LIVE_BYTES.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    unsafe fn realloc(&self, pointer: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        use std::sync::atomic::Ordering;
+        let out = unsafe { std::alloc::System.realloc(pointer, layout, new_size) };
+        if !out.is_null() && TRACK_HEAP.load(Ordering::Relaxed) {
+            if new_size >= layout.size() {
+                note_alloc(new_size - layout.size());
+            } else {
+                LIVE_BYTES.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
+            }
+        }
+        out
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: TrackedAllocator = TrackedAllocator;
+
 fn main() {
+    if std::env::var_os("JIYIN_MEM").is_some() {
+        TRACK_HEAP.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::Builder::new()
+            .name("jiyin-mem-report".into())
+            .spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                use std::sync::atomic::Ordering;
+                eprintln!(
+                    "[mem] heap live={:.1}MB peak={:.1}MB",
+                    LIVE_BYTES.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0),
+                    PEAK_BYTES.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0)
+                );
+            })
+            .ok();
+    }
     let boot = std::time::Instant::now();
     macro_rules! mark {
         ($label:expr) => {

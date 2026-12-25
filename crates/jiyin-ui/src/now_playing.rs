@@ -3692,55 +3692,113 @@ fn queue(
     }
     // Opened, it shows the track playing at its top; after, it follows it
     // as little as keeps it in view, as `queuePane` in `ui_nowplaying.go`
-    // scrolls it.
+    // scrolls it. Rows are a constant pitch of 60 (58 high plus a 2 gap),
+    // so where the playing track lies is arithmetic — the list is windowed
+    // and the row may not be built.
+    const TOP_PAD: f32 = 8.;
+    const ROW_PITCH: f32 = 60.;
+    const ROW_BODY: f32 = 58.;
+    let total = snapshot.order.len();
     let at = snapshot.at;
     if at < 0 {
         view.queue_at = -1;
     } else if view.queue_at != at {
         let bounds = view.queue_scroll.bounds();
         if bounds.size.height > px(0.) {
-            match view.queue_scroll.bounds_for_item(at as usize) {
-                Some(item) => {
-                    let base = view.queue_scroll.offset();
-                    let max = view.queue_scroll.max_offset().y;
-                    let target = if view.queue_at < 0 {
-                        // The track playing goes to the top.
-                        base.y + bounds.origin.y + px(8.) - item.origin.y
-                    } else {
-                        let top = bounds.origin.y;
-                        let bottom = bounds.origin.y + bounds.size.height;
-                        if item.origin.y < top {
-                            base.y + top + px(8.) - item.origin.y
-                        } else if item.origin.y + item.size.height > bottom {
-                            base.y + bottom - px(8.) - item.origin.y - item.size.height
-                        } else {
-                            base.y
-                        }
-                    };
-                    view.queue_scroll.set_offset(Point {
-                        x: base.x,
-                        y: target.max(-max).min(px(0.)),
-                    });
-                    view.queue_at = at;
-                }
-                // The rows are not laid out yet: the next frame finds it.
-                None => cx.defer_in(window, |_, _, cx| cx.notify()),
+            let reach = view.queue_scroll.max_offset().y;
+            let expected = (total as f32 * ROW_PITCH + TOP_PAD + 40. - f32::from(bounds.size.height)).max(0.);
+            if (f32::from(reach) - expected).abs() > 4. {
+                // The content height has not caught up with the queue yet:
+                // the next frame knows how far it can scroll.
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            } else {
+                let row_top = TOP_PAD + at as f32 * ROW_PITCH;
+                let base = view.queue_scroll.offset();
+                let cur = -f32::from(base.y);
+                let view_h = f32::from(bounds.size.height);
+                let target = if view.queue_at < 0 {
+                    -(row_top - TOP_PAD)
+                } else if row_top < cur {
+                    -(row_top - TOP_PAD)
+                } else if row_top + ROW_BODY > cur + view_h {
+                    -(row_top + ROW_BODY + TOP_PAD - view_h)
+                } else {
+                    f32::from(base.y)
+                };
+                view.queue_scroll.set_offset(Point {
+                    x: base.x,
+                    y: px(target).max(-reach).min(px(0.)),
+                });
+                view.queue_at = at;
             }
         } else {
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
     }
-    let rows: Vec<AnyElement> = snapshot
-        .order
-        .iter()
-        .enumerate()
-        .map(|(row, &index)| queue_row(snapshot, row, index, player, view, cx))
-        .collect();
+    let token = format!(
+        "np-queue:{}",
+        snapshot
+            .order
+            .first()
+            .map(|&index| snapshot.queue[index].id.as_str())
+            .unwrap_or("")
+    );
+    let viewport = view.queue_scroll.bounds();
+    let (start, end) = crate::list_window::range(
+        &token,
+        f32::from(view.queue_scroll.offset().y),
+        f32::from(viewport.origin.y),
+        f32::from(viewport.size.height),
+        ROW_PITCH,
+        total,
+        4,
+        TOP_PAD,
+    );
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(end - start + 3);
+    rows.push(crate::list_window::Probe::new(token).into_any_element());
+    if start > 0 {
+        rows.push(
+            div()
+                .w_full()
+                .h(px(TOP_PAD + start as f32 * ROW_PITCH))
+                .flex_shrink_0()
+                .into_any_element(),
+        );
+    } else {
+        // The scroller's own top padding sits below the probe.
+        rows.push(
+            div()
+                .w_full()
+                .h(px(TOP_PAD))
+                .flex_shrink_0()
+                .into_any_element(),
+        );
+    }
+    for row in start..end {
+        let index = snapshot.order[row];
+        rows.push(
+            v_flex()
+                .w_full()
+                .h(px(ROW_PITCH))
+                .pb(px(ROW_PITCH - ROW_BODY))
+                .flex_shrink_0()
+                .child(queue_row(snapshot, row, index, player, view, cx))
+                .into_any_element(),
+        );
+    }
+    if end < total {
+        rows.push(
+            div()
+                .w_full()
+                .h(px((total - end) as f32 * ROW_PITCH))
+                .flex_shrink_0()
+                .into_any_element(),
+        );
+    }
     let scroller = v_flex()
         .id("np-queue")
+        .relative()
         .size_full()
-        .gap(px(2.))
-        .py(px(8.))
         .pb(px(40.))
         .track_scroll(&view.queue_scroll)
         .children(rows)

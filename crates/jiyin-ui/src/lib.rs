@@ -11,6 +11,7 @@ mod bars;
 mod detail;
 mod home;
 mod i18n;
+mod list_window;
 mod now_playing;
 mod page_cache;
 mod player_bar;

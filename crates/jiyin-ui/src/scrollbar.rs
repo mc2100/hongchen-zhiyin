@@ -231,18 +231,13 @@ impl Element for ScrollbarOverlay {
             .use_state(cx, |_, _| Rc::new(Cell::new(BarState::default())))
             .read(cx)
             .clone();
-        // The pointer is over the box right now if its position lies inside
-        // the box; a drag keeps the bar up wherever the pointer goes.
-        //
-        // The box is read from the mouse position and the move events
-        // themselves rather than from a hitbox of our own: a hitbox laid
-        // over the whole box would sit on top of every row and card under
-        // it, and the fast renderer only answers hover for hitboxes it
-        // painted, not for a custom element's.
-        let hovered = bounds.contains(&window.mouse_position());
-        let mut inner = state.get();
-        inner.hovered = hovered;
-        state.set(inner);
+        // Whether the pointer is over the box comes only from the move events
+        // themselves (`MouseMove` / `MouseExit` below), whose position lies in
+        // the box or not. Reading `window.mouse_position()` here would tie the
+        // whole view to the pointer: the fast renderer would then rebuild the
+        // entire tree on every mouse move, several milliseconds a frame just
+        // to move the cursor. A view that appears under a still pointer shows
+        // its bar on the next move.
         PrepaintState { bounds, state }
     }
 

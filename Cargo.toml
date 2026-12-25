@@ -61,6 +61,17 @@ oxc_semantic = "0.161"
 oxc_span = "0.161"
 oxc_transformer = "0.161"
 
+[profile.release]
+# One codegen unit and cross-crate inlining let the linker fold the many
+# generic instantiations GPUI and the plugin compiler bring in, and drop
+# what nothing reaches; the symbol table is not needed to run.
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+incremental = false
+
 [profile.dev]
 debug = "line-tables-only"
 

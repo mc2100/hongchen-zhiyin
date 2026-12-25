@@ -168,11 +168,24 @@ fn cache_key(url: &str) -> u64 {
 fn placeholder() -> ImageSource {
     // A music note at about a third of the room, centered, as `iconNote` in
     // `ui_kit.go` draws one at 0.3 of the cover's size.
-    const NOTE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60" fill="none" stroke="#8a8a92" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(21 21) scale(0.75)"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></g></svg>"##;
-    ImageSource::from(Arc::new(Image::from_bytes(
-        ImageFormat::Svg,
-        NOTE.as_bytes().to_vec(),
-    )))
+    //
+    // Made once: every cover still on its way asks for it on every frame, and
+    // parsing the same SVG each time was wasted work on the UI thread.
+    std::thread_local! {
+        static NOTE: std::cell::RefCell<Option<ImageSource>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    NOTE.with(|note| {
+        note.borrow_mut()
+            .get_or_insert_with(|| {
+                const NOTE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60" fill="none" stroke="#8a8a92" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(21 21) scale(0.75)"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></g></svg>"##;
+                ImageSource::from(Arc::new(Image::from_bytes(
+                    ImageFormat::Svg,
+                    NOTE_SVG.as_bytes().to_vec(),
+                )))
+            })
+            .clone()
+    })
 }
 
 /// A picture's image source: a path for what is on this machine, a cached
@@ -217,32 +230,110 @@ pub(crate) fn artwork(url: &str, size: u32) -> ImageSource {
         let headers = image_headers(&fetch_url);
         let target = path;
         let key = fetch_url.clone();
-        let _ = std::thread::Builder::new()
-            .name("jiyin-artwork".into())
-            .spawn(move || {
-                let result = fetch(&key, headers.as_ref(), &target);
-                if let Ok(mut fetching) = art.fetching.lock() {
-                    fetching.remove(&key);
-                }
-                if result.is_err() {
-                    if let Ok(mut failed) = art.failed.lock() {
-                        failed.insert(key);
-                    }
-                }
-                art.generation.fetch_add(1, Ordering::Release);
-            });
+        // A fixed handful of fetchers, not a thread per cover: a page can
+        // show fifty covers at once, and fifty threads all starting their own
+        // TLS client at the same moment cost far more than the downloads.
+        pool().submit(FetchJob {
+            key,
+            headers,
+            target,
+        });
     }
     placeholder()
+}
+
+/// One cover to bring in.
+struct FetchJob {
+    key: String,
+    headers: Option<HashMap<String, String>>,
+    target: PathBuf,
+}
+
+/// How many covers are brought in at a time.
+const FETCH_WORKERS: usize = 3;
+
+struct Pool {
+    queue: Arc<(Mutex<std::collections::VecDeque<FetchJob>>, std::sync::Condvar)>,
+}
+
+static POOL: OnceLock<Pool> = OnceLock::new();
+
+fn pool() -> &'static Pool {
+    POOL.get_or_init(|| {
+        let queue = Arc::new((
+            Mutex::new(std::collections::VecDeque::new()),
+            std::sync::Condvar::new(),
+        ));
+        for index in 0..FETCH_WORKERS {
+            let queue = queue.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("jiyin-artwork-{index}"))
+                .spawn(move || fetch_worker(queue));
+        }
+        Pool { queue }
+    })
+}
+
+impl Pool {
+    fn submit(&self, job: FetchJob) {
+        if let Ok(mut pending) = self.queue.0.lock() {
+            pending.push_back(job);
+            self.queue.1.notify_one();
+        }
+    }
+}
+
+fn fetch_worker(
+    queue: Arc<(Mutex<std::collections::VecDeque<FetchJob>>, std::sync::Condvar)>,
+) {
+    loop {
+        let job = {
+            let (lock, ready) = &*queue;
+            let Ok(mut pending) = lock.lock() else {
+                return;
+            };
+            loop {
+                if let Some(job) = pending.pop_front() {
+                    break job;
+                }
+                let Ok(next) = ready.wait(pending) else {
+                    return;
+                };
+                pending = next;
+            }
+        };
+        let art = cache();
+        let result = fetch(&job.key, job.headers.as_ref(), &job.target);
+        if let Ok(mut fetching) = art.fetching.lock() {
+            fetching.remove(&job.key);
+        }
+        if result.is_err() {
+            if let Ok(mut failed) = art.failed.lock() {
+                failed.insert(job.key);
+            }
+        }
+        art.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// The shared client every cover fetch goes through, so the TLS setup is done
+/// once rather than per picture. Redirects are followed by hand in `fetch`,
+/// which decides which headers may cross hosts.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(30))
+            .build()
+    })
 }
 
 /// Fetches the picture at `url` with `headers` for its host, keeping them
 /// from going past it on a redirect, to the file at `target`: what `Fetch`
 /// and `HeadersStay` in `fetch.go` do.
 fn fetch(url: &str, headers: Option<&HashMap<String, String>>, target: &Path) -> Result<(), String> {
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(30))
-        .build();
+    let agent = agent();
     let origin = url::Url::parse(url)
         .map_err(|error| error.to_string())?
         .host_str()

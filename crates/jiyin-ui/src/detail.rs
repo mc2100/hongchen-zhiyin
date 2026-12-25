@@ -938,45 +938,75 @@ fn episode_list(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let playing = view.player.snapshot().track;
-    let rows: Vec<AnyElement> = episodes
-        .iter()
-        .enumerate()
-        .map(|(index, track)| {
-            let current = playing
-                .as_ref()
-                .map(|playing| playing.id == track.id && playing.source == track.source)
-                .unwrap_or(false);
-            let queue = episodes.to_vec();
-            let player = view.player.clone();
-            let group = SharedString::from(format!("episode-{index}"));
-            let cover = track
-                .album
-                .image_url
-                .as_deref()
-                .filter(|url| !url.is_empty())
-                .or_else(|| show.image_url.as_deref().filter(|url| !url.is_empty()));
-            let artwork: AnyElement = match cover {
-                Some(url) => img(crate::artwork(url, 96))
-                    .size(px(40.))
-                    .rounded(px(6.))
-                    .into_any_element(),
-                None => div()
-                    .size(px(40.))
-                    .flex_shrink_0()
-                    .rounded(px(6.))
-                    .bg(theme.muted)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Icon::new(IconName::Mic)
-                            .size(px(18.))
-                            .text_color(theme.muted_foreground),
-                    )
-                    .into_any_element(),
-            };
-            let liked = view.is_liked(track);
-            let menu = crate::song_menu::SongMenu::new(track, "", view, cx);
+    let queue = std::sync::Arc::new(episodes.to_vec());
+    // Rows are a constant 60 high: only build the ones the page shows.
+    const ROW_H: f32 = 60.;
+    let total = episodes.len();
+    let token = format!(
+        "episodes:{}:{}",
+        show.id,
+        episodes.first().map(|track| track.id.as_str()).unwrap_or("")
+    );
+    let viewport = view.page_scroll.bounds();
+    let (start, end) = crate::list_window::range(
+        &token,
+        f32::from(view.page_scroll.offset().y),
+        f32::from(viewport.origin.y),
+        f32::from(viewport.size.height),
+        ROW_H,
+        total,
+        4,
+        0.,
+    );
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(end - start + 3);
+    rows.push(crate::list_window::Probe::new(token).into_any_element());
+    if start > 0 {
+        rows.push(
+            div()
+                .w_full()
+                .h(px(start as f32 * ROW_H))
+                .flex_shrink_0()
+                .into_any_element(),
+        );
+    }
+    for index in start..end {
+        let track = &episodes[index];
+        let current = playing
+            .as_ref()
+            .map(|playing| playing.id == track.id && playing.source == track.source)
+            .unwrap_or(false);
+        let queue = queue.clone();
+        let player = view.player.clone();
+        let group = SharedString::from(format!("episode-{index}"));
+        let cover = track
+            .album
+            .image_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .or_else(|| show.image_url.as_deref().filter(|url| !url.is_empty()));
+        let artwork: AnyElement = match cover {
+            Some(url) => img(crate::artwork(url, 96))
+                .size(px(40.))
+                .rounded(px(6.))
+                .into_any_element(),
+            None => div()
+                .size(px(40.))
+                .flex_shrink_0()
+                .rounded(px(6.))
+                .bg(theme.muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::Mic)
+                        .size(px(18.))
+                        .text_color(theme.muted_foreground),
+                )
+                .into_any_element(),
+        };
+        let liked = view.is_liked(track);
+        let menu = crate::song_menu::SongMenu::new(track, "", view, cx);
+        rows.push(
             h_flex()
                 .id(("episode", index))
                 .group(group.clone())
@@ -1059,12 +1089,21 @@ fn episode_list(
                         .text_right()
                         .child(crate::clock(track.duration)),
                 )
-                .on_click(move |_, _, _| player.play_track(queue.clone(), index))
+                .on_click(move |_, _, _| player.play_track((*queue).clone(), index))
                 .context_menu(menu.open())
-                .into_any_element()
-        })
-        .collect();
-    v_flex().children(rows).into_any_element()
+                .into_any_element(),
+        );
+    }
+    if end < total {
+        rows.push(
+            div()
+                .w_full()
+                .h(px((total - end) as f32 * ROW_H))
+                .flex_shrink_0()
+                .into_any_element(),
+        );
+    }
+    v_flex().relative().children(rows).into_any_element()
 }
 
 /// Lists the albums the listener saved, a card each, as `savedAlbumsPage` in

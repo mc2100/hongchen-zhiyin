@@ -1799,32 +1799,75 @@ pub(crate) fn track_list(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let playing = player.snapshot().track;
-    let rows: Vec<AnyElement> = tracks
-        .iter()
-        .enumerate()
-        .map(|(index, track)| {
-            track_row(
-                tracks,
-                pid,
-                index,
-                track,
-                covers,
-                wide,
-                playing.as_ref(),
-                view,
-                player,
-                theme,
-                cx,
-            )
-        })
-        .collect();
-    v_flex().children(rows).into_any_element()
+    // Rows are a constant 54 high, so only the ones on screen are built:
+    // a 900-song playlist would otherwise build 900 rows (with their covers,
+    // menus and hover handlers) for the dozen rows the view shows.
+    const ROW_H: f32 = 54.;
+    let total = tracks.len();
+    let token = format!(
+        "page-tracks:{}:{}",
+        pid,
+        tracks.first().map(|track| track.id.as_str()).unwrap_or("")
+    );
+    let viewport = view.page_scroll.bounds();
+    let (start, end) = crate::list_window::range(
+        &token,
+        f32::from(view.page_scroll.offset().y),
+        f32::from(viewport.origin.y),
+        f32::from(viewport.size.height),
+        ROW_H,
+        total,
+        4,
+        0.,
+    );
+    // One shared copy of the queue for every row to play from. Copying the
+    // whole list inside each row made a long playlist (one with 900 songs)
+    // take quadratic time and memory — hundreds of megabytes just to build
+    // the page.
+    let queue = std::sync::Arc::new(tracks.to_vec());
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(end - start + 3);
+    rows.push(crate::list_window::Probe::new(token).into_any_element());
+    if start > 0 {
+        rows.push(
+            div()
+                .w_full()
+                .h(px(start as f32 * ROW_H))
+                .flex_shrink_0()
+                .into_any_element(),
+        );
+    }
+    for index in start..end {
+        let track = &tracks[index];
+        rows.push(track_row(
+            pid,
+            &queue,
+            index,
+            track,
+            covers,
+            wide,
+            playing.as_ref(),
+            view,
+            player,
+            theme,
+            cx,
+        ));
+    }
+    if end < total {
+        rows.push(
+            div()
+                .w_full()
+                .h(px((total - end) as f32 * ROW_H))
+                .flex_shrink_0()
+                .into_any_element(),
+        );
+    }
+    v_flex().relative().children(rows).into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn track_row(
-    tracks: &[Track],
     pid: &str,
+    queue: &std::sync::Arc<Vec<Track>>,
     index: usize,
     track: &Track,
     covers: bool,
@@ -1835,7 +1878,7 @@ fn track_row(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let queue = tracks.to_vec();
+    let queue = queue.clone();
     let player = player.clone();
     let album = track.album.name.clone();
     let album_id = track.album.id.clone();
@@ -2050,7 +2093,7 @@ fn track_row(
                 .text_right()
                 .child(clock(track.duration)),
         )
-        .on_click(move |_, _, _| player.play_track(queue.clone(), index))
+        .on_click(move |_, _, _| player.play_track((*queue).clone(), index))
         .context_menu(menu.open())
         .into_any_element()
 }

@@ -6442,6 +6442,7 @@ fn shade(color: Hsla, factor: f32) -> Hsla {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let perf_t0 = perf_on().then(std::time::Instant::now);
         if self.now_playing != self.now_anim_open {
             self.now_anim_open = self.now_playing;
             self.start_now_animation(cx);
@@ -6585,7 +6586,38 @@ impl Render for AppView {
                     ),
             );
         }
+        if let Some(started) = perf_t0 {
+            perf_log(started.elapsed());
+        }
         root.into_any_element()
+    }
+}
+
+/// Whether frame timings are being written to the error stream, asked once.
+fn perf_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JIYIN_PERF").is_some())
+}
+
+/// Adds one view build's time and tells every so often how the last stretch
+/// went, so a stutter can be traced to the tree being built or to the
+/// painting after it.
+fn perf_log(elapsed: std::time::Duration) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static FRAMES: AtomicU64 = AtomicU64::new(0);
+    static TOTAL_US: AtomicU64 = AtomicU64::new(0);
+    static MAX_US: AtomicU64 = AtomicU64::new(0);
+    let micros = elapsed.as_micros() as u64;
+    TOTAL_US.fetch_add(micros, Ordering::Relaxed);
+    MAX_US.fetch_max(micros, Ordering::Relaxed);
+    if FRAMES.fetch_add(1, Ordering::Relaxed) % 60 == 59 {
+        let total = TOTAL_US.swap(0, Ordering::Relaxed);
+        let max = MAX_US.swap(0, Ordering::Relaxed);
+        eprintln!(
+            "[perf] 60 renders avg={:.2}ms max={:.2}ms",
+            total as f64 / 60_000.0,
+            max as f64 / 1000.0
+        );
     }
 }
 
