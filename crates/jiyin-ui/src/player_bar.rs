@@ -95,12 +95,9 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
                         .flex_shrink(1.0)
                         .min_w(px(300.))
                         .justify_center()
-                        .child(transport(&snapshot, view, cx))
-                        .child(
-                            div()
-                                .mt(px(-4.))
-                                .child(progress(view, &snapshot, &theme, view.settings.smoke, cx)),
-                        ),
+                        .gap_1()
+                        .child(transport(&snapshot, view))
+                        .child(progress(view, &snapshot, &theme, view.settings.smoke, cx)),
                 )
                 .child(right_controls(&snapshot, view, &theme, cx)),
         )
@@ -132,17 +129,12 @@ fn control_button(
 }
 
 /// The row of controls, as MyGo orders them: shuffle, previous, play, next,
-/// repeat, each a 34px round icon button as `transportDyn` in `ui_player.go`
-/// draws them.
-fn transport(snapshot: &Snapshot, view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
-    let theme = cx.theme().clone();
-    let muted = theme.muted_foreground;
-    let text = theme.foreground;
-    let accent = theme.primary;
-    let hover = crate::sidebar::ink(128, 128, 128, 0.14);
+/// repeat.
+fn transport(snapshot: &Snapshot, view: &AppView) -> AnyElement {
     let repeat_icon = match snapshot.repeat {
+        Repeat::Off => IconName::RepeatOff,
+        Repeat::All => IconName::Repeat,
         Repeat::One => IconName::Repeat1,
-        _ => IconName::Repeat,
     };
     let toggle_player = view.player.clone();
     let shuffle_player = view.player.clone();
@@ -156,70 +148,59 @@ fn transport(snapshot: &Snapshot, view: &AppView, cx: &mut Context<AppView>) -> 
     };
     let next_label = view.t("Next");
     let repeat_label = view.t("Change Repeat Mode");
-    let button =
-        |id: &'static str, icon: IconName, size: f32, colour: Hsla, label: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(34.))
-                .rounded_full()
-                .cursor_pointer()
-                .aria_label(label)
-                .hover(move |this| this.bg(hover))
-                .child(Icon::new(icon).size(px(size)).text_color(colour))
-        };
     h_flex()
         .justify_center()
         .items_center()
-        .gap(px(9.))
+        .gap_1()
         .child(
-            button(
-                "shuffle",
-                IconName::Shuffle,
-                34. * 0.62,
-                if snapshot.shuffle { accent } else { muted },
-                shuffle_label,
+            Button::new("shuffle")
+                .ghost()
+                .icon(IconName::Shuffle)
+                .toggled(snapshot.shuffle)
+                .tooltip(shuffle_label)
+                .accessibility_label(shuffle_label)
+                .on_click(move |_, _, _| shuffle_player.toggle_shuffle()),
+        )
+        .child(
+            control_button(
+                "prev",
+                IconName::SkipBack,
+                view.player.clone(),
+                |player| player.prev(),
             )
-            .on_click(cx.listener(move |_, _, _, _| shuffle_player.toggle_shuffle())),
+            .tooltip(previous_label)
+            .accessibility_label(previous_label),
         )
         .child(
-            button("prev", IconName::SkipBack, 34. * 0.85, text, previous_label).on_click(
-                cx.listener(|view, _, _, _| view.player.prev()),
-            ),
-        )
-        .child(
-            button(
-                "toggle",
-                if snapshot.playing {
+            Button::new("toggle")
+                .primary()
+                .icon(if snapshot.playing {
                     IconName::Pause
                 } else {
                     IconName::Play
-                },
-                34. * 1.25,
-                text,
-                play_label,
-            )
-            .on_click(cx.listener(move |_, _, _, _| toggle_player.toggle_play())),
+                })
+                .tooltip(play_label)
+                .accessibility_label(play_label)
+                .on_click(move |_, _, _| toggle_player.toggle_play()),
         )
         .child(
-            button("next", IconName::SkipForward, 34. * 0.85, text, next_label)
-                .on_click(cx.listener(|view, _, _, _| view.player.next())),
+            control_button(
+                "next",
+                IconName::SkipForward,
+                view.player.clone(),
+                |player| player.next(),
+            )
+            .tooltip(next_label)
+            .accessibility_label(next_label),
         )
         .child(
-            button(
-                "repeat",
-                repeat_icon,
-                34. * 0.62,
-                if snapshot.repeat != Repeat::Off {
-                    accent
-                } else {
-                    muted
-                },
-                repeat_label,
-            )
-            .on_click(cx.listener(move |_, _, _, _| repeat_player.cycle_repeat())),
+            Button::new("repeat")
+                .ghost()
+                .icon(repeat_icon)
+                .toggled(snapshot.repeat != Repeat::Off)
+                .tooltip(repeat_label)
+                .accessibility_label(repeat_label)
+                .on_click(move |_, _, _| repeat_player.cycle_repeat()),
         )
         .into_any_element()
 }
@@ -248,7 +229,7 @@ fn track_info(
                     .child(
                         Icon::new(IconName::Music)
                             .size(px(18.))
-                            .text_color(faint(theme)),
+                            .text_color(theme.muted_foreground),
                     ),
             )
             .child(
@@ -832,8 +813,7 @@ fn right_controls(
     cx: &mut Context<AppView>,
 ) -> Div {
     let muted = theme.muted_foreground;
-    // As `iconButtonDyn` in `ui_kit.go`: round, hovered in translucent grey.
-    let hover = crate::sidebar::ink(128, 128, 128, 0.14);
+    let hover = theme.muted;
     let lyrics_colour = if view.now_playing {
         theme.primary
     } else {
@@ -853,7 +833,7 @@ fn right_controls(
     let queue_label = view.t("Queue");
     h_flex()
         .flex_1()
-        .min_w(px(96.))
+        .flex_shrink(0.0)
         .justify_end()
         .items_center()
         .gap(px(4.))
@@ -863,8 +843,8 @@ fn right_controls(
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(32.))
-                .rounded_full()
+                .size(px(28.))
+                .rounded(theme.radius)
                 .cursor_pointer()
                 .hover(move |this| this.bg(hover))
                 .aria_label(lyrics_label)
@@ -887,8 +867,8 @@ fn right_controls(
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(32.))
-                .rounded_full()
+                .size(px(28.))
+                .rounded(theme.radius)
                 .cursor_pointer()
                 .hover(move |this| this.bg(hover))
                 .aria_label(queue_label)
@@ -953,21 +933,21 @@ fn volume_button(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let hover = crate::sidebar::ink(128, 128, 128, 0.14);
+    let hover = theme.muted;
     let icon_colour = theme.foreground.opacity(0.75);
     let entity = cx.entity();
     div()
         .id("volume-button-wrap")
         .relative()
-        .size(px(32.))
+        .size(px(28.))
         .child(
             div()
                 .id("volume-button")
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(32.))
-                .rounded_full()
+                .size(px(28.))
+                .rounded(theme.radius)
                 .cursor_pointer()
                 .hover(move |this| this.bg(hover))
                 .aria_label(label)
@@ -1229,13 +1209,4 @@ fn volume_at(y: Pixels, area: Bounds<Pixels>) -> f32 {
     }
     let ratio = ((foot - f32::from(y)) / span).clamp(0.0, 1.0);
     (ratio * 100.0).round() / 100.0
-}
-
-/// The palette's faint text colour, for things present but at rest.
-fn faint(theme: &Theme) -> Hsla {
-    if theme.background.l < 0.5 {
-        crate::sidebar::ink(235, 235, 245, 0.30)
-    } else {
-        crate::sidebar::ink(60, 60, 67, 0.32)
-    }
 }

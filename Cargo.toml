@@ -67,3 +67,6 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+[patch.crates-io]
+gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
