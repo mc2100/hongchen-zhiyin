@@ -24,6 +24,7 @@ mod settings_window;
 mod sidebar;
 mod skeleton;
 mod song_menu;
+mod sprites;
 mod updates;
 pub use updates::take_pending_update;
 

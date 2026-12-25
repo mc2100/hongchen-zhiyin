@@ -50,6 +50,9 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .border_color(theme.border)
         .bg(theme.background)
         .px(px(20.))
+        // The bar floats over the page: clicks on it belong to it, never to a
+        // song row scrolling underneath.
+        .occlude()
         .on_prepaint(move |bounds, _, cx| {
             entity.update(cx, |view, _| view.player_bar_bounds = Some(bounds));
         })
@@ -379,12 +382,33 @@ pub(crate) fn smoking(smoke: bool, snapshot: &Snapshot) -> bool {
 /// one after another, each drifting back along the bar and rising, growing
 /// and fading over its life, thicker as the music swells. Where a wisp is
 /// follows from the song's position alone, so nothing is kept between frames.
-fn draw_smoke(window: &mut Window, head_x: f32, cy: f32, phase: f32, bass: f32, color: Hsla) {
+fn smoke_overlay(ratio: f32, height: f32, phase: f32, bass: f32, color: Hsla) -> Div {
     const LIFE: f32 = 1.4;
     const WISPS: i32 = 24;
     let loud = bass.clamp(0.0, 1.0);
     let interval = LIFE / WISPS as f32;
     let first = (phase / interval).floor() as i32;
+    let cy = height / 2.0;
+    // Everything hangs off a zero-width anchor at the playhead, so the wisps
+    // are placed in pixels relative to it and follow the song's position.
+    let mut layer = div()
+        .absolute()
+        .top(px(0.))
+        .left(relative(ratio))
+        .w(px(0.))
+        .h(px(height));
+    // The glow of the playhead, swelling with the bass: a soft radial
+    // gradient rather than stacked discs, so it fades evenly.
+    let glow = 9.0 + 8.0 * bass;
+    let glow_size = glow * 1.9;
+    layer = layer.child(
+        img(crate::sprites::glow(color))
+            .absolute()
+            .left(px(-glow_size))
+            .top(px(cy - glow_size))
+            .size(px(glow_size * 2.0))
+            .opacity(0.16),
+    );
     for j in 0..WISPS {
         let k = first - j;
         let age = phase - k as f32 * interval;
@@ -397,43 +421,37 @@ fn draw_smoke(window: &mut Window, head_x: f32, cy: f32, phase: f32, bass: f32, 
             continue;
         }
         let f = age / LIFE;
-        let wx = head_x - age * (12. + 22. * r(1.));
-        let wy = cy - age * (12. + 18. * r(2.))
+        let dx = -age * (12. + 22. * r(1.));
+        let dy = -age * (12. + 18. * r(2.))
             + ((age * (2.5 + 2. * r(3.)) + r(4.) * std::f32::consts::TAU).sin()) * 6. * f;
         let size = 3. + f * (12. + 10. * r(4.));
         let alpha = 0.5 * (1. - f).powf(1.4) * (0.75 + 0.5 * loud);
         if alpha < 0.01 {
             continue;
         }
-        // A soft puff without a blur: see-through discs stacked at its heart.
-        for (scale, gain) in [(1.0, 0.42), (0.66, 0.62), (0.36, 0.82)] {
-            crate::now_playing::fill_circle(
-                window,
-                wx,
-                wy,
-                size * scale,
-                Hsla {
-                    a: alpha * gain,
-                    ..color
-                },
-            );
-        }
+        let radius = size * 1.5;
+        layer = layer.child(
+            img(crate::sprites::smoke(color))
+                .absolute()
+                .left(px(dx - radius))
+                .top(px(cy + dy - radius))
+                .size(px(radius * 2.0))
+                .opacity((alpha * 1.4).clamp(0.0, 1.0)),
+        );
     }
-    // The glow of the playhead, swelling with the bass, and its core.
-    let glow = 9. + 8. * bass;
-    crate::now_playing::fill_circle(window, head_x, cy, glow, Hsla { a: 0.10, ..color });
-    crate::now_playing::fill_circle(window, head_x, cy, glow * 0.62, Hsla { a: 0.20, ..color });
     let core = 3.2 * (1. + 0.25 * bass);
-    crate::now_playing::fill_circle(
-        window,
-        head_x,
-        cy,
-        core,
-        Hsla {
-            a: 0.95,
-            ..color
-        },
-    );
+    layer.child(
+        div()
+            .absolute()
+            .left(px(-core))
+            .top(px(cy - core))
+            .size(px(core * 2.0))
+            .rounded_full()
+            .bg(Hsla {
+                a: 0.95,
+                ..color
+            }),
+    )
 }
 
 /// A wisp's own number from its index `k` and what it is drawn for, as
@@ -558,27 +576,7 @@ pub(crate) fn scrubber_on_dark(
                 .when(held, |knob| knob.opacity(1.)),
         )
         .when(smoking, |bar| {
-            bar.child(
-                canvas(
-                    |_, _, _| {},
-                    move |area, _, window, _| {
-                        let w = f32::from(area.size.width);
-                        let h = f32::from(area.size.height);
-                        draw_smoke(
-                            window,
-                            f32::from(area.origin.x) + w * ratio,
-                            f32::from(area.origin.y) + h / 2.,
-                            phase,
-                            bass,
-                            fill_colour,
-                        );
-                    },
-                )
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .size_full(),
-            )
+            bar.child(smoke_overlay(ratio, 4.0, phase, bass, fill_colour))
         })
         .child(
             canvas(
@@ -721,27 +719,7 @@ fn progress_bars(
                         .when(held, |knob| knob.opacity(1.)),
                 )
                 .when(smoking, |bar| {
-                    bar.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |area, _, window, _| {
-                                let w = f32::from(area.size.width);
-                                let h = f32::from(area.size.height);
-                                draw_smoke(
-                                    window,
-                                    f32::from(area.origin.x) + w * ratio,
-                                    f32::from(area.origin.y) + h / 2.,
-                                    phase,
-                                    bass,
-                                    fill_colour,
-                                );
-                            },
-                        )
-                        .absolute()
-                        .top(px(0.))
-                        .left(px(0.))
-                        .size_full(),
-                    )
+                    bar.child(smoke_overlay(ratio, 4.0, phase, bass, fill_colour))
                 })
                 .child(
                     canvas(

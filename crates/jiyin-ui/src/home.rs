@@ -687,7 +687,7 @@ fn browse_header(
                 .flex_shrink_0()
                 .rounded_full()
                 .shadow_lg()
-                .child(img(crate::artwork(url, 600)).size_full().rounded_full()),
+                .child(img(crate::artwork(url, 480)).size_full().rounded_full()),
         )
         .child(
             v_flex()
@@ -1231,7 +1231,7 @@ fn feature_card(
                         .blur_radius(px(22.))
                         .spread_radius(px(-6.))])
                     .child(match cover {
-                        Some(url) => img(crate::artwork(&url, 600))
+                        Some(url) => img(crate::artwork(&url, 320))
                             .size_full()
                             .rounded(px(10.))
                             .into_any_element(),
@@ -1330,7 +1330,7 @@ fn feature_card(
                     .blur_radius(px(30.))
                     .spread_radius(px(-8.))])
                 .child(match &cover {
-                    Some(url) => img(crate::artwork(url, 600))
+                    Some(url) => img(crate::artwork(url, 320))
                         .size_full()
                         .rounded(px(12.))
                         .into_any_element(),
@@ -1726,7 +1726,7 @@ pub(crate) fn card(
 ) -> AnyElement {
     let group = SharedString::from(format!("card-{id}"));
     let artwork = match image {
-        Some(url) if !url.is_empty() => img(artwork(url, 400))
+        Some(url) if !url.is_empty() => img(artwork(url, 340))
             .size_full()
             .when(round, |picture| picture.rounded_full())
             .when(!round, |picture| picture.rounded(px(10.)))

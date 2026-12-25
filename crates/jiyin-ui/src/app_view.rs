@@ -201,6 +201,9 @@ pub struct AppView {
     pub(crate) now_lyric_track: String,
     /// The line last brought a third of the way down.
     pub(crate) now_lyric_at: Option<usize>,
+    /// Where the words are easing to, as `AnimateTo` in the original slides
+    /// the active line into place instead of jumping.
+    pub(crate) now_lyric_target: Option<f32>,
     /// Where the wall is scrolled, and the song it last brought to the middle.
     pub(crate) wall_scroll: ScrollHandle,
     pub(crate) wall_at: Option<String>,
@@ -310,6 +313,10 @@ pub struct AppView {
     /// what shows, as `wasBehind` in `ui_main.go` holds it.
     was_behind: bool,
     _activation: Subscription,
+    /// Whether the platform is showing this window's frames: while it is not,
+    /// the ticker and the animation loops leave the UI alone.
+    pub(crate) window_visible: bool,
+    _visibility: Subscription,
     /// The playlists others made whose saving or unsaving is on its way, so
     /// one is not asked for twice at once.
     saving_playlists: HashSet<String>,
@@ -579,6 +586,19 @@ impl AppView {
             }
             view.was_behind = !active;
         });
+        // Frames drawn while the window is hidden, minimized or covered by
+        // another window never reach the screen: the app stops redrawing for
+        // them and catches up when it is shown again.
+        let visible_now = window.is_visible();
+        let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
+            let visible = visibility.is_visible();
+            if visible != view.window_visible {
+                view.window_visible = visible;
+                if visible {
+                    cx.notify();
+                }
+            }
+        });
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr(lang, "Search"))
         });
@@ -717,6 +737,12 @@ impl AppView {
             loop {
                 cx.background_executor().timer(interval).await;
                 let alive = this.update(cx, |view, cx| {
+                    if !view.window_visible {
+                        // Nothing this loop does can reach a screen: wait
+                        // until the window is shown again.
+                        interval = Duration::from_millis(400);
+                        return;
+                    }
                     for failure in view.player.take_failures() {
                         view.playback_failed(failure, cx);
                     }
@@ -729,6 +755,27 @@ impl AppView {
                         view.radio_failed(failure, cx);
                     }
                     let snapshot = view.player.snapshot();
+                    // The words ease towards the active line, rather than
+                    // jumping there as `AnimateTo` in the original slides it.
+                    let mut lyric_sliding = false;
+                    if let Some(target) = view.now_lyric_target {
+                        let cur = view.now_scroll.offset().y.as_f32();
+                        let diff = target - cur;
+                        if cx.reduce_motion() || diff.abs() < 0.6 {
+                            view.now_scroll.set_offset(Point {
+                                x: px(0.),
+                                y: px(target),
+                            });
+                            view.now_lyric_target = None;
+                        } else {
+                            view.now_scroll.set_offset(Point {
+                                x: px(0.),
+                                y: px(cur + diff * 0.22),
+                            });
+                            lyric_sliding = true;
+                        }
+                        cx.notify();
+                    }
                     // The next song's cover slides in from the side the
                     // queue moved towards, as the cover's slide in
                     // `ui_cover.go` brings it in.
@@ -800,23 +847,29 @@ impl AppView {
                     }
                     view.animate_edges(cx);
                     let bars_active = view.row_bars.active() || view.daily_bars.active();
-                    interval = if burst_active
-                        || backdrop_fading
-                        || snapshot.playing
-                        || bars_active
-                        || (snapshot.playing
-                            && (view.settings.smoke
-                                || (view.now_playing
-                                    && ((view.now_pane == now_playing::NowPane::Stage
-                                        && view.settings.stage_sparks)
-                                        || (view.now_pane == now_playing::NowPane::Wall)
-                                        || view.settings.player_style != PlayerStyle::Cover
-                                        || view.settings.fog_backdrop))
-                                || daily_spinning))
-                    {
-                        // While the equalizers dance, 24 frames a second, as
-                        // `AnimationFrameRate(24)` asks in `ui_pages.go`.
+                    let now_playing = view.now_playing;
+                    let stage_pane = now_playing && view.now_pane == now_playing::NowPane::Stage;
+                    let lyrics_pane =
+                        now_playing && view.now_pane == now_playing::NowPane::Lyrics;
+                    // Words springing in or glowing on the stage get every
+                    // frame; the rest of its drift and the words filling in
+                    // on the lyrics pane can do with 30 or 20 frames a second.
+                    let stage_fast_anim = stage_pane && stage_fast(&snapshot);
+                    let live_anim = snapshot.playing
+                        && (now_playing
+                            || view.settings.smoke
+                            || view.settings.player_style != PlayerStyle::Cover
+                            || daily_spinning
+                            || bars_active);
+                    interval = if burst_active || backdrop_fading || stage_fast_anim || lyric_sliding {
+                        Duration::from_millis(16)
+                    } else if lyrics_pane && snapshot.playing {
+                        Duration::from_millis(33)
+                    } else if live_anim {
                         Duration::from_millis(41)
+                    } else if snapshot.playing {
+                        // Only the clock and the little equalizers move.
+                        Duration::from_millis(50)
                     } else {
                         Duration::from_millis(250)
                     };
@@ -920,6 +973,7 @@ impl AppView {
             now_scroll: ScrollHandle::new(),
             now_lyric_track: String::new(),
             now_lyric_at: None,
+            now_lyric_target: None,
             wall_scroll: ScrollHandle::new(),
             wall_at: None,
             queue_scroll: ScrollHandle::new(),
@@ -975,6 +1029,8 @@ impl AppView {
             lists_seq: 0,
             was_behind: false,
             _activation: activation,
+            window_visible: visible_now,
+            _visibility: visibility,
             saving_playlists: HashSet::new(),
             liked: vec![HashMap::new(); source_count],
             like_asked: vec![HashSet::new(); source_count],
@@ -6346,6 +6402,41 @@ fn subscribe_search(
     })
 }
 
+/// Whether a word on the stage is springing in, filling with light or
+/// glowing away right now, which it draws every frame for, as
+/// `stageNextWait` in `ui_stage.go` counts the time until its next update.
+fn stage_fast(snapshot: &jiyin_player::Snapshot) -> bool {
+    if !snapshot.playing {
+        return false;
+    }
+    let Some(lines) = snapshot.lyrics.as_ref().filter(|lines| !lines.is_empty()) else {
+        return false;
+    };
+    let position = snapshot.position;
+    let current = jiyin_lyrics::index(lines, position);
+    if current < 0 {
+        return false;
+    }
+    let current = current as usize;
+    let lookahead = Duration::from_millis(80);
+    let from = current.saturating_sub(1);
+    let to = (current + 1).min(lines.len() - 1);
+    for line in &lines[from..=to] {
+        for word in &line.words {
+            let start = word.start.saturating_sub(lookahead);
+            let end = word
+                .end
+                .max(word.start + Duration::from_millis(150));
+            let until = (end + Duration::from_millis(900))
+                .max(start + Duration::from_millis(700));
+            if position >= start && position < until {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The colors of the app, as `paletteFor` in `ui_kit.go` reads them: the
 /// content and its sidebar, the text over them, and the accent red.
 fn paint_mygo_theme(theme: &mut Theme, dark: bool) {
@@ -6488,6 +6579,58 @@ impl Render for AppView {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|view, _, _, cx| view.go_forward(cx)),
             )
+            // A click anywhere outside the search field and the list under it
+            // folds the list away, as clicking away from a combobox does.
+            .on_mouse_up(MouseButton::Left, cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                let at = event.position;
+                let mut changed = false;
+                // A click anywhere outside the search field and the list under
+                // it folds the list away, as clicking away from a combobox
+                // does.
+                if view.search_open {
+                    if let Some(bounds) = view.search_bounds {
+                        let left = bounds.origin.x;
+                        let top = bounds.origin.y;
+                        let in_field = at.x >= left
+                            && at.x <= left + bounds.size.width
+                            && at.y >= top
+                            && at.y <= top + bounds.size.height;
+                        let in_list = at.x >= left
+                            && at.x <= left + px(292.)
+                            && at.y >= top
+                            && at.y <= top + px(460.);
+                        if !in_field && !in_list {
+                            view.search_open = false;
+                            view.search_highlight = None;
+                            changed = true;
+                        }
+                    }
+                }
+                // The same for the menus that hang off the sidebar: the one
+                // choosing a source, and the account's.
+                if view.source_open {
+                    if let Some(bounds) = view.source_bounds {
+                        let in_area = at.x >= bounds.origin.x
+                            && at.x <= bounds.origin.x + px(220.)
+                            && at.y >= bounds.origin.y
+                            && at.y <= bounds.bottom() + px(220.);
+                        if !in_area {
+                            view.source_open = false;
+                            changed = true;
+                        }
+                    }
+                }
+                if view.account_open {
+                    let in_area = at.x <= px(240.) && at.y >= px(600.);
+                    if !in_area {
+                        view.account_open = false;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            }))
             .when(!covered, |root| {
                 root.child(
                     h_flex()

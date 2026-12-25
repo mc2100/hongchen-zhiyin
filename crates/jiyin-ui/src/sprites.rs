@@ -1,0 +1,114 @@
+//! Soft gradients for the fog, the smoke and the cover's glare: small SVGs
+//! with radial gradients, made once and kept, so light falls off smoothly
+//! instead of in the bands a handful of circles leaves.
+
+use gpui_kit::{Image, ImageFormat, ImageSource};
+use gpui_kit::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+fn rgb_of(color: Hsla) -> (u8, u8, u8) {
+    let rgba: Rgba = color.into();
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (byte(rgba.r), byte(rgba.g), byte(rgba.b))
+}
+
+fn radial_svg(r: u8, g: u8, b: u8, stops: &[(f32, f32)]) -> Vec<u8> {
+    let mut svg = String::with_capacity(512);
+    svg.push_str(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><radialGradient id="g" cx="50%" cy="50%" r="50%">"##,
+    );
+    for (offset, alpha) in stops {
+        svg.push_str(&format!(
+            r##"<stop offset="{offset}" stop-color="rgb({r},{g},{b})" stop-opacity="{alpha}"/>"##
+        ));
+    }
+    svg.push_str(
+        r##"</radialGradient></defs><rect width="128" height="128" fill="url(#g)"/></svg>"##,
+    );
+    svg.into_bytes()
+}
+
+/// A soft coloured cloud: brightest in the middle, fading smoothly to
+/// nothing at the edge of its square.
+pub(crate) fn fog(color: Hsla) -> ImageSource {
+    const FOG: [(f32, f32); 5] = [
+        (0.0, 1.0),
+        (0.25, 0.74),
+        (0.5, 0.40),
+        (0.75, 0.13),
+        (1.0, 0.0),
+    ];
+    colored(color, 1, &FOG)
+}
+
+/// A wisp of smoke: a fuller middle and a longer, softer falloff.
+pub(crate) fn smoke(color: Hsla) -> ImageSource {
+    const SMOKE: [(f32, f32); 5] = [
+        (0.0, 1.0),
+        (0.3, 0.66),
+        (0.55, 0.3),
+        (0.8, 0.08),
+        (1.0, 0.0),
+    ];
+    colored(color, 2, &SMOKE)
+}
+
+/// A warm glow with a bright core.
+pub(crate) fn glow(color: Hsla) -> ImageSource {
+    const GLOW: [(f32, f32); 5] = [
+        (0.0, 1.0),
+        (0.22, 0.88),
+        (0.5, 0.46),
+        (0.78, 0.12),
+        (1.0, 0.0),
+    ];
+    colored(color, 3, &GLOW)
+}
+
+fn colored(color: Hsla, kind: u8, stops: &[(f32, f32)]) -> ImageSource {
+    let (r, g, b) = rgb_of(color);
+    thread_local! {
+        static CACHE: RefCell<HashMap<(u8, u8, u8, u8), ImageSource>> =
+            RefCell::new(HashMap::new());
+    }
+    CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry((kind, r, g, b))
+            .or_insert_with(|| {
+                ImageSource::from(Arc::new(Image::from_bytes(
+                    ImageFormat::Svg,
+                    radial_svg(r, g, b, stops),
+                )))
+            })
+            .clone()
+    })
+}
+
+/// The cover's glare under the pointer: white, a bright core and a soft
+/// gaussian falloff; the view fades it with its opacity.
+pub(crate) fn glare() -> ImageSource {
+    const GLARE: [(f32, f32); 6] = [
+        (0.0, 1.0),
+        (0.23, 1.0),
+        (0.38, 0.78),
+        (0.55, 0.42),
+        (0.78, 0.10),
+        (1.0, 0.0),
+    ];
+    thread_local! {
+        static GLARE_SOURCE: RefCell<Option<ImageSource>> = const { RefCell::new(None) };
+    }
+    GLARE_SOURCE.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| {
+                ImageSource::from(Arc::new(Image::from_bytes(
+                    ImageFormat::Svg,
+                    radial_svg(255, 255, 255, &GLARE),
+                )))
+            })
+            .clone()
+    })
+}

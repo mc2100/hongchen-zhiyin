@@ -77,42 +77,10 @@ pub(crate) fn glare_rings(
 /// cover's deep and rich colors wash the room, and soft blobs of its glow
 /// drift up through them as the song plays, fading as they rise.
 fn fog_backdrop(deep: Hsla, rich: Hsla, glow: Hsla, phase: f32) -> AnyElement {
-    let blobs = canvas(
-        |_, _, _| {},
-        move |area, _, window, _| {
-            let w = f32::from(area.size.width);
-            let h = f32::from(area.size.height);
-            let ox = f32::from(area.origin.x);
-            let oy = f32::from(area.origin.y);
-            for i in 0..7 {
-                let seed = i as f32;
-                let x = ox
-                    + w * (0.5 + 0.44 * (phase * (0.09 + seed * 0.021) + seed * 1.7).sin());
-                let rise = (phase * (0.045 + seed * 0.011) + seed * 0.37).rem_euclid(1.);
-                let y = oy + h * (1.08 - 1.02 * rise);
-                let color = if i % 3 == 0 { glow } else { rich };
-                let radius = w.min(h) * (0.20 + 0.045 * (seed % 4.)) * (0.75 + 0.35 * rise);
-                let fade = (1. - rise).powf(1.4);
-                for layer in [1.0, 0.74, 0.5, 0.28] {
-                    fill_circle(
-                        window,
-                        x,
-                        y,
-                        radius * layer,
-                        Hsla {
-                            a: 0.055 * fade,
-                            ..color
-                        },
-                    );
-                }
-            }
-        },
-    )
-    .absolute()
-    .top(px(0.))
-    .left(px(0.))
-    .size_full();
-    div()
+    // The room fills a fixed size for these gradients to drift in; the
+    // window is 1196x788 at its usual size, and the blobs are positioned by
+    // ratio so any room works.
+    let mut stack = div()
         .absolute()
         .top(px(0.))
         .left(px(0.))
@@ -121,9 +89,30 @@ fn fog_backdrop(deep: Hsla, rich: Hsla, glow: Hsla, phase: f32) -> AnyElement {
             110.,
             linear_color_stop(Hsla { a: 0.88, ..deep }, 0.),
             linear_color_stop(Hsla { a: 0.55, ..rich }, 1.),
-        ))
-        .child(blobs)
-        .into_any_element()
+        ));
+    for i in 0..7 {
+        let seed = i as f32;
+        let x = 0.5 + 0.44 * (phase * (0.09 + seed * 0.021) + seed * 1.7).sin();
+        let rise = (phase * (0.045 + seed * 0.011) + seed * 0.37).rem_euclid(1.);
+        let y = 1.08 - 1.02 * rise;
+        let color = if i % 3 == 0 { glow } else { rich };
+        let radius = (0.20 + 0.045 * (seed % 4.)) * (0.75 + 0.35 * rise);
+        let fade = (1. - rise).powf(1.4);
+        // Fractions of the window; the window is about 1.52 times as wide as
+        // it is tall, so the same circle is that much taller in its height.
+        let radius_w = 0.16 * (0.20 + 0.045 * (seed % 4.)) * (0.75 + 0.35 * rise) * 2.0;
+        let radius_h = radius_w * 1.52;
+        stack = stack.child(
+            img(crate::sprites::fog(color))
+                .absolute()
+                .left(relative(x - radius_w))
+                .top(relative(y - radius_h))
+                .w(relative(radius_w * 2.0))
+                .h(relative(radius_h * 2.0))
+                .opacity((0.26 * fade).clamp(0.0, 1.0)),
+        );
+    }
+    stack.into_any_element()
 }
 
 /// Now Playing's backdrop, as `backdrop` in `backdrop.go` paints it: a deep
@@ -913,6 +902,12 @@ fn drag_cover(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let glare = (shine > 0.01 && style == PlayerStyle::Cover).then(|| {
+        // A soft pool of light under the pointer rather than a stack of
+        // circles: a radial gradient whose core and gaussian falloff match
+        // `glareShader` in `ui_cover.go`.
+        let outer = size * (0.16 + 0.225 * 2.4);
+        let left = size * pointer.0 - outer;
+        let top = size * pointer.1 - outer;
         div()
             .absolute()
             .top_0()
@@ -921,21 +916,12 @@ fn drag_cover(
             .rounded(px(16.))
             .overflow_hidden()
             .child(
-                canvas(
-                    |_, _, _| {},
-                    move |area, _, window, _| {
-                        let w = f32::from(area.size.width);
-                        let h = f32::from(area.size.height);
-                        let cx = f32::from(area.origin.x) + w * pointer.0;
-                        let cy = f32::from(area.origin.y) + h * pointer.1;
-                        for (r, alpha) in glare_rings(w, w * 0.16, w * 0.225, 0.26 * shine) {
-                            if alpha > 0.001 {
-                                fill_circle(window, cx, cy, r, white(alpha));
-                            }
-                        }
-                    },
-                )
-                .size_full(),
+                img(crate::sprites::glare())
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .size(px(outer * 2.0))
+                    .opacity((0.30 * shine).clamp(0.0, 1.0)),
             )
     });
     let entity = cx.entity();
@@ -2313,6 +2299,7 @@ fn lyrics_pane(
     if view.now_lyric_track != key {
         view.now_lyric_track = key;
         view.now_lyric_at = None;
+        view.now_lyric_target = None;
         view.now_scroll.set_offset(Point {
             x: px(0.),
             y: px(0.),
@@ -2322,7 +2309,9 @@ fn lyrics_pane(
     let rows: Vec<AnyElement> = lines
         .iter()
         .enumerate()
-        .map(|(index, line)| lyric_line(line, index, Some(index) == at, &player))
+        .map(|(index, line)| {
+            lyric_line(line, index, Some(index) == at, snapshot.position, &player)
+        })
         .collect();
     // The lines are the scroll's own children, so it knows where each of
     // them lies, and can bring the one sung down.
@@ -2344,10 +2333,18 @@ fn lyrics_pane(
                     Some(item) => {
                         let base = view.now_scroll.offset();
                         let max = view.now_scroll.max_offset().y;
-                        let target =
-                            base.y + bounds.origin.y + bounds.size.height * 0.3 - item.origin.y;
-                        let y = target.max(-max).min(px(0.));
-                        view.now_scroll.set_offset(Point { x: base.x, y });
+                        // Both bounds and the item already carry the scroll offset, so their
+                        // difference is where the line lies inside the scrolled
+                        // content. Pull it up to a third of the way down the pane.
+                        let top = item.origin.y - bounds.origin.y;
+                        let y = (bounds.size.height * 0.3 - top).max(-max).min(px(0.));
+                        if cx.reduce_motion() || !snapshot.playing {
+                            view.now_scroll.set_offset(Point { x: base.x, y });
+                            view.now_lyric_target = None;
+                        } else {
+                            view.now_lyric_target = Some(y.as_f32());
+                            cx.notify();
+                        }
                         view.now_lyric_at = Some(at);
                     }
                     // The lines are not laid out yet: the next frame finds
@@ -2358,6 +2355,7 @@ fn lyrics_pane(
         }
     } else {
         view.now_lyric_at = None;
+        view.now_lyric_target = None;
     }
     div()
         .relative()
@@ -2378,9 +2376,56 @@ fn lyrics_pane(
 
 /// One line of the words: sung lit and large, the rest dim, with its
 /// translation under it.
-fn lyric_line(line: &Line, index: usize, singing: bool, player: &Player) -> AnyElement {
+fn lyric_line(
+    line: &Line,
+    index: usize,
+    singing: bool,
+    position: Duration,
+    player: &Player,
+) -> AnyElement {
     let seek_player = player.clone();
     let at = line.at;
+    // The line being sung lights its words one by one as each is reached, as
+    // `lyricsPane` in `ui_nowplaying.go` fills them in steps of a twentieth.
+    let text: AnyElement = if singing && !line.words.is_empty() {
+        let words: Vec<AnyElement> = line
+            .words
+            .iter()
+            .map(|word| {
+                let span = word
+                    .end
+                    .saturating_sub(word.start)
+                    .as_secs_f32()
+                    .max(0.05);
+                let lit = ((position.as_secs_f64() - word.start.as_secs_f64()) as f32 / span)
+                    .clamp(0.0, 1.0);
+                let lit = (lit * 20.0).round() / 20.0;
+                let alpha = 0.38 + 0.62 * lit;
+                div()
+                    .text_size(px(30.))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .line_height(px(37.5))
+                    .text_color(white(alpha))
+                    .child(word.text.clone())
+                    .into_any_element()
+            })
+            .collect();
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_start()
+            .children(words)
+            .into_any_element()
+    } else {
+        div()
+            .w_full()
+            .text_size(px(30.))
+            .font_weight(FontWeight::EXTRA_BOLD)
+            .line_height(px(37.5))
+            .text_color(if singing { white(1.0) } else { white(0.28) })
+            .child(line.text.clone())
+            .into_any_element()
+    };
     v_flex()
         .id(("np-lyric", index))
         .w_full()
@@ -2390,14 +2435,7 @@ fn lyric_line(line: &Line, index: usize, singing: bool, player: &Player) -> AnyE
         .rounded(px(12.))
         .cursor_pointer()
         .hover(move |line| line.bg(white(0.06)))
-        .child(
-            div()
-                .w_full()
-                .text_size(px(30.))
-                .font_bold()
-                .text_color(if singing { white(1.0) } else { white(0.28) })
-                .child(line.text.clone()),
-        )
+        .child(text)
         .children((!line.translation.is_empty()).then(|| {
             div()
                 .w_full()
@@ -2623,28 +2661,59 @@ fn stage_words(
     let position = snapshot.position;
     let current = usize::try_from(jiyin_lyrics::index(lines, position)).ok();
     let size = (width * 0.045).clamp(36., 64.);
-    let main = match current {
-        None => interlude(position, Duration::ZERO, lines[0].at).into_any_element(),
-        Some(index)
-            if index + 1 < lines.len()
+    let breaking = match current {
+        None => true,
+        Some(index) => {
+            index + 1 < lines.len()
                 && position > lines[index].end + Duration::from_secs(1)
                 && lines[index + 1].at.saturating_sub(lines[index].end)
-                    > Duration::from_secs(4) =>
-        {
-            interlude(position, lines[index].end, lines[index + 1].at).into_any_element()
+                    > Duration::from_secs(4)
         }
-        Some(index) => match style {
-            StageStyle::Flow => {
-                stage_line(&lines[index], size, width, position, sparks, accent).into_any_element()
-            }
-            StageStyle::Steps => {
-                stage_steps(&lines[index], size, width, position, sparks, accent).into_any_element()
-            }
-            StageStyle::Tilt => {
-                stage_tilt(&lines[index], width, position, sparks, accent).into_any_element()
-            }
-        },
     };
+    let mut stage_box = v_flex().relative().flex_1().min_h_0().w_full();
+    if let Some(index) = current {
+        // The line before goes as the new one comes, over the first 0.4s of
+        // the line, as `prevShown` in `ui_stage.go` keeps it.
+        if index > 0 {
+            let since = position
+                .saturating_sub(lines[index].at)
+                .as_secs_f32();
+            if since < 0.4 {
+                let fade = 1.0 - ease_out_cubic(since / 0.4);
+                stage_box = stage_box.child(stage_layer(
+                    &lines[index - 1],
+                    style,
+                    size,
+                    position,
+                    fade,
+                    sparks,
+                    accent,
+                    true,
+                ));
+            }
+        }
+    }
+    let main: AnyElement = if breaking {
+        let (from, to) = match current {
+            None => (Duration::ZERO, lines[0].at),
+            Some(index) => (lines[index].end, lines[index + 1].at),
+        };
+        interlude(position, from, to).into_any_element()
+    } else {
+        stage_layer(
+            &lines[current.unwrap()],
+            style,
+            size,
+            position,
+            1.0,
+            sparks,
+            accent,
+            false,
+        )
+        .into_any_element()
+    };
+    stage_box = stage_box.child(main);
+    let main = stage_box.into_any_element();
     let mut foot: Vec<AnyElement> = Vec::new();
     if let Some(index) = current {
         let line = &lines[index];
@@ -2681,39 +2750,6 @@ fn stage_words(
                 .children(foot),
         )
     })
-}
-
-/// One line, large, to one side or the middle as MyGo scatters each.
-fn stage_line(
-    line: &Line,
-    size: f32,
-    width: f32,
-    position: Duration,
-    sparks: bool,
-    accent: Hsla,
-) -> Div {
-    let seed = line.at.as_millis() as usize;
-    let text = div()
-        .w_full()
-        .text_size(px(size))
-        .font_weight(FontWeight::EXTRA_BOLD)
-        .line_height(px(size * 1.2))
-        .text_color(white(0.95))
-        .child(line.text.clone());
-    let text = match seed % 3 {
-        0 => text.text_left(),
-        1 => text.text_center(),
-        _ => text.text_right(),
-    };
-    v_flex()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .justify_center()
-        .px(px(width * 0.1))
-        .child(text)
-        .children(sparks.then(|| spark_overlay(line, position, size, accent)))
 }
 
 /// The stage's style button: the name of the style showing, and the menu of
@@ -2774,13 +2810,6 @@ fn stage_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .into_any_element()
 }
 
-/// A small number from 0 to 1, from a seed and a key, as `lineRandom` in
-/// `ui_stage_styles.go` scatters the words.
-fn seeded(seed: f64, key: f64) -> f32 {
-    let value = ((seed * 12.9898 + key * 78.233).sin() * 43758.5453).fract().abs();
-    value as f32
-}
-
 /// The units a line breaks into on the stage, as `stageUnits` splits a line:
 /// its timed words, or, for a line with none, its words or a run of Chinese
 /// or Japanese in pieces of about four characters.
@@ -2816,186 +2845,30 @@ fn stage_units(line: &Line) -> Vec<String> {
         .collect()
 }
 
-/// `units` broken into up to `count` uneven rows, each holding its share of
-/// the characters, as `partitaRows` and `tiltParts` split a line.
-fn stage_rows(units: &[String], count: usize, seed: f64) -> Vec<String> {
-    let count = count.min(units.len()).max(1);
-    let mut rows = Vec::with_capacity(count);
-    let mut at = 0;
-    let mut left = units.len();
-    for index in 0..count {
-        let share = if index + 1 == count {
-            left
-        } else {
-            let average = left as f32 / (count - index) as f32;
-            let jitter = seeded(seed, index as f64 + 30.);
-            let wanted = (average + (jitter - 0.5) * average).round() as usize;
-            wanted.max(1).min(left - (count - index - 1))
-        };
-        rows.push(units[at..at + share].join(""));
-        at += share;
-        left -= share;
-    }
-    rows
+/// The timed words of a line, owned so a canvas closure can carry them.
+#[derive(Clone)]
+struct StageWord {
+    text: String,
+    start: Duration,
+    end: Duration,
 }
 
-/// The stage's Steps style, 云阶: a line stacked in staggered rows, each with
-/// its guide, as `partitaLine` in `ui_stage_styles.go` sets it.
-fn stage_steps(
-    line: &Line,
-    size: f32,
-    width: f32,
-    position: Duration,
-    sparks: bool,
-    accent: Hsla,
-) -> Div {
-    let units = stage_units(line);
-    if units.is_empty() {
-        return v_flex();
-    }
-    let seed = line.at.as_millis() as f64 / 1000.;
-    let count = units.len().min(3).max(1);
-    let rows = stage_rows(&units, count, seed);
-    let mut children: Vec<AnyElement> = Vec::new();
-    for (index, text) in rows.iter().enumerate() {
-        let left = index % 2 == 0;
-        let stagger = 20. + seeded(seed, index as f64 + 1.) * 70.;
-        let scale = 0.85 + seeded(seed, index as f64 + 10.) * 0.5;
-        let height = size * 0.85 * scale;
-        let shift = if left { -stagger } else { stagger };
-        let guide = || {
-            div()
-                .w(px(2.))
-                .h(px(height * 0.9))
-                .flex_shrink_0()
-                .bg(white(0.16))
-        };
-        let mut row = h_flex().items_center().gap(px(10.)).ml(px(shift));
-        if left {
-            row = row.child(guide());
-        }
-        row = row.child(
-            div()
-                .text_size(px(height))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .line_height(px(height * 1.15))
-                .text_color(white(0.95))
-                .child(text.clone()),
-        );
-        if !left {
-            row = row.child(guide());
-        }
-        children.push(row.into_any_element());
-    }
-    v_flex()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .items_center()
-        .justify_center()
-        .gap(px(10.))
-        .px(px(width * 0.08))
-        .children(children)
-        .children(sparks.then(|| spark_overlay(line, position, size, accent)))
+#[derive(Clone)]
+struct StageLine {
+    at: Duration,
+    end: Duration,
+    words: Vec<StageWord>,
 }
 
-/// The stage's Tilt style, 倾诉: a line broken into a few large parts, one of
-/// them leaning, in the accent, as `tiltLine` in `ui_stage_styles.go` sets it.
-fn stage_tilt(
-    line: &Line,
-    width: f32,
-    position: Duration,
-    sparks: bool,
-    accent: Hsla,
-) -> Div {
-    let units = stage_units(line);
-    if units.is_empty() {
-        return v_flex();
-    }
-    let seed = line.at.as_millis() as f64 / 1000.;
-    let chars: usize = units
-        .iter()
-        .map(|unit| unit.trim().chars().count())
-        .sum();
-    let score = ((chars as f32 + 4.).ln() / 24f32.ln())
-        * (seeded(seed, 1.) * 0.6 + 0.7)
-        * 0.75;
-    let count = if score < 0.45 {
-        1
-    } else if score < 1.05 {
-        2
-    } else if score < 1.7 {
-        3
-    } else {
-        4
-    }
-    .min(units.len())
-    .max(1);
-    let parts = stage_rows(&units, count, seed);
-    let mut lean_at: Option<usize> = None;
-    for index in 0..parts.len() {
-        if seeded(seed, 100. + index as f64) < 0.35 {
-            lean_at = Some(index);
-            break;
-        }
-    }
-    let base = (width * 0.06875).min(88.);
-    let mut children: Vec<AnyElement> = Vec::new();
-    for (index, part) in parts.iter().enumerate() {
-        let lean = lean_at == Some(index);
-        let short = part.trim().chars().count();
-        let tail = index + 1 == parts.len()
-            && parts.len() > 1
-            && !lean
-            && short <= 2
-            && parts[index - 1].trim().chars().count() >= short * 2;
-        let size = if tail {
-            base * 1.18
-        } else if lean {
-            base * 0.92
-        } else {
-            base
-        };
-        let mut text = div()
-            .text_size(px(size))
-            .line_height(px(size * 1.2))
-            .text_color(if lean { accent } else { white(0.95) });
-        if lean {
-            text = text.italic().font_weight(FontWeight::LIGHT);
-        } else {
-            text = text.font_weight(FontWeight::MEDIUM);
-        }
-        children.push(text.child(part.clone()).into_any_element());
-    }
-    v_flex()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .items_center()
-        .justify_center()
-        .gap(px(14.))
-        .px(px(width * 0.085))
-        .children(children)
-        .children(sparks.then(|| spark_overlay(line, position, base * 0.72, accent)))
-}
-
-/// How long a word's sparks fly after it is sung, as `sparkTime` in
-/// `ui_stage_styles.go` keeps it.
-const SPARK_TIME: f32 = 0.6;
-
-/// Sparks thrown off the words of a line as they are sung, as `stageSparks`
-/// in `ui_stage_styles.go` draws them: short streaks of the accent, white-hot
-/// at first, flying out from each word's edge, slowing, shortening and
-/// fading, more and farther off the line's last word.
-fn spark_overlay(line: &Line, position: Duration, size: f32, accent: Hsla) -> AnyElement {
-    // A word per timed word, or the line's units spread over its time when it
-    // carries none.
-    let words: Vec<(String, Duration)> = if !line.words.is_empty() {
+fn stage_line_data(line: &Line) -> StageLine {
+    let words: Vec<StageWord> = if !line.words.is_empty() {
         line.words
             .iter()
-            .map(|word| (word.text.clone(), word.start))
+            .map(|word| StageWord {
+                text: word.text.clone(),
+                start: word.start,
+                end: word.end,
+            })
             .collect()
     } else {
         let units = stage_units(line);
@@ -3005,94 +2878,1245 @@ fn spark_overlay(line: &Line, position: Duration, size: f32, accent: Hsla) -> An
             .into_iter()
             .enumerate()
             .map(|(index, text)| {
-                (
-                    text,
-                    line.at + span.mul_f32(index as f32 / count as f32),
-                )
+                let start = line.at + span.mul_f32(index as f32 / count as f32);
+                let end = line.at + span.mul_f32((index + 1) as f32 / count as f32);
+                StageWord { text, start, end }
             })
             .collect()
     };
-    if words.is_empty() {
-        return div().into_any_element();
+    StageLine {
+        at: line.at,
+        end: line.end,
+        words,
     }
-    let counts: Vec<usize> = words
-        .iter()
-        .map(|(text, _)| text.trim().chars().count().max(1))
-        .collect();
-    let total: usize = counts.iter().sum::<usize>().max(1);
-    canvas(
+}
+
+/// Where the stage canvas is, how large and where playback is.
+#[derive(Clone, Copy)]
+struct StageArea {
+    ox: f32,
+    oy: f32,
+    width: f32,
+    height: f32,
+    size: f32,
+    position: Duration,
+    fade: f32,
+    sparks: bool,
+    accent: Hsla,
+}
+
+fn stage_layer(
+    line: &Line,
+    style: StageStyle,
+    size: f32,
+    position: Duration,
+    fade: f32,
+    sparks: bool,
+    accent: Hsla,
+    behind: bool,
+) -> Div {
+    let data = stage_line_data(line);
+    let drawing = canvas(
         |_, _, _| {},
-        move |area, _, window, _| {
-            let width = f32::from(area.size.width);
-            let height = f32::from(area.size.height);
-            let middle_y = f32::from(area.origin.y) + height / 2.;
-            let span = (width * 0.7).max(120.);
-            let left = f32::from(area.origin.x) + (width - span) / 2.;
-            let mut before = 0usize;
-            for (index, (_, start)) in words.iter().enumerate() {
-                let chars = counts[index];
-                let share = chars as f32 / total as f32;
-                let word_width = (span * share).max(12.);
-                let center = left + span * (before as f32 / total as f32) + word_width / 2.;
-                before += chars;
-                let since = position.saturating_sub(*start).as_secs_f32();
-                if since < 0.0 || since >= SPARK_TIME {
-                    continue;
-                }
-                let t = since / SPARK_TIME;
-                let last = index + 1 == words.len();
-                let rays = if last { 16 } else { 9 };
-                let reach = size.max(word_width) * 0.75 * if last { 1.6 } else { 1.0 };
-                let out = 1.0 - (1.0 - t).powi(3);
-                let fade = (1.0 - t).powi(2);
-                let color = lighten(accent, 0.6 * (1.0 - t)).opacity(0.9 * fade);
-                let seed = start.as_millis() as f64;
-                for ray in 0..rays {
-                    let angle = std::f32::consts::TAU
-                        * (ray as f32 + seeded(seed, ray as f64) * 0.7)
-                        / rays as f32;
-                    let (dx, dy) = (angle.cos(), angle.sin());
-                    let edge = word_width / 2.0 * 0.7 * dx.abs() + size * 0.4 * dy.abs();
-                    let head = edge + reach * (0.55 + 0.45 * seeded(seed, ray as f64 + 50.0)) * out;
-                    let tail = edge.max(head - reach * 0.3 * (1.0 - t));
-                    let mut path = PathBuilder::stroke(px(0.8 + 1.6 * (1.0 - t)));
-                    path.move_to(point(px(center + dx * tail), px(middle_y + dy * tail)));
-                    path.line_to(point(px(center + dx * head), px(middle_y + dy * head)));
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color);
-                    }
-                }
+        move |area, _, window, cx| {
+            let stage = StageArea {
+                ox: f32::from(area.origin.x),
+                oy: f32::from(area.origin.y),
+                width: f32::from(area.size.width),
+                height: f32::from(area.size.height),
+                size,
+                position,
+                fade,
+                sparks,
+                accent,
+            };
+            match style {
+                StageStyle::Flow => paint_flow(&stage, &data, window, cx),
+                StageStyle::Steps => paint_steps(&stage, &data, window, cx),
+                StageStyle::Tilt => paint_tilt(&stage, &data, window, cx),
             }
         },
     )
     .absolute()
     .top(px(0.))
     .left(px(0.))
-    .size_full()
-    .into_any_element()
+    .size_full();
+    let holder = div().relative().child(drawing);
+    if behind {
+        holder
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+    } else {
+        holder.flex_1().min_h_0().w_full()
+    }
 }
 
-/// Three dots breathing through a break, filling as the next line nears.
+/// A small number from 0 to 1, as `lineRandom` in `ui_stage.go` takes it.
+fn line_random(seed: f64, offset: f64) -> f32 {
+    let x = (seed + offset).sin() * 10000.0;
+    (x - x.floor()) as f32
+}
+
+fn clamp01(v: f32) -> f32 {
+    v.clamp(0.0, 1.0)
+}
+
+fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = clamp01(t);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn spring_step(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let e = (-10.0 * t).exp();
+    1.0 - e * ((10.0 * t).cos() + (10.0 * t).sin())
+}
+
+fn font_of(weight: FontWeight, italic: bool) -> Font {
+    let mut font = Font::default();
+    font.weight = weight;
+    if italic {
+        font.style = FontStyle::Italic;
+    }
+    font
+}
+
+fn shape_text(
+    text: &str,
+    size: f32,
+    weight: FontWeight,
+    italic: bool,
+    color: Hsla,
+    window: &Window,
+) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: font_of(weight, italic),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.to_string().into(), px(size), &[run], None)
+}
+
+fn measure_text(text: &str, size: f32, weight: FontWeight, italic: bool, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    f32::from(
+        shape_text(text, size, weight, italic, white(1.0), window)
+            .width(),
+    )
+}
+
+fn scaled_point(x: f32, y: f32) -> Point<ScaledPixels> {
+    Point {
+        x: ScaledPixels(x),
+        y: ScaledPixels(y),
+    }
+}
+
+/// A transform that turns or scales about `origin` and puts it at `target`,
+/// in the window's scaled pixels.
+fn matrix_about(
+    origin: (f32, f32),
+    target: (f32, f32),
+    rotate_deg: f32,
+    scale: f32,
+    sf: f32,
+) -> TransformationMatrix {
+    let angle = rotate_deg.to_radians();
+    let (sin, cos) = (angle.sin(), angle.cos());
+    let ox = origin.0 * sf;
+    let oy = origin.1 * sf;
+    let tx = target.0 * sf - (cos * scale * ox - sin * scale * oy);
+    let ty = target.1 * sf - (sin * scale * ox + cos * scale * oy);
+    TransformationMatrix {
+        rotation_scale: [[cos * scale, -sin * scale], [sin * scale, cos * scale]],
+        translation: [tx, ty],
+    }
+}
+
+/// How long a word's sparks fly after it is sung, as `sparkTime` in
+/// `ui_stage_styles.go` keeps it.
+const SPARK_TIME: f32 = 0.6;
+
+fn paint_shaped(
+    line: &ShapedLine,
+    x: f32,
+    y: f32,
+    line_height: f32,
+    matrix: Option<TransformationMatrix>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match matrix {
+        Some(matrix) => {
+            let _ = line.paint_transformed(
+                point(px(x), px(y)),
+                px(line_height),
+                TextAlign::Left,
+                None,
+                matrix,
+                window,
+                cx,
+            );
+        }
+        None => {
+            let _ = line.paint(
+                point(px(x), px(y)),
+                px(line_height),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+/// Sparks thrown off a word as it lands, as `stageSparks` in
+/// `ui_stage_styles.go` draws them.
+#[allow(clippy::too_many_arguments)]
+fn paint_sparks(
+    center_x: f32,
+    center_y: f32,
+    word_w: f32,
+    word_h: f32,
+    since: f32,
+    last: bool,
+    seed: f64,
+    accent: Hsla,
+    window: &mut Window,
+) {
+    if since < 0.0 || since >= SPARK_TIME {
+        return;
+    }
+    let t = since / SPARK_TIME;
+    let rays = if last { 16 } else { 9 };
+    let reach = word_w.max(word_h) * 0.75 * if last { 1.6 } else { 1.0 };
+    let out = 1.0 - (1.0 - t).powi(3);
+    let fade = (1.0 - t).powi(2);
+    let color = lighten(accent, 0.6 * (1.0 - t)).opacity(0.9 * fade);
+    let line_w = 0.8 + 1.6 * (1.0 - t);
+    for ray in 0..rays {
+        let angle = std::f32::consts::TAU
+            * (ray as f32 + line_random(seed, ray as f64) * 0.7)
+            / rays as f32;
+        let (dx, dy) = (angle.cos(), angle.sin());
+        let edge = word_w / 2.0 * 0.7 * dx.abs() + word_h / 2.0 * 0.7 * dy.abs();
+        let head = edge + reach * (0.55 + 0.45 * line_random(seed, ray as f64 + 50.0)) * out;
+        let tail = edge.max(head - reach * 0.3 * (1.0 - t));
+        let mut path = PathBuilder::stroke(px(line_w));
+        path.move_to(point(
+            px(center_x + dx * tail),
+            px(center_y + dy * tail),
+        ));
+        path.line_to(point(
+            px(center_x + dx * head),
+            px(center_y + dy * head),
+        ));
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    }
+}
+
+/// Where a word of the stage sits and leans, as `wordShape` in
+/// `ui_stage.go` has it.
+#[derive(Clone, Copy)]
+struct FlowShape {
+    x: f32,
+    y: f32,
+    rotate: f32,
+    scale: f32,
+    drift: f32,
+    margin: f32,
+    last: bool,
+}
+
+fn space_words(shapes: &mut [FlowShape], widths: &[f32], gap: f32) {
+    for i in 0..shapes.len() {
+        let grow = widths[i] * (shapes[i].scale * 1.4 - 1.0) / 2.0;
+        let mut next = 0.0;
+        let mut toward = 0.0;
+        if i + 1 < shapes.len() {
+            next = widths[i + 1] * (shapes[i + 1].scale * 1.4 - 1.0) / 2.0;
+            toward = shapes[i].x - shapes[i + 1].x;
+        }
+        shapes[i].margin = (2.0 * gap).max(grow + next + toward + gap);
+    }
+}
+
+fn flow_shapes(line: &StageLine, f: f32, widths: &[f32]) -> Vec<FlowShape> {
+    let seed = line.at.as_millis() as f64;
+    let mut shapes: Vec<FlowShape> = (0..line.words.len())
+        .map(|i| {
+            let ws = seed + i as f64;
+            FlowShape {
+                x: (line_random(ws, 1.0) - 0.5) * 36.0,
+                y: (line_random(ws, 2.0) - 0.5) * 36.0,
+                rotate: (line_random(ws, 3.0) - 0.5) * 10.0,
+                scale: 1.1 + line_random(ws, 4.0) * 0.2,
+                drift: (line_random(ws, 5.0) - 0.5) * 10.0,
+                margin: 0.0,
+                last: false,
+            }
+        })
+        .collect();
+    space_words(&mut shapes, widths, f * 0.08);
+    if let Some(last) = shapes.last_mut() {
+        last.last = true;
+    }
+    shapes
+}
+
+struct WordPose {
+    x: f32,
+    y: f32,
+    scale: f32,
+    rotate: f32,
+    opacity: f32,
+    alpha: f32,
+    glow: f32,
+    since: f32,
+}
+
+/// How a word looks at `pos`, as `evalStageWord` in `ui_stage.go` works it
+/// out: waiting small and off to a side, springing to its place and filling
+/// with light as it is sung, then settling, dimming and drifting.
+fn eval_word(word: &StageWord, shape: &FlowShape, pos: Duration) -> WordPose {
+    let lookahead = Duration::from_millis(80);
+    let start = word.start.saturating_sub(lookahead);
+    let end = word.end.max(word.start + Duration::from_millis(150));
+    let since = (pos.as_secs_f64() - start.as_secs_f64()) as f32;
+    let after = (pos.as_secs_f64() - end.as_secs_f64()) as f32;
+    let singing = (end.saturating_sub(word.start).as_secs_f32()).max(0.08);
+    let mut x = shape.x + shape.y.sin() * 100.0;
+    let mut y = shape.y + shape.x.cos() * 50.0;
+    let mut scale = 0.5;
+    let mut rotate = shape.rotate + 20.0;
+    let mut opacity = 0.0;
+    let mut alpha = 0.5;
+    let mut glow = 0.0;
+    if since > 0.0 {
+        let e = spring_step(since);
+        x = lerp_f(x, shape.x, e);
+        y = lerp_f(y, shape.y, e);
+        scale = lerp_f(0.5, shape.scale * 1.4, e);
+        rotate = lerp_f(shape.rotate + 20.0, shape.rotate, e);
+        opacity = clamp01(since / 0.1);
+        alpha = lerp_f(0.5, 1.0, clamp01(since / singing));
+        glow = clamp01(since / (0.3 * singing).max(0.08));
+    }
+    if after > 0.0 {
+        let q = ease_out_cubic(after / 0.5);
+        scale = lerp_f(shape.scale * 1.4, shape.scale, q);
+        opacity = lerp_f(1.0, 0.82, q);
+        rotate = shape.rotate + shape.drift * clamp01(after / 5.0);
+        alpha = lerp_f(1.0, 0.5, ease_out_cubic(after / 0.8));
+        glow = 1.0 - clamp01(after / 0.9);
+    }
+    WordPose {
+        x,
+        y,
+        scale,
+        rotate,
+        opacity,
+        alpha,
+        glow,
+        since,
+    }
+}
+
+/// One line in the stage's Flow style, as `stageLine` and `stageWord` in
+/// `ui_stage.go` draw it.
+fn paint_flow(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
+    if line.words.is_empty() || stage.size <= 0.0 {
+        return;
+    }
+    let f = stage.size;
+    let weight = FontWeight::EXTRA_BOLD;
+    let sf = window.scale_factor();
+    let widths: Vec<f32> = line
+        .words
+        .iter()
+        .map(|word| measure_text(&word.text, f, weight, false, window))
+        .collect();
+    let shapes = flow_shapes(line, f, &widths);
+    let avail = stage.width * 0.8;
+    let pad = stage.width * 0.1;
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row: Vec<usize> = Vec::new();
+    let mut row_width = 0.0f32;
+    for i in 0..line.words.len() {
+        let item = widths[i] + shapes[i].margin;
+        if !row.is_empty() && row_width + item > avail && row_width > 0.0 {
+            rows.push(std::mem::take(&mut row));
+            row_width = 0.0;
+        }
+        row.push(i);
+        row_width += item;
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    let row_h = f * 1.2;
+    let total_h = rows.len() as f32 * row_h;
+    let seed = line.at.as_millis() as i64;
+    let justify = ((seed % 3) + 3) % 3;
+    let lift = [-0.14f32, 0.0, 0.12][(((seed * 2) % 3 + 3) % 3) as usize];
+    let start_y = stage.oy + (stage.height - total_h) / 2.0 + lift * stage.height;
+    for (ri, indices) in rows.iter().enumerate() {
+        let row_w: f32 = indices
+            .iter()
+            .map(|&i| widths[i] + shapes[i].margin)
+            .sum();
+        let row_x = match justify {
+            0 => stage.ox + pad,
+            1 => stage.ox + (stage.width - row_w) / 2.0,
+            _ => stage.ox + stage.width - pad - row_w,
+        };
+        let top = start_y + ri as f32 * row_h;
+        let mut cursor = row_x;
+        for &i in indices {
+            let word = &line.words[i];
+            let shape = &shapes[i];
+            let bx = cursor;
+            cursor += widths[i] + shape.margin;
+            let pose = eval_word(word, shape, stage.position);
+            let opacity = pose.opacity * stage.fade;
+            let w = widths[i];
+            let center_x = bx + w / 2.0;
+            let center_y = top + row_h / 2.0;
+            if opacity > 0.002 {
+                // The word again in the accent, blurred around it as its glow.
+                if pose.glow > 0.01 {
+                    let glow_color = stage
+                        .accent
+                        .opacity((0.85 * pose.glow * opacity).clamp(0.0, 1.0));
+                    let glow_line = shape_text(&word.text, f, weight, false, glow_color, window);
+                    let matrix = matrix_about(
+                        (center_x, center_y),
+                        (center_x + pose.x, center_y + pose.y),
+                        pose.rotate,
+                        pose.scale,
+                        sf,
+                    );
+                    let radius = f * 0.09;
+                    for (dx, dy) in [
+                        (-radius, 0.0),
+                        (radius, 0.0),
+                        (0.0, -radius),
+                        (0.0, radius),
+                    ] {
+                        let halo = TransformationMatrix::unit()
+                            .translate(scaled_point(dx * sf, dy * sf))
+                            .compose(matrix);
+                        paint_shaped(
+                            &glow_line,
+                            bx,
+                            top,
+                            row_h,
+                            Some(halo),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                let alpha = (pose.alpha * opacity).clamp(0.0, 1.0);
+                let body = shape_text(&word.text, f, weight, false, white(alpha), window);
+                let matrix = matrix_about(
+                    (center_x, center_y),
+                    (center_x + pose.x, center_y + pose.y),
+                    pose.rotate,
+                    pose.scale,
+                    sf,
+                );
+                paint_shaped(&body, bx, top, row_h, Some(matrix), window, cx);
+            }
+            if stage.sparks {
+                paint_sparks(
+                    center_x + pose.x,
+                    center_y + pose.y,
+                    w * pose.scale,
+                    row_h * pose.scale,
+                    pose.since,
+                    shape.last,
+                    word.start.as_millis() as f64,
+                    stage.accent,
+                    window,
+                );
+            }
+        }
+    }
+}
+
+/// Whether a character breaks a line on the stage: a space or punctuation.
+fn is_mark(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_ascii_punctuation()
+        || matches!(
+            c,
+            '，' | '。'
+                | '！'
+                | '？'
+                | '：'
+                | '；'
+                | '、'
+                | '…'
+                | '—'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '（'
+                | '）'
+                | '《'
+                | '》'
+                | '·'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '〜'
+                | '～'
+                | '．'
+        )
+}
+
+fn all_marks(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(is_mark)
+}
+
+/// The units a line breaks between on Steps and Tilt, as `stageUnits` in
+/// `ui_stage_styles.go` splits it, as spans of words.
+fn stage_unit_spans(words: &[StageWord]) -> Vec<(usize, usize)> {
+    let mut units: Vec<(usize, usize)> = Vec::new();
+    let mut from = 0usize;
+    let mut push_phrase = |units: &mut Vec<(usize, usize)>, from: usize, to: usize| {
+        let len = to - from;
+        let mut n = (len + 3) / 4;
+        if len <= 6 {
+            n = 1;
+        }
+        for k in 0..n {
+            units.push((
+                from + len * k / n,
+                from + len * (k + 1) / n,
+            ));
+        }
+    };
+    for (i, word) in words.iter().enumerate() {
+        if i == from && !units.is_empty() && all_marks(&word.text) {
+            if let Some(last) = units.last_mut() {
+                last.1 = i + 1;
+            }
+            from = i + 1;
+            continue;
+        }
+        let last = word.text.chars().last();
+        let closes = i + 1 == words.len()
+            || last.is_some_and(|c| is_mark(c) && !matches!(c, '\'' | '’' | '-'));
+        if closes {
+            push_phrase(&mut units, from, i + 1);
+            from = i + 1;
+        }
+    }
+    units
+}
+
+fn words_chars(words: &[StageWord]) -> usize {
+    words
+        .iter()
+        .map(|word| word.text.trim().chars().count())
+        .sum()
+}
+
+struct PartitaRow {
+    from: usize,
+    to: usize,
+    x: f32,
+    y: f32,
+    scale: f32,
+    left: bool,
+}
+
+/// A line broken into uneven staggered rows, as `partitaRows` in
+/// `ui_stage_styles.go` breaks it.
+fn partita_rows(line: &StageLine, units: &[(usize, usize)], h: f32) -> Vec<PartitaRow> {
+    if units.is_empty() {
+        return Vec::new();
+    }
+    let seed = line.at.as_millis() as f64 / 1000.0;
+    let mut k = 0.0f64;
+    let mut random = || {
+        k += 1.0;
+        line_random(seed, k)
+    };
+    let count = units
+        .len()
+        .min(((h * 0.65 / 100.0) as usize).max(1))
+        .max(1);
+    let mut rows = Vec::with_capacity(count);
+    let mut left_count = units.len();
+    let mut unit = 0usize;
+    for i in 0..count {
+        let mut n = left_count;
+        if i < count - 1 {
+            let avg = left_count as f32 / (count - i) as f32;
+            let jitter = avg + (random() - 0.5) * avg;
+            let upper = (avg * 1.5).ceil() as usize;
+            n = upper.min((jitter.round() as usize).max(1));
+        }
+        n = n.max(1).min(left_count - (count - i - 1));
+        let stagger = 20.0 + random() * 80.0;
+        let scale = 0.8 + random() * 0.9;
+        let left = i % 2 == 0;
+        rows.push(PartitaRow {
+            from: units[unit].0,
+            to: units[unit + n - 1].1,
+            x: if left { -stagger } else { stagger },
+            y: (i as f32 - (count - 1) as f32 / 2.0) * 2.5,
+            scale,
+            left,
+        });
+        unit += n;
+        left_count -= n;
+    }
+    rows
+}
+
+/// One line in the stage's Steps style, 云阶, as `partitaLine` in
+/// `ui_stage_styles.go` draws it: staggered rows sliding in from their
+/// guides, their words springing in as they are sung.
+fn paint_steps(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
+    if line.words.is_empty() || stage.size <= 0.0 {
+        return;
+    }
+    let sf = window.scale_factor();
+    let units = stage_unit_spans(&line.words);
+    let rows = partita_rows(line, &units, stage.height);
+    if rows.is_empty() {
+        return;
+    }
+    let weight = FontWeight::EXTRA_BOLD;
+    let mut f = stage.size * 0.8;
+    if words_chars(&line.words) > 40 {
+        f *= 0.8;
+    }
+    let text_h = f * 1.2;
+    let row_h = text_h + 6.0;
+    let count = rows.len();
+    let total_h = count as f32 * row_h;
+    let stack_top = stage.oy + (stage.height - total_h) / 2.0;
+    let center = (stage.ox + stage.width / 2.0, stage.oy + stage.height / 2.0);
+    let grow = 1.0 + 0.05 * (1.0 - stage.fade);
+    let lookahead = Duration::from_millis(80);
+    for (ri, row) in rows.iter().enumerate() {
+        let words = &line.words[row.from..row.to];
+        if words.is_empty() {
+            continue;
+        }
+        let seed = words[0].start.as_millis() as f64 / 1000.0;
+        let widths: Vec<f32> = words
+            .iter()
+            .map(|word| measure_text(&word.text, f, weight, false, window))
+            .collect();
+        let mut shapes: Vec<FlowShape> = (0..words.len())
+            .map(|i| {
+                let ws = seed + i as f64 * 7.13;
+                FlowShape {
+                    x: (line_random(ws, 1.0) - 0.5) * 12.0,
+                    y: (line_random(ws, 2.0) - 0.5) * 12.0,
+                    rotate: (line_random(ws, 3.0) - 0.5) * 6.0,
+                    scale: row.scale,
+                    drift: (line_random(ws, 8.0) - 0.5) * 20.0,
+                    margin: 0.0,
+                    last: false,
+                }
+            })
+            .collect();
+        space_words(&mut shapes, &widths, f * 0.1);
+        if let Some(last) = shapes.last_mut() {
+            last.margin = 0.0;
+            last.last = ri == count - 1;
+        }
+        let inner_w: f32 = widths
+            .iter()
+            .zip(shapes.iter())
+            .map(|(w, s)| w + s.margin)
+            .sum();
+        let row_w = inner_w + 16.0;
+        let first = &words[0];
+        let last_word = &words[words.len() - 1];
+        let since = (stage.position.as_secs_f64()
+            - first.start.saturating_sub(lookahead).as_secs_f64()) as f32;
+        let end_at = last_word
+            .end
+            .max(last_word.start + Duration::from_millis(150));
+        let end = (stage.position.as_secs_f64() - end_at.as_secs_f64()) as f32;
+        let side = if row.left { -40.0 } else { 40.0 };
+        let mut vx = row.x + side;
+        let mut vscale = 0.85f32;
+        let mut vopacity = 0.0f32;
+        if since > 0.0 {
+            let e = spring_step(since);
+            vx = lerp_f(row.x + side, row.x, e);
+            vscale = lerp_f(0.85, 1.0, e);
+            vopacity = clamp01(since / 0.1);
+        }
+        let guide = ease_out_cubic(since / 0.4);
+        let (guide_color, guide_alpha) = if end > 0.0 {
+            (white(1.0), 0.22)
+        } else if since > 0.0 {
+            (stage.accent, 1.0)
+        } else {
+            (white(1.0), 0.14)
+        };
+        let row_y0 = stack_top + ri as f32 * row_h + row_h / 2.0 + row.y;
+        // Container grow about the stage's centre, then the row's own
+        // translation and scale about its resting box.
+        let r0 = (stage.ox + stage.width / 2.0, stack_top + ri as f32 * row_h + row_h / 2.0);
+        let container = matrix_about(center, center, 0.0, grow, sf);
+        let row_matrix = matrix_about(
+            r0,
+            (r0.0 + vx, r0.1 + row.y),
+            0.0,
+            vscale,
+            sf,
+        );
+        let row_total = container.compose(row_matrix);
+        // Where the row box ends up on screen, for its guide.
+        let row_world_x = center.0 + grow * ((r0.0 + vx) - center.0);
+        let row_world_y = center.1 + grow * ((row_y0) - center.1);
+        let scale_world = vscale * grow;
+        let half_w = row_w * scale_world / 2.0;
+        let left_edge = row_world_x - half_w;
+        let right_edge = row_world_x + half_w;
+        let bottom = row_world_y + row_h * scale_world / 2.0;
+        if guide > 0.0 {
+            let color = guide_color.opacity((guide_alpha * guide).clamp(0.0, 1.0));
+            if row.left {
+                stroke_line(window, left_edge - 8.0, bottom + 16.0, left_edge - 8.0, bottom + 16.0 - 32.0 * guide, 1.0, color);
+                stroke_line(window, left_edge - 16.0, bottom + 8.0, left_edge - 16.0 + (row_w + 36.0) * guide, bottom + 8.0, 1.0, color);
+            } else {
+                stroke_line(window, right_edge + 8.0, bottom + 16.0, right_edge + 8.0, bottom + 16.0 - 32.0 * guide, 1.0, color);
+                stroke_line(window, right_edge + 16.0, bottom + 8.0, right_edge + 16.0 - (row_w + 36.0) * guide, bottom + 8.0, 1.0, color);
+            }
+        }
+        let row_opacity = vopacity * stage.fade;
+        let mut cursor = 0.0f32;
+        let row_cx = r0.0;
+        let row_cy = r0.1;
+        for (wi, word) in words.iter().enumerate() {
+            let shape = &shapes[wi];
+            let w = widths[wi];
+            let base_left = row_cx - row_w / 2.0 + 8.0 + cursor;
+            cursor += w + shape.margin;
+            let c0 = (base_left + w / 2.0, row_cy);
+            let pose = eval_word(word, shape, stage.position);
+            let opacity = pose.opacity * row_opacity;
+            if opacity <= 0.002 {
+                continue;
+            }
+            let word_matrix = matrix_about(
+                c0,
+                (c0.0 + pose.x, c0.1 + pose.y),
+                pose.rotate,
+                pose.scale,
+                sf,
+            );
+            let matrix = row_total.compose(word_matrix);
+            if pose.glow > 0.01 {
+                let glow_color = stage
+                    .accent
+                    .opacity((0.85 * pose.glow * opacity).clamp(0.0, 1.0));
+                let glow_line = shape_text(&word.text, f, weight, false, glow_color, window);
+                let radius = f * 0.09;
+                for (dx, dy) in [(-radius, 0.0), (radius, 0.0), (0.0, -radius), (0.0, radius)] {
+                    let halo = TransformationMatrix::unit()
+                        .translate(scaled_point(dx * sf, dy * sf))
+                        .compose(matrix);
+                    paint_shaped(
+                        &glow_line,
+                        base_left,
+                        row_cy - text_h / 2.0,
+                        text_h,
+                        Some(halo),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            let body = shape_text(
+                &word.text,
+                f,
+                weight,
+                false,
+                white((pose.alpha * opacity).clamp(0.0, 1.0)),
+                window,
+            );
+            paint_shaped(
+                &body,
+                base_left,
+                row_cy - text_h / 2.0,
+                text_h,
+                Some(matrix),
+                window,
+                cx,
+            );
+            if stage.sparks {
+                let world_x = center.0 + grow * ((c0.0 + pose.x) - center.0);
+                let world_y = center.1 + grow * ((c0.1 + pose.y) - center.1);
+                paint_sparks(
+                    world_x,
+                    world_y,
+                    w * pose.scale * scale_world,
+                    text_h * pose.scale * scale_world,
+                    pose.since,
+                    shape.last,
+                    word.start.as_millis() as f64,
+                    stage.accent,
+                    window,
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TiltPart {
+    from: usize,
+    to: usize,
+    lean: bool,
+    tail: bool,
+}
+
+/// A line broken into parts for Tilt, as `tiltParts` in
+/// `ui_stage_styles.go` breaks it.
+fn tilt_parts(
+    line: &StageLine,
+    units: &[(usize, usize)],
+    fits: &mut dyn FnMut(&[TiltPart]) -> bool,
+) -> Vec<TiltPart> {
+    if units.is_empty() {
+        return Vec::new();
+    }
+    let seed = line.at.as_millis() as f64 / 1000.0;
+    let chars = words_chars(&line.words) as f32;
+    let score = ((chars as f64 + 4.0).ln() / 24f64.ln())
+        * (line_random(seed, 1.0) as f64 * 0.6 + 0.7)
+        * 0.75;
+    let mut n = 4usize;
+    for (i, at) in [0.45f64, 1.05, 1.7].iter().enumerate() {
+        if score < *at {
+            n = i + 1;
+            break;
+        }
+    }
+    let mut parts: Vec<TiltPart>;
+    loop {
+        parts = split_parts(&line.words, units, n.min(units.len()));
+        let mut lean: Vec<usize> = Vec::new();
+        for i in 0..parts.len() {
+            if line_random(seed, 100.0 + i as f64) < 0.35 {
+                lean.push(i);
+            }
+        }
+        if !lean.is_empty() {
+            let pick = (line_random(seed, 200.0) * lean.len() as f32) as usize;
+            let pick = pick.min(lean.len() - 1);
+            parts[lean[pick]].lean = true;
+        }
+        if n >= 4 || n >= units.len() || fits(&parts) {
+            break;
+        }
+        n += 1;
+    }
+    let k = parts.len();
+    if k > 1 && !parts[k - 1].lean {
+        let last = words_chars(&line.words[parts[k - 1].from..parts[k - 1].to]);
+        let before = words_chars(&line.words[parts[k - 2].from..parts[k - 2].to]);
+        parts[k - 1].tail = last <= 2 && last * 2 <= before;
+    }
+    parts
+}
+
+fn split_parts(words: &[StageWord], units: &[(usize, usize)], n: usize) -> Vec<TiltPart> {
+    let total = words_chars(words) as f32;
+    let mut before = vec![0.0f32; units.len() + 1];
+    for (i, unit) in units.iter().enumerate() {
+        before[i + 1] = before[i] + words_chars(&words[unit.0..unit.1]) as f32;
+    }
+    let mut parts = Vec::with_capacity(n);
+    let mut from = 0usize;
+    for k in 1..n {
+        let mut at: Option<usize> = None;
+        let mut best = 0.0f32;
+        for cut in (from + 1)..=(units.len() - (n - k)) {
+            let mut d = (before[cut] - total * k as f32 / n as f32).abs();
+            if let Some(last_char) = words[units[cut - 1].1 - 1]
+                .text
+                .trim()
+                .chars()
+                .last()
+            {
+                if is_mark(last_char) && !last_char.is_whitespace() {
+                    d -= total * 0.15;
+                }
+            }
+            if at.is_none() || d < best {
+                at = Some(cut);
+                best = d;
+            }
+        }
+        let cut = at.unwrap_or(from + 1);
+        parts.push(TiltPart {
+            from: units[from].0,
+            to: units[cut - 1].1,
+            lean: false,
+            tail: false,
+        });
+        from = cut;
+    }
+    parts.push(TiltPart {
+        from: units[from].0,
+        to: units[units.len() - 1].1,
+        lean: false,
+        tail: false,
+    });
+    parts
+}
+
+const TILT_LEAD: Duration = Duration::from_millis(250);
+
+fn tilt_weight_spacing(part: &TiltPart) -> (FontWeight, f32) {
+    if part.lean {
+        (FontWeight::LIGHT, 0.15)
+    } else {
+        (FontWeight::NORMAL, 0.08)
+    }
+}
+
+fn tilt_text(line: &StageLine, part: &TiltPart) -> String {
+    line.words[part.from..part.to]
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn tilt_part_width(
+    line: &StageLine,
+    part: &TiltPart,
+    size: f32,
+    window: &Window,
+) -> f32 {
+    let (weight, spacing) = tilt_weight_spacing(part);
+    let text = tilt_text(line, part);
+    let base = measure_text(&text, size, weight, part.lean, window);
+    base + text.chars().count() as f32 * size * spacing
+}
+
+/// One line in the stage's Tilt style, 倾诉, as `tiltLine` and
+/// `tiltPartView` in `ui_stage_styles.go` draw it: a few large parts, one
+/// leaning in the accent, their characters fading and swelling in turn.
+fn paint_tilt(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
+    if line.words.is_empty() || stage.width <= 0.0 {
+        return;
+    }
+    let sf = window.scale_factor();
+    let units = stage_unit_spans(&line.words);
+    if units.is_empty() {
+        return;
+    }
+    let mut size = (stage.width * 0.06875).min(90.0);
+    let avail = stage.width * 0.85;
+    let widest = |parts: &[TiltPart], size: f32, window: &Window| -> f32 {
+        parts
+            .iter()
+            .map(|part| tilt_part_width(line, part, size, window))
+            .fold(0.0f32, f32::max)
+    };
+    let parts = tilt_parts(line, &units, &mut |parts| {
+        widest(parts, size, window) <= avail
+    });
+    if parts.is_empty() {
+        return;
+    }
+    let widest_now = widest(&parts, size, window);
+    if widest_now > avail {
+        size *= (avail / widest_now).max(0.5);
+    }
+    let line_dy = -12.0 * (1.0 - stage.fade);
+    let center_x = stage.ox + stage.width / 2.0;
+    let center_y = stage.oy + stage.height / 2.0;
+    let gap = 14.0f32;
+    struct PartLayout {
+        part: TiltPart,
+        row_h: f32,
+        size: f32,
+        center_y: f32,
+    }
+    let mut layouts: Vec<PartLayout> = Vec::new();
+    let mut total_h = 0.0f32;
+    for part in &parts {
+        let mut part_size = size;
+        if part.tail {
+            part_size *= 1.18;
+        }
+        let line_height = if part.lean { 1.25 } else { 1.35 };
+        let row_h = part_size * line_height;
+        layouts.push(PartLayout {
+            part: *part,
+            row_h,
+            size: part_size,
+            center_y: 0.0,
+        });
+        total_h += row_h;
+    }
+    total_h += gap * (layouts.len().saturating_sub(1)) as f32;
+    let mut cursor_y = center_y - total_h / 2.0;
+    for layout in layouts.iter_mut() {
+        layout.center_y = cursor_y + layout.row_h / 2.0;
+        cursor_y += layout.row_h + gap;
+    }
+    let ease2 = |t: f32| -> f32 {
+        let t = clamp01(t);
+        1.0 - (1.0 - t) * (1.0 - t)
+    };
+    for layout in &layouts {
+        let part = layout.part;
+        let words = &line.words[part.from..part.to];
+        if words.is_empty() {
+            continue;
+        }
+        let weight = if part.lean {
+            FontWeight::LIGHT
+        } else {
+            FontWeight::NORMAL
+        };
+        let size = layout.size;
+        let (spacing, gap_w, pulse, stagger) = if part.lean {
+            (0.15f32, 0.35f32, 0.18f32, 0.05f32)
+        } else {
+            (0.08f32, 0.25f32, 0.15f32, 0.04f32)
+        };
+        let since = (stage.position.as_secs_f64()
+            - words[0]
+                .start
+                .saturating_sub(TILT_LEAD)
+                .as_secs_f64()) as f32;
+        let in_amount = if part.lean {
+            ease2(since / 0.6)
+        } else {
+            ease2(since / 0.55)
+        };
+        let row_opacity = (in_amount * stage.fade).clamp(0.0, 1.0);
+        if row_opacity <= 0.002 {
+            continue;
+        }
+        let row_scale = if part.lean { 0.92 + 0.08 * in_amount } else { 1.0 };
+        let row_dy = if part.lean {
+            24.0 * (1.0 - in_amount)
+        } else {
+            20.0 * (1.0 - in_amount)
+        };
+        let row_cy = layout.center_y;
+        let row_h = layout.row_h;
+        let text_top = row_cy - row_h / 2.0;
+        // Characters of the part, one cell each, spaces as gaps.
+        struct Cell {
+            ch: char,
+            word: usize,
+            start: Duration,
+            each: Duration,
+            char_k: usize,
+            first_of_word: bool,
+            last_of_word: bool,
+        }
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut k = 0usize;
+        let mut cursor = 0.0f32;
+        let mut pieces: Vec<(f32, Option<Cell>)> = Vec::new();
+        for (wi, word) in words.iter().enumerate() {
+            let text = word.text.trim_end().to_string();
+            let n = text.chars().count().max(1);
+            let each = word.end.saturating_sub(word.start) / n as u32;
+            let mut i = 0usize;
+            for ch in text.chars() {
+                if ch.is_whitespace() {
+                    pieces.push((size * gap_w, None));
+                    cursor += size * gap_w;
+                    i += 1;
+                    continue;
+                }
+                let start = word.start + each * i as u32;
+                let cell = Cell {
+                    ch,
+                    word: wi,
+                    start,
+                    each,
+                    char_k: k,
+                    first_of_word: i == 0,
+                    last_of_word: wi + 1 == words.len() && i + 1 == n,
+                };
+                cells.push(Cell {
+                    ch,
+                    word: wi,
+                    start,
+                    each,
+                    char_k: k,
+                    first_of_word: i == 0,
+                    last_of_word: wi + 1 == words.len() && i + 1 == n,
+                });
+                let w = measure_text(&ch.to_string(), size, weight, part.lean, window);
+                pieces.push((w, Some(cell)));
+                cursor += w + size * spacing;
+                i += 1;
+                k += 1;
+            }
+            if text != word.text && wi + 1 < words.len() {
+                pieces.push((size * gap_w, None));
+                cursor += size * gap_w;
+            }
+        }
+        let row_w = cursor;
+        let mut x = center_x - row_w / 2.0;
+        for (w, cell) in pieces {
+            let Some(cell) = cell else {
+                x += w;
+                continue;
+            };
+            let c0 = (x + w / 2.0, row_cy);
+            let since_char = since - cell.char_k as f32 * stagger;
+            let shown = ease2(since_char / 0.5);
+            let alpha = (shown * row_opacity).clamp(0.0, 1.0);
+            let start_secs = cell.start.as_secs_f64();
+            let pos_secs = stage.position.as_secs_f64();
+            let each_secs = cell.each.as_secs_f32();
+            let d = each_secs.clamp(0.2, 0.9);
+            let t = (pos_secs - start_secs) as f32;
+            let swell = if t < 0.0 {
+                0.0
+            } else if t <= d {
+                (t / d * std::f32::consts::PI).sin()
+            } else {
+                0.25 * clamp01((t - d) / (d * 1.2))
+            };
+            let char_scale = 1.0 + swell * pulse;
+            let char_y = if part.lean {
+                let base = size / 6.0 * (2.0 - shown);
+                if cell.char_k % 2 == 0 {
+                    -base
+                } else {
+                    base
+                }
+            } else {
+                0.0
+            };
+            if alpha > 0.002 {
+                let color = if part.lean {
+                    stage.accent.opacity(alpha)
+                } else {
+                    white(alpha)
+                };
+                let ch_line = shape_text(&cell.ch.to_string(), size, weight, part.lean, color, window);
+                let line_matrix = matrix_about(
+                    (center_x, row_cy),
+                    (center_x, row_cy + line_dy),
+                    0.0,
+                    1.0,
+                    sf,
+                );
+                let row_matrix = matrix_about(
+                    (center_x, row_cy),
+                    (center_x, row_cy + row_dy),
+                    0.0,
+                    row_scale,
+                    sf,
+                );
+                let char_matrix = matrix_about(
+                    c0,
+                    (c0.0, c0.1 + char_y),
+                    0.0,
+                    char_scale,
+                    sf,
+                );
+                let matrix = line_matrix.compose(row_matrix).compose(char_matrix);
+                let origin_x = c0.0 - w / 2.0;
+                let origin_y = row_cy - row_h / 2.0;
+                paint_shaped(&ch_line, origin_x, origin_y, row_h, Some(matrix), window, cx);
+            }
+            if stage.sparks && cell.first_of_word {
+                let word = &words[cell.word];
+                let since_spark =
+                    (pos_secs - word.start.as_secs_f64()) as f32;
+                let world_x = center_x + row_scale * (c0.0 - center_x);
+                let world_y = row_cy + row_dy + line_dy;
+                paint_sparks(
+                    world_x,
+                    world_y,
+                    w * row_scale,
+                    row_h * row_scale,
+                    since_spark,
+                    cell.last_of_word,
+                    word.start.as_millis() as f64,
+                    stage.accent,
+                    window,
+                );
+            }
+            x += w + size * spacing;
+        }
+    }
+}
+
+/// Three dots breathing through a break, filling as the next line nears, as
+/// `interlude` in `ui_stage.go` draws them.
 fn interlude(position: Duration, from: Duration, to: Duration) -> Div {
     let span = to.saturating_sub(from).as_secs_f32().max(0.1);
     let progress = (position.saturating_sub(from).as_secs_f32() / span).clamp(0., 1.);
-    let dots: Vec<AnyElement> = (0..3)
-        .map(|index| {
-            let lit = (progress * 3. - index as f32).clamp(0., 1.);
-            div()
-                .size(px(16.))
-                .rounded_full()
-                .bg(white(0.2 + 0.7 * lit))
-                .into_any_element()
-        })
-        .collect();
-    h_flex()
+    let breath = 1.0 + 0.12 * (position.as_secs_f32() / 0.42).sin();
+    let drawing = canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let cx = f32::from(area.origin.x) + f32::from(area.size.width) / 2.0;
+            let cy = f32::from(area.origin.y) + f32::from(area.size.height) / 2.0;
+            for index in 0..3 {
+                let lit = (progress * 3.0 - index as f32).clamp(0.0, 1.0);
+                crate::now_playing::fill_circle(
+                    window,
+                    cx + (index as f32 - 1.0) * 34.0,
+                    cy,
+                    8.0 * breath,
+                    white(0.2 + 0.7 * lit),
+                );
+            }
+        },
+    )
+    .absolute()
+    .top(px(0.))
+    .left(px(0.))
+    .size_full();
+    div()
+        .relative()
         .flex_1()
+        .min_h_0()
         .w_full()
-        .items_center()
-        .justify_center()
-        .gap(px(18.))
-        .children(dots)
+        .child(drawing)
 }
 
 /// The slim bar along the foot of the stage: what plays, where it is, and the

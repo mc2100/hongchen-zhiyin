@@ -416,7 +416,7 @@ pub fn stations(
             .filter(|url| !url.is_empty())
     };
     let artwork: AnyElement = match cover_url {
-        Some(url) => img(crate::artwork(url, 600))
+        Some(url) => img(crate::artwork(url, 480))
             .size(px(232.))
             .rounded(px(16.))
             .into_any_element(),
@@ -733,7 +733,7 @@ pub fn show(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(crate::artwork(url, 600))
+        Some(url) => img(crate::artwork(url, 480))
             .size_full()
             .rounded(px(14.))
             .into_any_element(),
@@ -1404,7 +1404,7 @@ fn detail_header(
     theme: &Theme,
 ) -> AnyElement {
     let artwork = match image {
-        Some(url) if !url.is_empty() => img(crate::artwork(url, 600))
+        Some(url) if !url.is_empty() => img(crate::artwork(url, 480))
             .size_full()
             .when(round, |picture| picture.rounded_full())
             .when(!round, |picture| picture.rounded(px(14.)))
