@@ -1528,12 +1528,13 @@ fn section_view(
             .playlists
             .iter()
             .map(|playlist| {
+                let image = AppView::playlist_cover_of(playlist);
                 clickable(
                     format!("playlist-{}", playlist.id),
                     Route::Playlist(playlist.id.clone()),
                     card(
                         &playlist.id,
-                        playlist.image_url.as_deref(),
+                        image.as_deref(),
                         &playlist.name,
                         playlist.owner.as_deref(),
                         size,

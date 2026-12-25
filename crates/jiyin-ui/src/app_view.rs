@@ -307,6 +307,10 @@ pub struct AppView {
     pub(crate) station_at: usize,
     /// The playlists the source has, which the sidebar lists.
     pub(crate) playlists: Vec<Playlist>,
+    /// Covers picked from a playlist's own songs for playlists whose source
+    /// gave none, by `source:id`; remembered for the session so the sidebar
+    /// and the page agree on the same one.
+    pub(crate) playlist_covers: HashMap<String, String>,
     pub(crate) mine_collapsed: bool,
     pub(crate) saved_collapsed: bool,
     /// The playlists each source lists, by source ID, as `mine` and `saved`
@@ -557,6 +561,8 @@ impl AppView {
         let saved_session = restore_session(&player, &session_path);
         let settings = Settings::load(&data_dir);
         crate::artwork::init(data_dir.join("artwork"));
+        crate::artwork::set_scale(settings.cover_scale);
+        jiyin_plugin::set_github_mirror(settings.github_mirror.clone());
         crate::artwork::set_sources(&sources, &settings.disabled_plugins);
         let lang = settings.language.resolved(system_language);
         jiyin_plugin::set_language(lang.plugin_code());
@@ -742,6 +748,11 @@ impl AppView {
             let mut drawn: Option<(u64, bool, i32, bool, bool, String, bool)> = None;
             let mut interval = Duration::from_millis(250);
             let mut art_seen = crate::artwork::generation();
+            // Whether the stage made its rendering caches; they are dropped
+            // as soon as the stage leaves the screen or the window minimizes.
+            let mut stage_live = false;
+            let mut np_live = false;
+            let mut hidden_cleared = false;
             loop {
                 cx.background_executor().timer(interval).await;
                 let alive = this.update(cx, |view, cx| {
@@ -771,7 +782,15 @@ impl AppView {
                     }
                     if !view.window_visible {
                         // Nothing this loop does can reach a screen: wait
-                        // until the window is shown again.
+                        // until the window is shown again. The stage and the
+                        // soft layers let go of what they cached, keeping only
+                        // the player itself running.
+                        if !hidden_cleared {
+                            hidden_cleared = true;
+                            stage_live = false;
+                            now_playing::release_stage_resources();
+                            crate::sprites::clear_caches();
+                        }
                         interval = if agent_pending || view.agents.is_some() {
                             Duration::from_millis(50)
                         } else {
@@ -779,6 +798,7 @@ impl AppView {
                         };
                         return;
                     }
+                    hidden_cleared = false;
                     for failure in view.player.take_failures() {
                         view.playback_failed(failure, cx);
                     }
@@ -890,14 +910,39 @@ impl AppView {
                     // Words springing in or glowing on the stage get every
                     // frame; the rest of its drift and the words filling in
                     // on the lyrics pane can do with 30 or 20 frames a second.
+                    // While the stage shows it is rendered at full quality and full
+                    // frame rate, every frame the window can paint; once it is
+                    // left, its caches are let go and nothing of it is kept.
+                    if now_playing {
+                        np_live = true;
+                    } else if np_live {
+                        // Now Playing is gone: drop the stage and the soft
+                        // layers it made, keeping none of it once it's closed.
+                        np_live = false;
+                        stage_live = false;
+                        now_playing::release_stage_resources();
+                        crate::sprites::clear_caches();
+                    }
+                    if stage_pane && !stage_live {
+                        stage_live = true;
+                    } else if !stage_pane && stage_live {
+                        stage_live = false;
+                        now_playing::release_stage_resources();
+                    }
                     let stage_fast_anim = stage_pane && stage_fast(&snapshot);
+                    let stage_hq = stage_pane && snapshot.playing && !cx.reduce_motion();
                     let live_anim = snapshot.playing
                         && (now_playing
                             || view.settings.smoke
                             || view.settings.player_style != PlayerStyle::Cover
                             || daily_spinning
                             || bars_active);
-                    interval = if burst_active || backdrop_fading || stage_fast_anim || lyric_sliding {
+                    interval = if burst_active
+                        || backdrop_fading
+                        || stage_fast_anim
+                        || stage_hq
+                        || lyric_sliding
+                    {
                         Duration::from_millis(16)
                     } else if lyrics_pane && snapshot.playing {
                         Duration::from_millis(33)
@@ -1062,6 +1107,7 @@ impl AppView {
             radio_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
             station_at: 0,
             playlists: Vec::new(),
+            playlist_covers: HashMap::new(),
             mine_collapsed: false,
             saved_collapsed: false,
             source_playlists: ListsCache::default(),
@@ -2991,6 +3037,88 @@ impl AppView {
             self.settings.volume = volume;
             self.settings.save();
         }
+        cx.notify();
+    }
+
+    /// A cover for a playlist that came without one, picked from the covers of
+    /// the songs it holds. The pick is steady for a playlist (it comes from
+    /// its id) so the picture doesn't change from one frame or visit to the
+    /// next.
+    pub(crate) fn playlist_cover_of(playlist: &Playlist) -> Option<String> {
+        let mut hash: u64 = 1469598103934665603;
+        for byte in playlist.id.bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(1099511628211);
+        }
+        let covers: Vec<&str> = playlist
+            .tracks
+            .iter()
+            .filter_map(|track| track.album.image_url.as_deref())
+            .filter(|url| !url.is_empty())
+            .collect();
+        if covers.is_empty() {
+            return None;
+        }
+        Some(covers[(hash as usize) % covers.len()].to_string())
+    }
+
+    /// The cover for `playlist`: its own when it has one, than a song's it
+    /// picked and remembered.
+    pub(crate) fn playlist_cover(&self, playlist: &Playlist) -> Option<String> {
+        if let Some(url) = playlist.image_url.as_deref().filter(|url| !url.is_empty()) {
+            return Some(url.to_string());
+        }
+        let source = self.infos.get(self.active).map(|info| info.id.as_str()).unwrap_or("");
+        if let Some(found) = self.playlist_covers.get(&format!("{source}:{}", playlist.id)) {
+            return Some(found.clone());
+        }
+        Self::playlist_cover_of(playlist)
+    }
+
+    /// Remembers the cover picked for the playlist showing now, when it had
+    /// none of its own, so its sidebar row shows the same picture.
+    fn remember_playlist_cover(&mut self) {
+        let Some(PageData::Playlist(page)) = &self.page else {
+            return;
+        };
+        if page.image_url.as_deref().is_some_and(|url| !url.is_empty()) {
+            return;
+        }
+        let Some(cover) = Self::playlist_cover_of(page) else {
+            return;
+        };
+        let source = self.infos.get(self.active).map(|info| info.id.clone()).unwrap_or_default();
+        self.playlist_covers.insert(format!("{source}:{}", page.id), cover.clone());
+        for item in self.playlists.iter_mut() {
+            if item.id == page.id && item.image_url.as_deref().map_or(true, |url| url.is_empty()) {
+                item.image_url = Some(cover.clone());
+            }
+        }
+    }
+
+    /// Takes the percentage covers are asked for at, keeps it, and asks for
+    /// the covers on screen at the new size.
+    pub(crate) fn set_cover_scale(&mut self, percent: u32, cx: &mut Context<Self>) {
+        let percent = crate::settings::clamp_cover_scale(percent);
+        if self.settings.cover_scale == percent {
+            return;
+        }
+        self.settings.cover_scale = percent;
+        self.settings.save();
+        crate::artwork::set_scale(percent);
+        cx.notify();
+    }
+
+    /// Takes where GitHub downloads go, keeps it, and uses it from the next
+    /// download on.
+    pub(crate) fn set_github_mirror(&mut self, mode: String, cx: &mut Context<Self>) {
+        let mode = mode.trim().to_string();
+        if self.settings.github_mirror == mode {
+            return;
+        }
+        self.settings.github_mirror = mode.clone();
+        self.settings.save();
+        jiyin_plugin::set_github_mirror(mode);
         cx.notify();
     }
 
@@ -6002,6 +6130,7 @@ impl AppView {
             self.loading = false;
             self.error.clear();
             self.page = Some(data);
+            self.remember_playlist_cover();
             self.ask_page_likes(cx);
             if self.page_cache.is_due(&key, Instant::now()) {
                 self.start_refresh(key, cx);
@@ -6075,6 +6204,7 @@ impl AppView {
                             view.loading = false;
                             view.error.clear();
                             view.page = Some(page);
+                            view.remember_playlist_cover();
                             if let Some(needs) = view.needs_setup.get_mut(view.active) {
                                 *needs = false;
                             }
@@ -6169,6 +6299,7 @@ impl AppView {
                 view.loading = false;
                 view.error.clear();
                 view.page = Some(data);
+                view.remember_playlist_cover();
                 if let Some(needs) = view.needs_setup.get_mut(view.active) {
                     *needs = false;
                 }

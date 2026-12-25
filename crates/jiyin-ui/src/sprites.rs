@@ -67,13 +67,25 @@ pub(crate) fn glow(color: Hsla) -> ImageSource {
     colored(color, 3, &GLOW)
 }
 
+/// Drops every soft gradient made so far, so a minimized window keeps none of
+/// their GPU images while it sits in the taskbar; they are made again if
+/// they are needed once the window is shown.
+pub(crate) fn clear_caches() {
+    COLORED_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.is_empty() {
+            cache.clear();
+            cache.shrink_to_fit();
+        }
+    });
+    GLARE_SOURCE.with(|slot| {
+        slot.borrow_mut().take();
+    });
+}
+
 fn colored(color: Hsla, kind: u8, stops: &[(f32, f32)]) -> ImageSource {
     let (r, g, b) = rgb_of(color);
-    thread_local! {
-        static CACHE: RefCell<HashMap<(u8, u8, u8, u8), ImageSource>> =
-            RefCell::new(HashMap::new());
-    }
-    CACHE.with(|cache| {
+    COLORED_CACHE.with(|cache| {
         cache
             .borrow_mut()
             .entry((kind, r, g, b))
@@ -98,9 +110,6 @@ pub(crate) fn glare() -> ImageSource {
         (0.78, 0.10),
         (1.0, 0.0),
     ];
-    thread_local! {
-        static GLARE_SOURCE: RefCell<Option<ImageSource>> = const { RefCell::new(None) };
-    }
     GLARE_SOURCE.with(|slot| {
         slot.borrow_mut()
             .get_or_insert_with(|| {
@@ -111,4 +120,10 @@ pub(crate) fn glare() -> ImageSource {
             })
             .clone()
     })
+}
+
+thread_local! {
+    static COLORED_CACHE: RefCell<HashMap<(u8, u8, u8, u8), ImageSource>> =
+        RefCell::new(HashMap::new());
+    static GLARE_SOURCE: RefCell<Option<ImageSource>> = const { RefCell::new(None) };
 }

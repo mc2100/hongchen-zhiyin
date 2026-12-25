@@ -1030,11 +1030,18 @@ fn native_fetch(
             request_headers.entry(name).or_insert(value);
         }
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout(timeout)
-        .user_agent("jiyin")
-        .build();
-    let mut request = agent.request(method, url);
+    // One shared client keeps its connection pool and TLS sessions alive
+    // between requests: a search page or a song fragment costs no new
+    // handshake when the host already talked to the same server. Each request
+    // still carries its own overall timeout.
+    static HTTP: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let agent = HTTP.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .user_agent("jiyin")
+            .build()
+    });
+    let mut request = agent.request(method, url).timeout(timeout);
     for (name, value) in &request_headers {
         request = request.set(name, value);
     }

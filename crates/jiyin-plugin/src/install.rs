@@ -471,17 +471,16 @@ fn download_repo(repo: &str) -> Result<(Vec<u8>, String), InstallError> {
     if let Some(token) = &token {
         request = request.set("Authorization", &format!("Bearer {token}"));
     }
-    let (version, zip_url) = match request.call() {
+    let (version, kind) = match request.call() {
         Ok(release) => {
             #[derive(Deserialize)]
             struct Release {
                 tag_name: String,
-                zipball_url: String,
             }
             let release: Release = release
                 .into_json()
                 .map_err(|e| InstallError::Message(format!("GitHub's answer: {e}")))?;
-            (release.tag_name, release.zipball_url)
+            (release.tag_name, "tags")
         }
         Err(ureq::Error::Status(404, _)) => {
             // No release: the latest commit of the default branch.
@@ -501,32 +500,45 @@ fn download_repo(repo: &str) -> Result<(Vec<u8>, String), InstallError> {
             let repo_info: Repo = body
                 .into_json()
                 .map_err(|e| InstallError::Message(format!("GitHub's answer: {e}")))?;
-            let url = format!(
-                "https://codeload.github.com/{repo}/zip/refs/heads/{}",
-                repo_info.default_branch
-            );
-            (repo_info.default_branch, url)
+            (repo_info.default_branch, "heads")
         }
         Err(ureq::Error::Status(status, _)) => {
             return Err(InstallError::Message(format!("GitHub answered {status}")))
         }
         Err(err) => return Err(InstallError::Message(format!("GitHub is unreachable: {err}"))),
     };
-    let mut request = agent.get(&zip_url);
-    if let Some(token) = &token {
-        if zip_url.starts_with("https://api.github.com/") {
-            request = request.set("Authorization", &format!("Bearer {token}"));
+    // GitHub's own archive address, which mirrors can proxy as well as GitHub
+    // can serve; each address in the chosen channel is tried in turn, so a
+    // slow or unreachable mirror falls through to the next and then GitHub.
+    let archive_url = format!("https://github.com/{repo}/archive/refs/{kind}/{version}.zip");
+    let candidates = crate::community::github_download_urls(&archive_url);
+    let mut last_error = String::new();
+    for candidate in candidates {
+        let response = match agent.get(&candidate).call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, response)) => {
+                last_error = format!("GitHub answered {status}");
+                let _ = status;
+                let _ = response;
+                continue;
+            }
+            Err(err) => {
+                last_error = format!("the download failed: {err}");
+                continue;
+            }
+        };
+        let mut out = Vec::new();
+        match response.into_reader().take(MAX_ARCHIVE).read_to_end(&mut out) {
+            Ok(_) if !out.is_empty() => return Ok((out, version)),
+            Ok(_) => last_error = "the download was empty".to_string(),
+            Err(err) => last_error = format!("the download failed: {err}"),
         }
     }
-    let response = request
-        .call()
-        .map_err(|e| InstallError::Message(format!("the download failed: {e}")))?;
-    let mut out = Vec::new();
-    response
-        .into_reader()
-        .take(MAX_ARCHIVE)
-        .read_to_end(&mut out)?;
-    Ok((out, version))
+    Err(InstallError::Message(if last_error.is_empty() {
+        "the download failed".into()
+    } else {
+        last_error
+    }))
 }
 
 #[cfg(test)]

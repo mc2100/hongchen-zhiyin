@@ -337,6 +337,16 @@ pub struct Settings {
     /// `GrowFromCover` in `settings.go` keeps it.
     #[serde(rename = "growFromCover", default)]
     pub grow_from_cover: bool,
+    /// The share, in percent, of a cover's shown size covers are asked for
+    /// at: 100 keeps what the layout asks for, 50 fetches and decodes half as
+    /// wide pictures, saving memory and network.
+    #[serde(rename = "coverScale", default = "default_cover_scale")]
+    pub cover_scale: u32,
+    /// Where GitHub downloads go: empty tries built-in mirrors first and
+    /// falls back to GitHub; `direct` uses GitHub only; anything else is a
+    /// mirror prefix put in front of the address.
+    #[serde(rename = "githubMirror", default, skip_serializing_if = "String::is_empty")]
+    pub github_mirror: String,
     /// Whether coding agents may use the app over MCP, as `Agents` in
     /// `settings.go` keeps it.
     #[serde(rename = "agents", default, skip_serializing_if = "is_false")]
@@ -400,6 +410,8 @@ impl Default for Settings {
             smoke: false,
             fog_backdrop: false,
             grow_from_cover: false,
+            cover_scale: 100,
+            github_mirror: String::new(),
             agents: false,
             plugins_checked: None,
             plugin_updates: HashMap::new(),
@@ -414,6 +426,15 @@ impl Default for Settings {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_cover_scale() -> u32 {
+    100
+}
+
+/// Keeps a cover quality percentage sensible: from 10% to 200%.
+pub fn clamp_cover_scale(percent: u32) -> u32 {
+    percent.clamp(10, 200)
 }
 
 fn is_true(value: &bool) -> bool {

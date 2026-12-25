@@ -1107,7 +1107,7 @@ fn playlist_list(
         let hover = theme.secondary;
         let id = SharedString::from(format!("playlist-{id}-{}", playlist.id));
         let name = playlist.name.clone();
-        let image = playlist.image_url.clone();
+        let image = view.playlist_cover(playlist);
         let menu: Option<
             Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
         > = if playlist.mine && !playlist.fixed && (can_rename || can_delete) {

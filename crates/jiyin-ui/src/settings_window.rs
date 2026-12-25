@@ -82,6 +82,8 @@ enum AppSettingKind {
     Normalize,
     Cache,
     ClearCache,
+    CoverScale,
+    GithubMirror,
     Smoke,
     FogBackdrop,
     GrowFromCover,
@@ -130,6 +132,12 @@ pub struct SettingsWindow {
     agent_reading: bool,
     /// When the Agents page was last read, so it reads again as it opens.
     agent_read_at: Option<std::time::Instant>,
+    /// A typed cover percentage, used with Enter or when leaving the field.
+    cover_input: Entity<InputState>,
+    _cover_input: Subscription,
+    /// A typed GitHub mirror prefix, used with Enter or when leaving the field.
+    mirror_input: Entity<InputState>,
+    _mirror_input: Subscription,
 }
 
 /// What a settings page's scroll belongs to, as the content key in
@@ -141,7 +149,14 @@ fn scroll_key(page: usize, query: &str) -> (usize, String) {
 impl SettingsWindow {
     pub fn new(app: Entity<AppView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let observed = cx.observe(&app, |_, _, cx| cx.notify());
-        let lang = app.read(cx).lang;
+        let (lang, cover_scale, mirror) = {
+            let app = app.read(cx);
+            (
+                app.lang,
+                app.settings.cover_scale,
+                app.settings.github_mirror.clone(),
+            )
+        };
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr(lang, "Search"))
         });
@@ -151,6 +166,47 @@ impl SettingsWindow {
             |_, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
+                }
+            },
+        );
+        let custom_mirror = !mirror.is_empty() && mirror != "direct";
+        let cover_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::tr(lang, "Custom"))
+                .default_value(cover_scale.to_string())
+        });
+        let cover_sub = cx.subscribe_in(
+            &cover_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::Focus => {
+                        input.update(cx, |state, cx| state.select_all(window, cx));
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.commit_cover_input(input, window, cx);
+                    }
+                    _ => {}
+                }
+            },
+        );
+        let mirror_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://mirror.example/")
+                .default_value(if custom_mirror { mirror.clone() } else { String::new() })
+        });
+        let mirror_sub = cx.subscribe_in(
+            &mirror_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::Focus => {
+                        input.update(cx, |state, cx| state.select_all(window, cx));
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.commit_mirror_input(input, window, cx);
+                    }
+                    _ => {}
                 }
             },
         );
@@ -170,6 +226,61 @@ impl SettingsWindow {
             agent_setups: std::collections::HashMap::new(),
             agent_reading: false,
             agent_read_at: None,
+            cover_input,
+            _cover_input: cover_sub,
+            mirror_input,
+            _mirror_input: mirror_sub,
+        }
+    }
+
+    /// Uses what was typed into the cover field: a percentage from 10 to 200,
+    /// ignoring anything else; text is put back to what is in force.
+    fn commit_cover_input(
+        &mut self,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = input.read(cx).value().to_string();
+        let trimmed = raw.trim().trim_end_matches('%').trim();
+        if let Ok(percent) = trimmed.parse::<u32>() {
+            let percent = crate::settings::clamp_cover_scale(percent);
+            let app = self.app.clone();
+            app.update(cx, |view, cx| view.set_cover_scale(percent, cx));
+            if percent.to_string() != raw {
+                input.update(cx, |state, cx| {
+                    state.set_value(percent.to_string(), window, cx)
+                });
+            }
+        }
+    }
+
+    /// Uses what was typed into the mirror field: an http(s) prefix, `direct`,
+    /// or nothing for automatic; text is put back to what is in force.
+    fn commit_mirror_input(
+        &mut self,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = input.read(cx).value().to_string();
+        let trimmed = raw.trim();
+        let wanted = if trimmed.is_empty() || trimmed == "auto" {
+            String::new()
+        } else if trimmed.eq_ignore_ascii_case("direct") {
+            "direct".to_string()
+        } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed.to_string()
+        } else {
+            let current = self.app.read(cx).settings.github_mirror.clone();
+            let app = self.app.clone();
+            app.update(cx, |view, cx| view.set_github_mirror(current, cx));
+            return;
+        };
+        let app = self.app.clone();
+        app.update(cx, |view, cx| view.set_github_mirror(wanted.clone(), cx));
+        if raw != wanted {
+            input.update(cx, |state, cx| state.set_value(wanted, window, cx));
         }
     }
 
@@ -303,6 +414,15 @@ impl SettingsWindow {
                     )
                     .to_string(),
                 },
+                AppRow {
+                    kind: AppSettingKind::GithubMirror,
+                    label: i18n::tr(lang, "GitHub Download Channel").to_string(),
+                    detail: i18n::tr(
+                        lang,
+                        "Where plugins and updates are downloaded from GitHub; a custom mirror is a prefix put before the address.",
+                    )
+                    .to_string(),
+                },
             ],
             PageKind::Playback => {
                 let mut rows = vec![AppRow {
@@ -343,6 +463,15 @@ impl SettingsWindow {
                     kind: AppSettingKind::Cache,
                     label: i18n::tr(lang, "Song Cache").to_string(),
                     detail: i18n::cache_help(lang, app.cache_used),
+                },
+                AppRow {
+                    kind: AppSettingKind::CoverScale,
+                    label: i18n::tr(lang, "Cover Resolution").to_string(),
+                    detail: i18n::tr(
+                        lang,
+                        "How sharp covers load, as a share of the size they show at; lower saves network, memory and GPU. Type any percentage from 10 to 200.",
+                    )
+                    .to_string(),
                 },
                 AppRow {
                     kind: AppSettingKind::ClearCache,
@@ -1228,6 +1357,8 @@ impl SettingsWindow {
             update_downloads,
             checking_updates,
             agents_on,
+            cover_scale,
+            github_mirror,
         ) = {
             let app = self.app.read(cx);
             (
@@ -1246,6 +1377,8 @@ impl SettingsWindow {
                 app.settings.update_downloads,
                 matches!(app.update_state, crate::updates::UpdateState::Checking),
                 app.settings.agents,
+                app.settings.cover_scale,
+                app.settings.github_mirror.clone(),
             )
         };
         match kind {
@@ -1273,6 +1406,59 @@ impl SettingsWindow {
                     })
                     .collect();
                 h_flex().gap(px(8.)).children(choices).into_any_element()
+            }
+            AppSettingKind::GithubMirror => {
+                let auto = github_mirror.is_empty();
+                let direct = github_mirror == "direct";
+                let custom = !auto && !direct;
+                let mode_button = |id: &'static str, label: String, selected: bool, want: String| {
+                    let app = self.app.clone();
+                    let input = self.mirror_input.clone();
+                    Button::new(id)
+                        .label(label)
+                        .when(selected, |button| button.primary())
+                        .when(!selected, |button| button.ghost())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            app.update(cx, |view, cx| view.set_github_mirror(want.clone(), cx));
+                            if want.is_empty() || want == "direct" {
+                                input.update(cx, |state, cx| state.set_value("", window, cx));
+                            }
+                        }))
+                        .into_any_element()
+                };
+                let custom_input = self.mirror_input.clone();
+                let custom_button = Button::new("settings-mirror-custom")
+                    .label(i18n::tr(lang, "Custom"))
+                    .when(custom, |button| button.primary())
+                    .when(!custom, |button| button.ghost())
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        custom_input.update(cx, |state, cx| state.focus(window, cx));
+                    }))
+                    .into_any_element();
+                let buttons = vec![
+                    mode_button(
+                        "settings-mirror-auto",
+                        i18n::tr(lang, "Auto").to_string(),
+                        auto,
+                        String::new(),
+                    ),
+                    mode_button(
+                        "settings-mirror-direct",
+                        i18n::tr(lang, "Direct").to_string(),
+                        direct,
+                        "direct".to_string(),
+                    ),
+                    custom_button,
+                ];
+                let field = Input::new(&self.mirror_input)
+                    .w(px(260.))
+                    .into_any_element();
+                v_flex()
+                    .gap(px(6.))
+                    .items_end()
+                    .child(h_flex().gap(px(8.)).items_center().children(buttons))
+                    .child(field)
+                    .into_any_element()
             }
             AppSettingKind::Quality => {
                 let choices: Vec<AnyElement> = Quality::ALL
@@ -1345,6 +1531,47 @@ impl SettingsWindow {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         app.update(cx, |view, cx| view.clear_cache(cx));
                     }))
+                    .into_any_element()
+            }
+            AppSettingKind::CoverScale => {
+                let mut choices: Vec<AnyElement> = Vec::new();
+                for preset in [100u32, 80, 50, 30] {
+                    let selected = cover_scale == preset;
+                    let app = self.app.clone();
+                    let input = self.cover_input.clone();
+                    choices.push(
+                        Button::new(SharedString::from(format!("settings-cover-{preset}")))
+                            .label(format!("{preset}%"))
+                            .when(selected, |button| button.primary())
+                            .when(!selected, |button| button.ghost())
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                app.update(cx, |view, cx| view.set_cover_scale(preset, cx));
+                                input.update(cx, |state, cx| {
+                                    state.set_value(preset.to_string(), window, cx)
+                                });
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                let field = Input::new(&self.cover_input)
+                    .w(px(76.))
+                    .into_any_element();
+                v_flex()
+                    .gap(px(6.))
+                    .items_end()
+                    .child(h_flex().gap(px(8.)).items_center().children(choices))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(field)
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.muted_foreground)
+                                    .child("%"),
+                            ),
+                    )
                     .into_any_element()
             }
             AppSettingKind::Smoke => {

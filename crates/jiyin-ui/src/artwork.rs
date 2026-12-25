@@ -24,11 +24,45 @@ const MAX_FETCH: u64 = 64 << 20;
 /// the cache bounded as `artLimit` in `artwork.go` keeps the covers in memory.
 const MAX_CACHE: u64 = 128 << 20;
 
+/// The share, in percent, of its shown size a cover is asked for at. One
+/// hundred keeps the sizes the layout asks for; lower values fetch and decode
+/// smaller pictures, saving network, GPU memory and decode time on the UI.
+static COVER_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+/// Sets the cover quality percentage, clamped to a sensible range, and makes
+/// covers already asked for at another size come in at the new one.
+pub(crate) fn set_scale(percent: u32) {
+    let percent = crate::settings::clamp_cover_scale(percent);
+    let old = COVER_SCALE.swap(percent, Ordering::AcqRel);
+    if old == percent {
+        return;
+    }
+    if let Some(art) = ART.get() {
+        if let Ok(mut failed) = art.failed.lock() {
+            failed.clear();
+        }
+        art.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// The cover quality percentage in force.
+pub(crate) fn scale() -> u32 {
+    COVER_SCALE.load(Ordering::Acquire)
+}
+
+/// The pixel size to ask a cover shown `size` across for, after the
+/// listener's quality percentage is applied.
+fn scaled_size(size: u32) -> u32 {
+    let base = if size == 0 { PLACEHOLDER_SIZE } else { size };
+    let scaled = (base as f32 * scale() as f32 / 100.0).round() as u32;
+    scaled.clamp(24, 2048)
+}
+
 /// The URL to fetch the picture at `url` with to show it `size` pixels
 /// across, as `SizedImage` in `fetch.go` does: its `{size}` placeholder,
 /// as a source gives it or escaped, filled in, else the URL itself.
 pub(crate) fn sized_url(url: &str, size: u32) -> String {
-    let size = if size == 0 { PLACEHOLDER_SIZE } else { size };
+    let size = scaled_size(size);
     if !url.contains("size") {
         return url.to_string();
     }
@@ -250,7 +284,7 @@ struct FetchJob {
 }
 
 /// How many covers are brought in at a time.
-const FETCH_WORKERS: usize = 3;
+const FETCH_WORKERS: usize = 6;
 
 struct Pool {
     queue: Arc<(Mutex<std::collections::VecDeque<FetchJob>>, std::sync::Condvar)>,
@@ -324,7 +358,8 @@ fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
             .redirects(0)
-            .timeout(Duration::from_secs(30))
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(Duration::from_secs(25))
             .build()
     })
 }

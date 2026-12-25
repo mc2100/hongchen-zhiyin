@@ -4,6 +4,67 @@
 use serde::Deserialize;
 use std::time::Duration;
 
+/// Where GitHub downloads go, as the listener chose in the settings: empty
+/// tries built-in mirrors first and falls back to GitHub, `direct` uses GitHub
+/// only, and anything else is a mirror prefix put in front of the address.
+static GITHUB_MIRROR: std::sync::OnceLock<std::sync::RwLock<String>> =
+    std::sync::OnceLock::new();
+
+/// Sets the GitHub download channel.
+pub fn set_github_mirror(mode: String) {
+    let lock = GITHUB_MIRROR.get_or_init(|| std::sync::RwLock::new(String::new()));
+    if let Ok(mut current) = lock.write() {
+        *current = mode.trim().to_string();
+    }
+}
+
+/// The channel in force.
+pub fn github_mirror() -> String {
+    GITHUB_MIRROR
+        .get()
+        .and_then(|lock| lock.read().ok().map(|value| value.clone()))
+        .unwrap_or_default()
+}
+
+/// Mirrors tried before GitHub itself when the channel is automatic. They
+/// proxy GitHub's own addresses, so no credentials are ever sent to them.
+const BUILTIN_MIRRORS: [&str; 3] = [
+    "https://ghfast.top/",
+    "https://gh-proxy.com/",
+    "https://ghproxy.net/",
+];
+
+/// The addresses to try for a GitHub download at `url`, in order: the
+/// listener's mirror or the built-in ones first, then GitHub itself, as the
+/// channel chooses. A URL that is not GitHub's is returned unchanged.
+pub fn github_download_urls(url: &str) -> Vec<String> {
+    if !url.contains("github.com/") && !url.contains("githubusercontent.com/") {
+        return vec![url.to_string()];
+    }
+    let mode = github_mirror();
+    let mut urls: Vec<String> = Vec::new();
+    let mut push = |candidate: String| {
+        if !urls.contains(&candidate) {
+            urls.push(candidate);
+        }
+    };
+    match mode.as_str() {
+        "direct" => push(url.to_string()),
+        "" => {
+            for mirror in BUILTIN_MIRRORS {
+                push(format!("{mirror}{url}"));
+            }
+            push(url.to_string());
+        }
+        prefix => {
+            let prefix = prefix.trim_end_matches('/');
+            push(format!("{prefix}/{url}"));
+            push(url.to_string());
+        }
+    }
+    urls
+}
+
 /// The topic on GitHub that the README asks plugins to have.
 pub const TOPIC: &str = "mygo-music-plugin";
 

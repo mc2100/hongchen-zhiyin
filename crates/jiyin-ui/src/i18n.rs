@@ -243,6 +243,17 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         }
         "Cache" => "缓存",
         "Song Cache" => "歌曲缓存",
+        "Cover Resolution" => "封面清晰度",
+        "How sharp covers load, as a share of the size they show at; lower saves network, memory and GPU. Type any percentage from 10 to 200." => {
+            "按封面显示尺寸的比例加载；越低越省流量、内存与显卡，也可输入 10 到 200 的任意百分比"
+        }
+        "GitHub Download Channel" => "GitHub 下载通道",
+        "Where plugins and updates are downloaded from GitHub; a custom mirror is a prefix put before the address." => {
+            "插件与更新从 GitHub 下载时使用的线路；自定义填写拼在下载地址前的镜像前缀"
+        }
+        "Auto" => "自动",
+        "Direct" => "直连",
+        "Custom" => "自定义",
         "Clear the Cache" => "清除缓存",
         "Delete all the songs kept here" => "删除保存在本机的全部歌曲",
         "Clear" => "清除",

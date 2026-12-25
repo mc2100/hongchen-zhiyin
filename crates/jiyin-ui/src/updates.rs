@@ -116,19 +116,52 @@ pub(crate) fn download(release: &Release, dir: &Path) -> Result<PathBuf, String>
     let part = dir.join(format!("{name}.part"));
     let target = dir.join(&name);
     let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
         .user_agent("jiyin")
         .build();
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|error| format!("the download failed: {error}"))?;
-    let mut file = std::fs::File::create(&part).map_err(|error| error.to_string())?;
-    std::io::copy(&mut response.into_reader(), &mut file).map_err(|error| error.to_string())?;
-    file.flush().map_err(|error| error.to_string())?;
-    drop(file);
-    std::fs::rename(&part, &target).map_err(|error| error.to_string())?;
-    Ok(target)
+    let mut failure = String::new();
+    for candidate in jiyin_plugin::github_download_urls(url) {
+        let response = match agent.get(&candidate).call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, _)) => {
+                failure = format!("the download failed: GitHub answered {status}");
+                continue;
+            }
+            Err(error) => {
+                failure = format!("the download failed: {error}");
+                continue;
+            }
+        };
+        let mut file = match std::fs::File::create(&part) {
+            Ok(file) => file,
+            Err(error) => return Err(error.to_string()),
+        };
+        let copied = std::io::copy(&mut response.into_reader(), &mut file);
+        drop(file);
+        match copied {
+            Ok(0) => {
+                failure = "the download was empty".to_string();
+                let _ = std::fs::remove_file(&part);
+            }
+            Ok(_) => {
+                let flush = std::fs::OpenOptions::new().write(true).open(&part).and_then(|mut f| f.flush());
+                if let Err(error) = flush {
+                    return Err(error.to_string());
+                }
+                return std::fs::rename(&part, &target).map(|_| target).map_err(|error| error.to_string());
+            }
+            Err(error) => {
+                failure = format!("the download failed: {error}");
+                let _ = std::fs::remove_file(&part);
+            }
+        }
+    }
+    Err(if failure.is_empty() {
+        "the download failed".into()
+    } else {
+        failure
+    })
 }
 
 /// What a downloaded update waiting to take effect is: its version and where

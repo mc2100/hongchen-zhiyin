@@ -3010,15 +3010,54 @@ fn shape_text(
         .shape_line(text.to_string().into(), px(size), &[run], None)
 }
 
-fn measure_text(text: &str, size: f32, weight: FontWeight, italic: bool, window: &Window) -> f32 {
-    if text.is_empty() {
-        return 0.0;
+/// Rasterizing stage glyphs at a larger size and drawing them back down
+    /// through the same transform keeps words crisp at their biggest, gliding
+    /// poses instead of blurring when a word swells up on screen. One ratio is
+    /// used for every pass so layout and glow agree.
+    const STAGE_SUPERSAMPLE: f32 = 1.75;
+
+    fn measure_text(text: &str, size: f32, weight: FontWeight, italic: bool, window: &Window) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let key = (text.to_string(), size.to_bits(), format!("{weight:?}"), italic);
+        let cached = STAGE_MEASURE.with(|cache| cache.borrow().get(&key).copied());
+        if let Some(width) = cached {
+            return width;
+        }
+        let width = f32::from(
+            shape_text(text, size, weight, italic, white(1.0), window)
+                .width(),
+        );
+        STAGE_MEASURE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            // The stage draws a handful of lines: keep the cache small and
+            // drop it whole rather than let old songs pile up in it.
+            if cache.len() > 4096 {
+                cache.clear();
+            }
+            cache.insert(key, width);
+        });
+        width
     }
-    f32::from(
-        shape_text(text, size, weight, italic, white(1.0), window)
-            .width(),
-    )
-}
+
+    thread_local! {
+        static STAGE_MEASURE: std::cell::RefCell<std::collections::HashMap<(String, u32, String, bool), f32>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+
+    /// Lets go of everything the stage made for itself — the measured word
+    /// widths and every cached layer — as the listener leaves the stage or
+    /// minimizes the window. They are made again when the stage shows.
+    pub(crate) fn release_stage_resources() {
+        STAGE_MEASURE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if !cache.is_empty() {
+                cache.clear();
+                cache.shrink_to_fit();
+            }
+        });
+    }
 
 fn scaled_point(x: f32, y: f32) -> Point<ScaledPixels> {
     Point {
@@ -3301,34 +3340,41 @@ fn paint_flow(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut
             let center_x = bx + w / 2.0;
             let center_y = top + row_h / 2.0;
             if opacity > 0.002 {
+                let q = STAGE_SUPERSAMPLE;
                 // The word again in the accent, blurred around it as its glow.
                 if pose.glow > 0.01 {
                     let glow_color = stage
                         .accent
-                        .opacity((0.85 * pose.glow * opacity).clamp(0.0, 1.0));
-                    let glow_line = shape_text(&word.text, f, weight, false, glow_color, window);
+                        .opacity((0.50 * pose.glow * opacity).clamp(0.0, 1.0));
+                    let glow_line = shape_text(&word.text, f * q, weight, false, glow_color, window);
                     let matrix = matrix_about(
                         (center_x, center_y),
                         (center_x + pose.x, center_y + pose.y),
                         pose.rotate,
-                        pose.scale,
+                        pose.scale / q,
                         sf,
                     );
                     let radius = f * 0.09;
                     for (dx, dy) in [
                         (-radius, 0.0),
-                        (radius, 0.0),
+                        (-radius * 0.707, -radius * 0.707),
                         (0.0, -radius),
+                        (radius * 0.707, -radius * 0.707),
+                        (radius, 0.0),
+                        (radius * 0.707, radius * 0.707),
                         (0.0, radius),
+                        (-radius * 0.707, radius * 0.707),
                     ] {
                         let halo = TransformationMatrix::unit()
                             .translate(scaled_point(dx * sf, dy * sf))
                             .compose(matrix);
+                        // A finer ring has twice the samples; each one is
+                        // lighter so the bloom keeps its strength.
                         paint_shaped(
                             &glow_line,
-                            bx,
-                            top,
-                            row_h,
+                            bx - w * (q - 1.0) / 2.0,
+                            top - row_h * (q - 1.0) / 2.0,
+                            row_h * q,
                             Some(halo),
                             window,
                             cx,
@@ -3336,15 +3382,23 @@ fn paint_flow(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut
                     }
                 }
                 let alpha = (pose.alpha * opacity).clamp(0.0, 1.0);
-                let body = shape_text(&word.text, f, weight, false, white(alpha), window);
+                let body = shape_text(&word.text, f * q, weight, false, white(alpha), window);
                 let matrix = matrix_about(
                     (center_x, center_y),
                     (center_x + pose.x, center_y + pose.y),
                     pose.rotate,
-                    pose.scale,
+                    pose.scale / q,
                     sf,
                 );
-                paint_shaped(&body, bx, top, row_h, Some(matrix), window, cx);
+                paint_shaped(
+                    &body,
+                    bx - w * (q - 1.0) / 2.0,
+                    top - row_h * (q - 1.0) / 2.0,
+                    row_h * q,
+                    Some(matrix),
+                    window,
+                    cx,
+                );
             }
             if stage.sparks {
                 paint_sparks(
@@ -3631,29 +3685,41 @@ fn paint_steps(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mu
             if opacity <= 0.002 {
                 continue;
             }
+            let q = STAGE_SUPERSAMPLE;
             let word_matrix = matrix_about(
                 c0,
                 (c0.0 + pose.x, c0.1 + pose.y),
                 pose.rotate,
-                pose.scale,
+                pose.scale / q,
                 sf,
             );
             let matrix = row_total.compose(word_matrix);
+            let hq_x = c0.0 - w * q / 2.0;
+            let hq_y = row_cy - text_h * q / 2.0;
             if pose.glow > 0.01 {
                 let glow_color = stage
                     .accent
-                    .opacity((0.85 * pose.glow * opacity).clamp(0.0, 1.0));
-                let glow_line = shape_text(&word.text, f, weight, false, glow_color, window);
+                    .opacity((0.50 * pose.glow * opacity).clamp(0.0, 1.0));
+                let glow_line = shape_text(&word.text, f * q, weight, false, glow_color, window);
                 let radius = f * 0.09;
-                for (dx, dy) in [(-radius, 0.0), (radius, 0.0), (0.0, -radius), (0.0, radius)] {
+                for (dx, dy) in [
+                    (-radius, 0.0),
+                    (-radius * 0.707, -radius * 0.707),
+                    (0.0, -radius),
+                    (radius * 0.707, -radius * 0.707),
+                    (radius, 0.0),
+                    (radius * 0.707, radius * 0.707),
+                    (0.0, radius),
+                    (-radius * 0.707, radius * 0.707),
+                ] {
                     let halo = TransformationMatrix::unit()
                         .translate(scaled_point(dx * sf, dy * sf))
                         .compose(matrix);
                     paint_shaped(
                         &glow_line,
-                        base_left,
-                        row_cy - text_h / 2.0,
-                        text_h,
+                        hq_x,
+                        hq_y,
+                        text_h * q,
                         Some(halo),
                         window,
                         cx,
@@ -3662,7 +3728,7 @@ fn paint_steps(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mu
             }
             let body = shape_text(
                 &word.text,
-                f,
+                f * q,
                 weight,
                 false,
                 white((pose.alpha * opacity).clamp(0.0, 1.0)),
@@ -3670,9 +3736,9 @@ fn paint_steps(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mu
             );
             paint_shaped(
                 &body,
-                base_left,
-                row_cy - text_h / 2.0,
-                text_h,
+                hq_x,
+                hq_y,
+                text_h * q,
                 Some(matrix),
                 window,
                 cx,
@@ -4034,7 +4100,8 @@ fn paint_tilt(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut
                 } else {
                     white(alpha)
                 };
-                let ch_line = shape_text(&cell.ch.to_string(), size, weight, part.lean, color, window);
+                let q = STAGE_SUPERSAMPLE;
+                let ch_line = shape_text(&cell.ch.to_string(), size * q, weight, part.lean, color, window);
                 let line_matrix = matrix_about(
                     (center_x, row_cy),
                     (center_x, row_cy + line_dy),
@@ -4053,13 +4120,13 @@ fn paint_tilt(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut
                     c0,
                     (c0.0, c0.1 + char_y),
                     0.0,
-                    char_scale,
+                    char_scale / q,
                     sf,
                 );
                 let matrix = line_matrix.compose(row_matrix).compose(char_matrix);
-                let origin_x = c0.0 - w / 2.0;
-                let origin_y = row_cy - row_h / 2.0;
-                paint_shaped(&ch_line, origin_x, origin_y, row_h, Some(matrix), window, cx);
+                let origin_x = c0.0 - w * q / 2.0;
+                let origin_y = row_cy - row_h * q / 2.0;
+                paint_shaped(&ch_line, origin_x, origin_y, row_h * q, Some(matrix), window, cx);
             }
             if stage.sparks && cell.first_of_word {
                 let word = &words[cell.word];

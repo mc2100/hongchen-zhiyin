@@ -291,10 +291,11 @@ pub fn playlist(
             .into_any_element()
     });
     let mut children: Vec<AnyElement> = Vec::new();
+    let cover = view.playlist_cover(page);
     children.push(detail_header(
         view.t("Playlist"),
         &page.name,
-        page.image_url.as_deref(),
+        cover.as_deref(),
         false,
         None,
         &about,

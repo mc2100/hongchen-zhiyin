@@ -23,7 +23,8 @@ mod typescript;
 mod version;
 
 pub use community::{
-    community, short_name, CommunityPage, Listing, COMMUNITY_PER_PAGE, TOPIC,
+    community, github_download_urls, github_mirror, set_github_mirror, short_name, CommunityPage,
+    Listing, COMMUNITY_PER_PAGE, TOPIC,
 };
 pub use headers::{RequestHeaders, KIND_AUDIO, KIND_IMAGE};
 pub use install::{
