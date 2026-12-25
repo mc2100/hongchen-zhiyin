@@ -204,6 +204,10 @@ pub fn fetch_repo(repo: &str, plugins_dir: &Path) -> Result<Pending, InstallErro
         fs::create_dir_all(&tmp)?;
         let zip_path = tmp.join("plugin.zip");
         fs::write(&zip_path, &archive)?;
+        // GitHub hands the repository over as a zip archive: unpack it before
+        // looking for plugin.json, as Go's Fetch does (`unzip(archive, unpacked)`).
+        extract_zip(&zip_path, &tmp)?;
+        let _ = fs::remove_file(&zip_path);
         let root = find_root(&tmp)
             .ok_or_else(|| InstallError::Message("the plugin has no plugin.json".into()))?;
         let manifest = read_manifest(&root)?;

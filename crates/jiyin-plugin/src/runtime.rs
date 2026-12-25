@@ -595,6 +595,7 @@ fn install_host<'js>(
                         &headers,
                         body.as_deref(),
                         granted,
+                        Duration::from_secs(600),
                     );
                     match result {
                         Ok(response) => response_object(&ctx, response),
@@ -994,6 +995,7 @@ fn native_fetch(
     headers: &BTreeMap<String, String>,
     body: Option<&str>,
     granted: bool,
+    timeout: Duration,
 ) -> Result<FetchResponse, String> {
     let parsed = url::Url::parse(url).map_err(|e| format!("not a web address: {e}"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -1029,7 +1031,7 @@ fn native_fetch(
         }
     }
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(600))
+        .timeout(timeout)
         .user_agent("jiyin")
         .build();
     let mut request = agent.request(method, url);
@@ -1071,6 +1073,22 @@ fn native_fetch(
         headers: out_headers,
         body,
     })
+}
+
+/// One request for a native (`.jplug`) plugin: the same permission rules,
+/// header rules and agent as the JavaScript host's `fetch`, with a shorter
+/// timeout since a native action runs on the caller's thread.
+pub(crate) fn fetch_for_native(
+    shared: &Arc<Mutex<Shared>>,
+    method: &str,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let granted = shared.lock().unwrap().granted;
+    let response = native_fetch(shared, method, url, headers, body, granted, timeout)?;
+    Ok((response.status, response.body))
 }
 
 fn response_object<'js>(

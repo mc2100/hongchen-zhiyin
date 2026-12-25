@@ -1,0 +1,129 @@
+{
+  "format": 1,
+  "consts": {
+    "search": "https://itunes.apple.com/search",
+    "lookup": "https://itunes.apple.com/lookup",
+    "track": {
+      "id": "{{ string(s.trackId) }}",
+      "name": "{{ s.trackName }}",
+      "artists": [
+        { "id": "{{ string(s.artistId) }}", "name": "{{ s.artistName }}" }
+      ],
+      "album": {
+        "id": "{{ string(s.collectionId) }}",
+        "name": "{{ s.collectionName ?? '' }}",
+        "imageUrl": "{{ replace(s.artworkUrl100 ?? '', '100x100', '300x300') }}"
+      },
+      "duration": "{{ s.trackTimeMillis ?? 0 }}",
+      "url": "{{ s.trackViewUrl ?? '' }}"
+    }
+  },
+  "actions": {
+    "home": {
+      "steps": [
+        {
+          "http": {
+            "url": "{{ search }}",
+            "query": { "term": "top hits", "media": "music", "entity": "song", "limit": "30" },
+            "save": "res"
+          }
+        }
+      ],
+      "return": {
+        "title": "Apple Previews",
+        "subtitle": "30-second previews from the iTunes catalog",
+        "sections": [
+          {
+            "title": "Today's picks",
+            "tracks": {
+              "$map": {
+                "of": "res.results",
+                "as": "s",
+                "to": {
+                  "id": "{{ string(s.trackId) }}",
+                  "name": "{{ s.trackName }}",
+                  "artists": [
+                    { "id": "{{ string(s.artistId) }}", "name": "{{ s.artistName }}" }
+                  ],
+                  "album": {
+                    "id": "{{ string(s.collectionId) }}",
+                    "name": "{{ s.collectionName ?? '' }}",
+                    "imageUrl": "{{ replace(s.artworkUrl100 ?? '', '100x100', '300x300') }}"
+                  },
+                  "duration": "{{ s.trackTimeMillis ?? 0 }}",
+                  "url": "{{ s.trackViewUrl ?? '' }}"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "search": {
+      "let": {
+        "term": "{{ urlencode(trim(query)) }}",
+        "songs": "kind == 'tracks'"
+      },
+      "steps": [
+        {
+          "if": "songs",
+          "then": [
+            {
+              "http": {
+                "url": "{{ search }}?term={{ term }}&media=music&entity=song&limit=30&offset={{ offset }}",
+                "save": "res"
+              }
+            }
+          ],
+          "else": [
+            { "let": { "res": { "results": [] } } }
+          ]
+        }
+      ],
+      "return": {
+        "tracks": {
+          "$map": {
+            "of": "res.results",
+            "as": "s",
+            "to": {
+              "id": "{{ string(s.trackId) }}",
+              "name": "{{ s.trackName }}",
+              "artists": [
+                { "id": "{{ string(s.artistId) }}", "name": "{{ s.artistName }}" }
+              ],
+              "album": {
+                "id": "{{ string(s.collectionId) }}",
+                "name": "{{ s.collectionName ?? '' }}",
+                "imageUrl": "{{ replace(s.artworkUrl100 ?? '', '100x100', '300x300') }}"
+              },
+              "duration": "{{ s.trackTimeMillis ?? 0 }}",
+              "url": "{{ s.trackViewUrl ?? '' }}"
+            }
+          }
+        },
+        "more": "{{ len(res.results) >= 30 }}"
+      }
+    },
+    "stream": {
+      "steps": [
+        {
+          "http": {
+            "url": "{{ lookup }}",
+            "query": { "id": "{{ id }}", "entity": "song" },
+            "save": "res"
+          }
+        },
+        {
+          "if": "res.results[0].previewUrl == null",
+          "then": [
+            { "fail": "this song has no preview" }
+          ]
+        }
+      ],
+      "return": {
+        "url": "{{ res.results[0].previewUrl }}",
+        "type": "m4a"
+      }
+    }
+  }
+}

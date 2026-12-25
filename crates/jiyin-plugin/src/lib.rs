@@ -16,6 +16,7 @@ mod headers;
 mod install;
 mod lang;
 mod manifest;
+mod native;
 mod plugin;
 mod runtime;
 mod typescript;
@@ -33,6 +34,7 @@ pub use install::{
 pub use jiyin_core::Source;
 pub use lang::{language, set_language, LANGUAGES};
 pub use manifest::{Manifest, Permissions, Programs};
+pub use native::{is_native_main, NativePlugin};
 pub use plugin::{discover, Plugin, PluginError, Shared};
 pub use version::{is_newer, version_numbers, NeedsNewerApp};
 

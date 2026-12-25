@@ -544,6 +544,7 @@ impl AppView {
         crate::artwork::init(data_dir.join("artwork"));
         crate::artwork::set_sources(&sources, &settings.disabled_plugins);
         let lang = settings.language.resolved(system_language);
+        jiyin_plugin::set_language(lang.plugin_code());
         player.set_quality(settings.quality.level());
         player.set_normalize(settings.normalize);
         player.set_cache_limit(settings.cache_mb);
@@ -3934,6 +3935,11 @@ impl AppView {
         self.settings.language = language;
         self.settings.save();
         self.lang = language.resolved(self.system_language);
+        // Plugins speak the listener's language too: their `host.t` and
+        // `locales/` files are keyed by this code, and their names, settings
+        // and navigation are read again now that it changed.
+        jiyin_plugin::set_language(self.lang.plugin_code());
+        self.infos = self.sources.iter().map(|source| source.info()).collect();
         // The tray's menu speaks the language too, as `refreshTray` in
         // `tray.go` gives it a menu anew.
         jiyin_platform::set_tray_labels(crate::tray_labels(&self.data_dir, self.system_language));

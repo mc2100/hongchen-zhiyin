@@ -1,0 +1,13 @@
+{
+  "id": "apple-previews",
+  "name": "Apple Previews",
+  "version": "1.0.0",
+  "main": "main.jplug",
+  "playback": "stream",
+  "permissions": {
+    "network": ["itunes.apple.com"]
+  },
+  "navigation": [
+    { "builtin": "home" }
+  ]
+}

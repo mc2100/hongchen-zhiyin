@@ -81,6 +81,15 @@ impl Language {
             chosen => chosen,
         }
     }
+
+    /// The code plugins know the language by, as `host.language()` and
+    /// their `locales/` files spell it: `zh-CN` or `en`.
+    pub fn plugin_code(self) -> &'static str {
+        match self {
+            Language::Chinese => "zh-CN",
+            _ => "en",
+        }
+    }
 }
 
 /// How many searches the history keeps, as `searchHistoryLimit` in

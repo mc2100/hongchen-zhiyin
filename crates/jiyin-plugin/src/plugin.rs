@@ -79,6 +79,9 @@ pub struct Plugin {
     locales: Arc<HashMap<String, HashMap<String, String>>>,
     shared: Arc<Mutex<Shared>>,
     worker: Mutex<Option<Worker>>,
+    /// Set when `main` is a `.jplug` file: a native plugin run by the Rust
+    /// interpreter rather than a QuickJS worker.
+    native: Option<crate::native::NativePlugin>,
 }
 
 impl std::fmt::Debug for Plugin {
@@ -126,11 +129,21 @@ impl Plugin {
 
         let main_path = dir.join(&manifest.main);
         let source = std::fs::read_to_string(&main_path)?;
-        let source = crate::typescript::to_javascript(&main_path, &source)
-            .map_err(|e| PluginError::Message(format!("{}: {e}", main_path.display())))?;
-        compile_only(&source, main_path.to_string_lossy().as_ref())
-            .map_err(|e| PluginError::Message(format!("{}: {e}", main_path.display())))?;
-        let exports = Arc::new(exports_from_source(&source));
+        let native_main = crate::native::is_native_main(&manifest.main);
+        let source = if native_main {
+            source
+        } else {
+            let source = crate::typescript::to_javascript(&main_path, &source)
+                .map_err(|e| PluginError::Message(format!("{}: {e}", main_path.display())))?;
+            compile_only(&source, main_path.to_string_lossy().as_ref())
+                .map_err(|e| PluginError::Message(format!("{}: {e}", main_path.display())))?;
+            source
+        };
+        let exports = if native_main {
+            Arc::new(BTreeSet::new())
+        } else {
+            Arc::new(exports_from_source(&source))
+        };
         let locales = Arc::new(read_locales(&dir)?);
 
         let data = data_dir.as_ref().join(&manifest.info.id);
@@ -151,6 +164,17 @@ impl Plugin {
             locales: locales.clone(),
             prompt: None,
         }));
+        let native = if native_main {
+            let compiled = crate::native::NativePlugin::parse(&source, &dir, shared.clone())
+                .map_err(|e| PluginError::Message(format!("{}: {e}", main_path.display())))?;
+            Some(compiled)
+        } else {
+            None
+        };
+        let exports = match &native {
+            Some(compiled) => Arc::new(compiled.exports()),
+            None => exports,
+        };
         Ok(Self {
             manifest,
             dir,
@@ -159,6 +183,7 @@ impl Plugin {
             locales,
             shared,
             worker: Mutex::new(None),
+            native,
         })
     }
 
@@ -204,6 +229,9 @@ impl Plugin {
 
     /// Stops the plugin, and the programs it started.
     pub fn close(&self) {
+        if self.native.is_some() {
+            return;
+        }
         let worker = self.worker.lock().unwrap().take();
         drop(worker);
     }
@@ -253,6 +281,9 @@ impl Plugin {
     fn call_json(&self, method: &str, params: Option<Value>) -> Result<String, SourceError> {        if !self.exports.contains(method) {
             return Err(SourceError::unsupported(method));
         }
+        if let Some(native) = &self.native {
+            return native.call(method, params);
+        }
         self.ensure_worker()?;
         let encoded = match params {
             Some(value) => Some(serde_json::to_string(&value).map_err(|e| {
@@ -288,6 +319,9 @@ impl Plugin {
     fn call_sign_in(&self, method: &str, params: Option<Value>) -> Result<String, SourceError> {
         if !self.exports.contains(method) {
             return Err(SourceError::unsupported(method));
+        }
+        if let Some(native) = &self.native {
+            return native.call(method, params);
         }
         self.ensure_worker()?;
         let encoded = match params {
@@ -401,7 +435,9 @@ impl Source for Plugin {
             write_json(&data, "settings.json", &snapshot)
                 .map_err(|e| SourceError::message(e.to_string()))?;
         }
-        if self.exports.contains("setSetting") && self.worker.lock().unwrap().is_some() {
+        if self.exports.contains("setSetting")
+            && (self.native.is_some() || self.worker.lock().unwrap().is_some())
+        {
             self.call_none(
                 "setSetting",
                 Some(serde_json::json!({"key": key, "value": value})),
