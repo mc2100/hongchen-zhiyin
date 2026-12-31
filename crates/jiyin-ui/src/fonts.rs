@@ -80,7 +80,7 @@ fn system_family() -> SharedString {
 /// Remembers the theme's own UI family before any choice replaces it, so
 /// picking "System" again goes back to exactly what the kit resolved.
 pub(crate) fn remember_system(cx: &App) {
-    let mut saved = system_slot().write().unwrap();
+    let mut saved = system_slot().write().unwrap_or_else(|e| e.into_inner());
     let current = Theme::global(cx).font_family.clone();
     if !current.is_empty() && current.as_ref() != ".SystemUIFont" {
         *saved = current;

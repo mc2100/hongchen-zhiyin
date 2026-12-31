@@ -4092,7 +4092,7 @@ impl AppView {
                 // renders the actual stage beneath the opaque window.
                 let zh = self.lang == crate::settings::Language::Chinese;
                 let key = crate::folia_stage::config_key(snapshot, &self.settings, accent_hue, zh);
-                let cfg = if self.folia_stage.config_changed(&key) {
+                let cfg = if self.folia_stage.config_changed(key) {
                     let bg = self.settings.floating.heavy_stage_bg_custom.trim().to_string();
                     self.folia_stage.set_custom_bg(if bg.is_empty() { None } else { Some(std::path::PathBuf::from(bg)) });
                     let bg_url = self.folia_stage.custom_bg_url();
@@ -4206,7 +4206,7 @@ impl AppView {
         let levels = self.player.levels();
         let zh = self.lang == crate::settings::Language::Chinese;
         let key = crate::folia_stage::config_key(snapshot, &self.settings, accent_hue, zh);
-        let cfg = if self.folia_stage.config_changed(&key) {
+        let cfg = if self.folia_stage.config_changed(key) {
             let bg = self.settings.floating.heavy_stage_bg_custom.trim().to_string();
             self.folia_stage.set_custom_bg(if bg.is_empty() { None } else { Some(std::path::PathBuf::from(bg)) });
             let bg_url = self.folia_stage.custom_bg_url();

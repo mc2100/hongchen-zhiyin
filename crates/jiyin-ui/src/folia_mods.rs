@@ -419,12 +419,27 @@ pub fn install(entry: &MarketEntry) -> Result<String, String> {
         return Err(err);
     }
     let target = dir.join(&entry.id);
-    if target.exists() {
-        let _ = std::fs::remove_dir_all(&target);
+    let backup = dir.join(format!(".backup-{}", entry.id));
+    if backup.exists() && !target.exists() {
+        let _ = std::fs::rename(&backup, &target);
+    }
+    let _ = std::fs::remove_dir_all(&backup);
+    let had_target = target.exists();
+    if had_target {
+        if let Err(e) = std::fs::rename(&target, &backup) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("无法替换旧插件: {e}"));
+        }
     }
     if let Err(e) = std::fs::rename(&staging, &target) {
         let _ = std::fs::remove_dir_all(&staging);
+        if had_target {
+            let _ = std::fs::rename(&backup, &target);
+        }
         return Err(format!("安装插件失败: {e}"));
+    }
+    if had_target {
+        let _ = std::fs::remove_dir_all(&backup);
     }
     set_enabled(&entry.id, true);
     Ok(entry.id.clone())

@@ -405,10 +405,26 @@ fn extract_component_archive(src: &Path, id: &str) -> Result<PathBuf, String> {
         if old_pack.is_file() {
             let _ = std::fs::remove_file(&old_pack);
         }
-        if dst.exists() {
-            std::fs::remove_dir_all(&dst).map_err(|e| format!("无法替换旧组件: {e}"))?;
+        // Swap atomically enough for Windows: keep the old component until the
+        // new one is in place, so a failed rename can restore it.
+        let backup = dir.join(format!("{id}.backup.tmp"));
+        if backup.exists() && !dst.exists() {
+            let _ = std::fs::rename(&backup, &dst);
         }
-        std::fs::rename(&tmp, &dst).map_err(|e| format!("安装组件失败: {e}"))?;
+        let _ = std::fs::remove_dir_all(&backup);
+        let had_dst = dst.exists();
+        if had_dst {
+            std::fs::rename(&dst, &backup).map_err(|e| format!("无法备份旧组件: {e}"))?;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dst) {
+            if had_dst {
+                let _ = std::fs::rename(&backup, &dst);
+            }
+            return Err(format!("安装组件失败: {e}"));
+        }
+        if had_dst {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -424,8 +440,23 @@ fn copy_into_installed(src: &Path, id: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建插件目录: {e}"))?;
     let dst = dir.join(format!("{id}.jpack"));
     let tmp = dir.join(format!("{id}.jpack.tmp"));
-    std::fs::copy(src, &tmp).map_err(|e| format!("复制失败: {e}"))?;
-    std::fs::rename(&tmp, &dst).map_err(|e| format!("安装失败: {e}"))?;
+    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = std::fs::copy(src, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("复制失败: {e}"));
+    }
+    // Windows `rename` refuses to overwrite an existing file, so re-installing
+    // or updating a pack must drop the previous copy first.
+    if dst.exists() {
+        if let Err(e) = std::fs::remove_file(&dst) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("替换旧插件失败: {e}"));
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("安装失败: {e}"));
+    }
     refresh();
     Ok(dst)
 }

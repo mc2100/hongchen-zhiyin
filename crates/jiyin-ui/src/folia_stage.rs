@@ -96,8 +96,8 @@ pub struct FoliaStageRuntime {
     host: Option<crate::folia_embedded::EmbeddedHost>,
     parent_hwnd: isize,
     error: Option<String>,
-    cfg_key: String,
-    cfg_cache: Option<serde_json::Value>,
+    cfg_key: u64,
+    cfg_ready: bool,
     quality: Option<(u32, f32, String)>,
     /// Comma-joined mod ids the running page needs for its current style.
     mod_key: String,
@@ -354,8 +354,8 @@ impl FoliaStageRuntime {
         }
         self.parent_hwnd = 0;
         self.error = None;
-        self.cfg_key.clear();
-        self.cfg_cache = None;
+        self.cfg_key = 0;
+        self.cfg_ready = false;
         self.quality = None;
         self.mod_key.clear();
         self.mod_key_init = false;
@@ -407,18 +407,17 @@ impl FoliaStageRuntime {
     /// True when `key` differs from the last config built for the running host.
     /// Lets the ticker skip cloning snapshot/settings and re-serializing the
     /// (potentially large) lyric config on every frame.
-    pub fn config_changed(&self, key: &str) -> bool {
-        self.cfg_cache.is_none() || self.cfg_key != key
+    pub fn config_changed(&self, key: u64) -> bool {
+        !self.cfg_ready || self.cfg_key != key
     }
 
-    /// Returns the cached config unless `key` changed, avoiding per-frame
-    /// lyric JSON serialization on the UI thread.
-    pub fn config_for(&mut self, key: String, build: impl FnOnce() -> serde_json::Value) -> serde_json::Value {
-        if self.cfg_cache.is_none() || self.cfg_key != key {
-            self.cfg_cache = Some(build());
-            self.cfg_key = key;
-        }
-        self.cfg_cache.clone().unwrap()
+    /// Builds the config only when `key` changed. The built value is handed
+    /// straight to `publish` (which owns the serialized copy in shared state),
+    /// so we deliberately do not keep or clone a second full lyric JSON tree.
+    pub fn config_for(&mut self, key: u64, build: impl FnOnce() -> serde_json::Value) -> serde_json::Value {
+        self.cfg_key = key;
+        self.cfg_ready = true;
+        build()
     }
 
     pub fn publish(&self, config: Option<serde_json::Value>, clock: serde_json::Value, audio: serde_json::Value, hud: serde_json::Value) {
@@ -967,14 +966,24 @@ pub fn config_key(
     settings: &crate::settings::Settings,
     accent_hue: f32,
     zh: bool,
-) -> String {
+) -> u64 {
     let f = &settings.floating;
     let track = snapshot.track.as_ref().map(|t| t.id.as_str()).unwrap_or("");
     let lyrics_ptr = snapshot.lyrics.as_ref().map(|l| std::sync::Arc::as_ptr(l) as usize).unwrap_or(0);
     let cover = snapshot.track.as_ref().and_then(|t| t.album.image_url.as_deref()).unwrap_or("");
     let hue = (accent_hue.rem_euclid(360.0) * 10.0).round() as i32;
     let bg_meta = cached_custom_bg_len(f.heavy_stage_bg_custom.trim());
-    format!(
+    thread_local! {
+        static KEY_BUF: std::cell::RefCell<String> = std::cell::RefCell::new(String::with_capacity(2048));
+    }
+    KEY_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        use std::fmt::Write as _;
+        // Reuse one thread-local buffer and hash it: the previous version
+        // allocated a new ~1 KB String on every ticker frame.
+        let _ = write!(
+            &mut *buf,
         "{track}|{lyrics_ptr}|{cover}|{hue}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}",
         zh as u8,
         f.heavy_stage_lyrics_style, f.heavy_stage_style,
@@ -1026,7 +1035,12 @@ pub fn config_key(
         f.heavy_pendolo_hub_view_back,
         f.heavy_stage_params,
         f.heavy_stage_text_params,
-    )
+    );
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&*buf, &mut hasher);
+        use std::hash::Hasher as _;
+        hasher.finish()
+    })
 }
 
 /// Builds the static Folia OBS browser-source `config` payload.
