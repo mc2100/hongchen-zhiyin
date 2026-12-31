@@ -1,9 +1,9 @@
-# 寂音样式包发布目录
+# 红尘之音样式包发布目录
 
 应用默认从本目录在线拉取美化插件索引：
 
-- 索引：`https://cdn.jsdelivr.net/gh/mc2100/jiyin@main/style-packs/index.json`
-- 插件包：`https://cdn.jsdelivr.net/gh/mc2100/jiyin@main/style-packs/<id>.jpack`
+- 索引：`https://cdn.jsdelivr.net/gh/mc2100/hongchen-zhiyin@main/style-packs/index.json`
+- 插件包：`https://cdn.jsdelivr.net/gh/mc2100/hongchen-zhiyin@main/style-packs/<id>.jpack`
 
 目录中的 `.jpack` 均为可离线导入的 zip 插件包：
 

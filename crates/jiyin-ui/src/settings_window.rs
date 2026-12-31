@@ -5331,7 +5331,7 @@ impl SettingsWindow {
                             Language::Chinese => {
                                 format!("无法添加到 {name}：{first}")
                             }
-                            _ => format!("Couldn't add Jiyin Music to {name}: {first}"),
+                            _ => format!("Couldn't add Hongchen Zhiyin to {name}: {first}"),
                         }
                     }
                 };
@@ -5397,7 +5397,7 @@ impl SettingsWindow {
         let status = if names.is_empty() {
             i18n::tr(
                 lang,
-                "No agent is connected. Agents connect as they start, once Jiyin Music is added to them.",
+                "No agent is connected. Agents connect as they start, once Hongchen Zhiyin is added to them.",
             )
             .to_string()
         } else {
@@ -5539,7 +5539,7 @@ impl SettingsWindow {
                 )
                 .to_string()
             } else if setup.added {
-                i18n::tr(lang, "Start a new session of it to use Jiyin Music").to_string()
+                i18n::tr(lang, "Start a new session of it to use Hongchen Zhiyin").to_string()
             } else if ag.link {
                 match lang {
                     Language::Chinese => format!("打开 {} 以添加红尘之音", ag.name),

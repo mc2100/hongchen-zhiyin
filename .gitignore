@@ -1,11 +1,31 @@
+# Build artifacts
 /target
+/dist
 /.tmp
-# The built app, kept beside the project for opening it by hand.
 /jiyin.exe
 **/*.rs.bk
-.DS_Store
 *.log
-# Reference sources and local crate copies, not part of the app.
+
+# Local backups and release files must stay outside the repository
+*.bak.exe
+jiyin.r*.bak.exe
+*.jpack.new
+*.part
+
+# Local plugin / user data caches (never commit)
+style-packs/.stage-folia-webview2/
+style-packs/folia-mods/
+style-packs/disabled.txt
+style-packs/.local-auto-v1
+style-packs/folia-mods-catalog.json
+**/folia-mods/
+**/.stage-folia-webview2/
+
+# Reference sources / local crate copies, not part of the app
 /gpui-kit-main
 /cpui-dev
 /mygo-music-main
+/folia-major-main
+
+.DS_Store
+Thumbs.db

@@ -1,0 +1,88 @@
+# 架构说明
+
+红尘之音是单仓库 Rust workspace，应用层使用 GPUI（通过本地 `vendor/gpui-fast` 与平台绑定构建）实现 Windows 原生桌面界面。整体目标是：核心模型与平台无关、插件运行时隔离、样式与舞台资源可插拔、不可见即停止渲染。
+
+## 1. Crate 划分
+
+| Crate | 职责 |
+| --- | --- |
+| `jiyin-core` | 音乐领域模型（`Track`、`Playlist`、`AlbumPage`、`Lyrics`、`Stream` 等）、`Source` trait、设置项与权限类型 |
+| `jiyin-plugin` | 音源插件：`plugin.json` 清单解析、QuickJS 运行时、TypeScript 类型剥离、`.jplug` 原生解释器、GitHub / zip 安装与社区索引 |
+| `jiyin-player` | 播放队列、解码输出、缓存、淡入淡出、真实音频频谱采样与遥测 |
+| `jiyin-local` | 本地文件音源（标签、封面、同名 LRC） |
+| `jiyin-lyrics` | LRC 解析、逐行与逐字时间轴 |
+| `jiyin-speech` | 播客字幕接口（预留 / 本地转写能力） |
+| `jiyin-platform` | Windows 平台层：无边框窗口、托盘、媒体键、单实例、协议注册、WebView2 宿主与子窗口 Z 序 |
+| `jiyin-ui` | GPUI 界面与状态：主视图、Now Playing、设置、插件管理、悬浮歌词、主题、轻量 / 重型舞台、样式包、Folia 兼容层 |
+| `jiyin-app` | 可执行入口：初始化数据目录、单实例、播放器、托盘、主窗口与后台任务 |
+| `jiyin-tsc` | 可选的外置 TypeScript 编译组件 |
+
+## 2. 启动与主循环
+
+```text
+jiyin-app/main.rs
+  ├─ data_dir()                         %APPDATA%\jiyin（或 JIYIN_DATA_DIR）
+  ├─ single_instance / URL scheme       只允许一个实例；处理 mygo-music:// 链接
+  ├─ App::load(plugins_dir, data_dir)   jiyin-core + jiyin-plugin + jiyin-player
+  ├─ style_pack::init(..., storage_dir) 加载已安装样式包与集中存储位置
+  ├─ AppView::new(...)                  GPUI 主视图状态
+  ├─ 托盘 / 媒体键 / MCP 桥接线程
+  └─ 后台任务：封面、歌词、更新检查、插件社区、Folia 舞台宿主
+```
+
+- 每个插件在自己的线程中运行，宿主通过消息通道发起 `Source` 调用并设置超时。
+- 界面状态集中在 `AppView`；重型舞台是独立宿主线程，通过同步事件 / 本地 SSE 与主进程交换状态。
+- 设置持久化为 `%APPDATA%\jiyin\settings.json`；模型字段序列化为 camelCase。
+
+## 3. 插件体系
+
+### 3.1 音源 / 脚本插件
+
+```text
+插件文件夹（plugin.json + index.js/.ts/.jplug）
+        │ jiyin-plugin::discover()
+        ▼
+  Plugin: impl jiyin_core::Source
+        │ 调用导出函数（QuickJS 或 .jplug 解释器）
+        ▼
+  Track / Playlist / Stream / Lyrics ...
+```
+
+- JS / TS 运行时以 MyGo Music 插件约定为兼容目标（见 [PLUGINS.md](PLUGINS.md)）。
+- `.jplug` 是红尘之音自有的 JSON 指令格式，无需 JS 引擎，适合轻量 API 音源（见 [native-plugins.md](native-plugins.md)）。
+- 网络访问遵循 `permissions.network`，进程启动遵循 `permissions.process`。
+
+### 3.2 美化样式包
+
+`crates/jiyin-ui/src/style_pack.rs` 维护 `CATALOG`（`bar` / `rhythm` / `stage`）、安装目录、启用 / 停用集合与在线拉取。插件管理页拆为：
+
+- **已安装**：音源与脚本、美化、舞台、音效四个折叠区；
+- **音源 / 美化 / 舞台 / 音效** 在线社区：其中美化页分为「音乐律动」与「音量条 / 播放条」两个独立折叠区；舞台页提供重型舞台组件卡片与 Folia 社区样式列表。
+
+详见 [STYLE_PACKS.md](STYLE_PACKS.md)。
+
+## 4. 舞台系统
+
+- **轻量舞台**：`crates/jiyin-ui/src/now_playing.rs` 中的原生绘制舞台，随播放状态实时渲染。
+- **重型舞台**：`folia_embedded.rs`（内嵌 WebView2 宿主与注入脚本）、`folia_stage.rs`（插件管理、资源路径、状态桥接）、`folia_mods.rs`（Folia 社区样式下载、参数投影与 bridge 修补）。
+- 两者互斥：重型启用时轻量舞台停止渲染并让出视口；关闭重型立即停止宿主并恢复轻量。详见 [FOLIA_STAGE.md](FOLIA_STAGE.md)。
+
+## 5. 存储与兼容命名
+
+对外项目名为 **红尘之音 / Hongchen Zhiyin**；为兼容既有用户数据与第三方插件，以下内部标识保持稳定：
+
+- 应用数据目录 `%APPDATA%\jiyin` 与便携模式环境变量 `JIYIN_DATA_DIR`；
+- 可执行文件名 `jiyin.exe`（发布包内）；
+- URL 协议 `mygo-music://install-plugin`（兼容 MyGo Music 插件链接）；
+- MCP 服务器配置键 `jiyin-music`；
+- 原生插件格式标识 `jiyin-native/1`。
+
+这些标识仅用于兼容，不代表项目仍使用旧对外名称。重命名数据目录或协议会导致旧设置、插件与第三方链接失效。
+
+## 6. 性能原则
+
+- 不可见页面 / 最小化舞台 / 停用插件时停止渲染与轮询。
+- 图片按实际显示尺寸懒加载并受封面质量设置统一约束。
+- 频谱与播放遥测按变化或低频下发，不逐帧序列化完整状态。
+- 滚动区域固定外层圆角，内层独立滚动，全局预留滚动条槽避免遮挡内容。
+- 资源路径解析与下载缓存集中管理；WebView2 缓存可删除重建。

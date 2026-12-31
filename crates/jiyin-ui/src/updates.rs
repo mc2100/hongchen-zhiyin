@@ -1,4 +1,4 @@
-//! Looking for a newer version of the app in MyGo Music's GitHub releases,
+//! Looking for a newer version of the app in Hongchen Zhiyin's GitHub releases,
 //! which is the repository `mygo.config.ts` configures for updates. The
 //! updater plugin MyGo Music uses checks it once a day; this does the same.
 
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The repository releases are looked for in, from `mygo.config.ts`.
-pub const REPO: &str = "egoist/mygo-music";
+pub const REPO: &str = "mc2100/hongchen-zhiyin";
 
 /// The version this build carries, as `mygo.App.Version()` is the app's.
 pub fn current_version() -> &'static str {

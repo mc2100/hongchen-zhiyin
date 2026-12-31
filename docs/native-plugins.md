@@ -1,6 +1,6 @@
-# Jiyin Native Plugins (`.jplug`)
+# 红尘之音原生插件（`.jplug`）
 
-A native plugin is a music source that runs inside the app's Rust interpreter
+原生插件（`.jplug`）是运行在红尘之音内置 Rust 解释器中的音源插件（无需 QuickJS）。A native plugin is a music source that runs inside the app's Rust interpreter
 instead of a QuickJS worker. Its `plugin.json` is the same as any other
 plugin's — the only difference is that `main` points to a `.jplug` file
 (JSON). Nothing is compiled at load time, no JS engine is started, and every

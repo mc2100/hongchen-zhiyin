@@ -1032,7 +1032,7 @@ pub fn build_config(
     };
     let font = f.heavy_stage_font.trim();
     let theme = serde_json::json!({
-        "name": "Jiyin",
+        "name": "Hongchen Zhiyin",
         "backgroundColor": "#0B0C14",
         "primaryColor": primary,
         "accentColor": accent,

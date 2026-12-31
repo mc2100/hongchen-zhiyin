@@ -298,7 +298,7 @@ fn serve_connection(
                     let who_name = who.clone().unwrap_or_else(|| "An agent".into());
                     call_tool(&who_name, &name, &args, host, player, sources, ui_tx)
                 } else {
-                    Err("Coding agents are turned off in Jiyin Music. The user can turn them on in Settings, under Coding Agents.".to_string())
+                    Err("Coding agents are turned off in Hongchen Zhiyin. The user can turn them on in Settings, under Coding Agents.".to_string())
                 };
                 let answer = match result {
                     Ok(value) => {
@@ -383,7 +383,7 @@ fn client_name(params: &Value) -> Option<String> {
 // ---------------------------------------------------------------------------
 // What agents see: instructions, tools and prompts (`agent_tools.go`).
 
-const INSTRUCTIONS: &str = "Jiyin Music (MyGo Music compatible) is the music player on this computer: the user's local files, and whatever services their plugins add. These tools see and change what it plays.
+const INSTRUCTIONS: &str = "Hongchen Zhiyin (MyGo Music compatible) is the music player on this computer: the user's local files, and whatever services their plugins add. These tools see and change what it plays.
 
 - Results come with refs, such as \"track:local:42\" or \"playlist:netease:123\". Pass them back as they are to play, get_details, like or the playlist tools.
 - To play something by name, search and pick the best match, or give play a query to play the top song found. For a mood or a genre, a playlist or an album usually fits better than one song.
@@ -540,7 +540,7 @@ fn fill_prompt(name: &str, args: &Value) -> Result<Value, String> {
             } else {
                 format!(" The mood I want: {mood}.")
             };
-            format!("Put on music in Jiyin Music that suits what we're doing in this session.{mood} First check get_now_playing: if something is playing that I may have chosen, ask before replacing it. Then find a playlist, an album or songs that fit, with search, and play it. Answer in one short line: what's on, and why it fits.")
+            format!("Put on music in Hongchen Zhiyin that suits what we're doing in this session.{mood} First check get_now_playing: if something is playing that I may have chosen, ask before replacing it. Then find a playlist, an album or songs that fit, with search, and play it. Answer in one short line: what's on, and why it fits.")
         }
         "make_playlist" => {
             let theme = arg("theme");
@@ -553,9 +553,9 @@ fn fill_prompt(name: &str, args: &Value) -> Result<Value, String> {
                 .filter(|v| *v > 0)
                 .unwrap_or(20)
                 .min(200);
-            format!("Make a playlist in Jiyin Music: {theme}. Find about {n} songs that fit, with several searches (artists, genres, moods), keeping only songs the results really have. Then list them for me briefly, and ask whether to play it.")
+            format!("Make a playlist in Hongchen Zhiyin: {theme}. Find about {n} songs that fit, with several searches (artists, genres, moods), keeping only songs the results really have. Then list them for me briefly, and ask whether to play it.")
         }
-        "whats_playing" => "What's playing in Jiyin Music? Use get_now_playing and get_lyrics, then in a few lines tell me what the song is, who made it, and something worth knowing about it or its lyrics.".to_string(),
+        "whats_playing" => "What's playing in Hongchen Zhiyin? Use get_now_playing and get_lyrics, then in a few lines tell me what the song is, who made it, and something worth knowing about it or its lyrics.".to_string(),
         _ => return Err(format!("unknown prompt: {name}")),
     };
     Ok(json!({
@@ -787,7 +787,7 @@ fn able(source: &Arc<dyn Source>, what: &str, does: &str) -> Result<(), String> 
 
 fn sign_in_error(name: &str) -> String {
     format!(
-        "{name} needs the user to sign in first, from the account menu at the top of Jiyin Music's sidebar"
+        "{name} needs the user to sign in first, from the account menu at the top of Hongchen Zhiyin's sidebar"
     )
 }
 
@@ -1286,7 +1286,7 @@ fn search_tool(
         sources.iter().filter(|s| s.can("search")).collect()
     };
     if chosen.is_empty() {
-        return Err("no source in Jiyin Music can search".into());
+        return Err("no source in Hongchen Zhiyin can search".into());
     }
     struct Found {
         id: String,
@@ -2247,7 +2247,7 @@ fn top_track(
         sources.iter().filter(|s| s.can("search")).collect()
     };
     if chosen.is_empty() {
-        return Err("no source in Jiyin Music can search".into());
+        return Err("no source in Hongchen Zhiyin can search".into());
     }
     let mut errors: Vec<String> = Vec::new();
     for source in chosen {
@@ -2649,7 +2649,7 @@ pub fn run_bridge(data_dir: &Path) -> i32 {
                 reply(&mut out, json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": {}, "prompts": {} },
-                    "serverInfo": { "name": SERVER_NAME, "title": "Jiyin Music", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": SERVER_NAME, "title": "Hongchen Zhiyin", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": INSTRUCTIONS,
                 }));
             }
@@ -2698,7 +2698,7 @@ pub fn run_bridge(data_dir: &Path) -> i32 {
                         }
                     }
                     let Some(up) = upstream.as_mut() else {
-                        answer = Some(Err("Couldn't reach Jiyin Music. Open it, and check that it's up to date.".to_string()));
+                        answer = Some(Err("Couldn't reach Hongchen Zhiyin. Open it, and check that it's up to date.".to_string()));
                         break;
                     };
                     match up.call(&name, &args) {

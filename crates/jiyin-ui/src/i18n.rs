@@ -133,7 +133,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         }
         "Connected" => "已连接",
         "Agents" => "智能体",
-        "No agent is connected. Agents connect as they start, once Jiyin Music is added to them." => {
+        "No agent is connected. Agents connect as they start, once Hongchen Zhiyin is added to them." => {
             "还没有智能体连接。将红尘之音添加到智能体后，它们会在启动时自动连接。"
         }
         "Try asking an agent to “play something calm while I refactor”, “tell me about this song” or “make a playlist of 90s Britpop”." => {
@@ -144,7 +144,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Added from another place: add it again to use this app" => {
             "已从其他位置添加：重新添加以使用当前应用"
         }
-        "Start a new session of it to use Jiyin Music" => "开启新会话即可使用红尘之音",
+        "Start a new session of it to use Hongchen Zhiyin" => "开启新会话即可使用红尘之音",
         "Not added yet" => "尚未添加",
         "Added" => "已添加",
         "Add" => "添加",

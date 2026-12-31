@@ -3107,7 +3107,7 @@ impl AppView {
                     self.start_now_animation(cx);
                 }
                 cx.notify();
-                Ok("Jiyin Music is in front.".into())
+                Ok("Hongchen Zhiyin is in front.".into())
             }
             "now_playing" | "lyrics" | "queue" => {
                 if self.player.snapshot().track.is_none() {
@@ -3123,7 +3123,7 @@ impl AppView {
                     self.start_now_animation(cx);
                 }
                 cx.notify();
-                Ok("Jiyin Music is in front.".into())
+                Ok("Hongchen Zhiyin is in front.".into())
             }
             other => Err(format!(
                 "view is main, now_playing, lyrics or queue, not {other:?}"
