@@ -18,7 +18,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = $m.Groups[1].Value
 }
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $ExePath = Join-Path $RepoRoot ".local\build-env\cargo-target\release\jiyin-app.exe"
+    $ExePath = Join-Path $RepoRoot "build\cargo-target\release\jiyin-app.exe"
     if (-not (Test-Path -LiteralPath $ExePath)) {
         $ExePath = Join-Path $RepoRoot "target\release\jiyin-app.exe"
     }
@@ -28,7 +28,7 @@ if (-not (Test-Path -LiteralPath $ExePath)) {
     if (Test-Path -LiteralPath $alt) { $ExePath = $alt } else { throw "找不到 Release 主程序：$ExePath；请先执行 cargo build --release -p jiyin-app" }
 }
 
-$Dist = Join-Path $RepoRoot ".local\dist"
+$Dist = Join-Path $RepoRoot "dist"
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 $BaseName = "HongChenZhiYin-v$Version-win-x64"
 $PortableDirName = "$BaseName-portable"

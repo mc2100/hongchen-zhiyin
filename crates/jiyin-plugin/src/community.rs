@@ -313,6 +313,33 @@ pub fn source_page(source: &str, query: &str, page: i64) -> Result<CommunityPage
     Ok(result)
 }
 
+/// Queries several custom community sources concurrently, preserving the
+/// configured order in the returned results so de-duplication stays stable.
+pub fn source_pages(sources: &[String], query: &str, page: i64) -> Vec<(String, Result<CommunityPage, String>)> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let results: Vec<Result<CommunityPage, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                let source = source.clone();
+                let query = query.to_string();
+                scope.spawn(move || source_page(&source, &query, page))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or_else(|_| Err("社区源加载线程异常退出".into())))
+            .collect()
+    });
+    sources
+        .iter()
+        .cloned()
+        .zip(results)
+        .collect()
+}
+
 /// A plugin's name without the app's in front, as repositories tend to be
 /// named: `mygo-music-youtube-music` is `youtube-music`.
 pub fn short_name(name: &str) -> String {

@@ -6204,21 +6204,7 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             let (items, warnings) = cx
                 .background_spawn(async move {
-                    let mut merged: Vec<(crate::style_pack::RemotePack, String)> = Vec::new();
-                    let mut warnings = Vec::new();
-                    for source in sources {
-                        match crate::style_pack::fetch_index(&source) {
-                            Ok(list) => {
-                                for pack in list {
-                                    if !merged.iter().any(|(p, _)| p.id == pack.id) {
-                                        merged.push((pack, source.clone()));
-                                    }
-                                }
-                            }
-                            Err(err) => warnings.push(err),
-                        }
-                    }
-                    (merged, warnings)
+                    crate::style_pack::fetch_indices(&sources)
                 })
                 .await;
             this.update(cx, |view, cx| {
@@ -6483,8 +6469,8 @@ impl AppView {
                         Err(err) => warnings.push(err),
                     }
                     if reset {
-                        for source in custom_sources {
-                            match jiyin_plugin::source_page(&source, &query, 1) {
+                        for (source, page) in jiyin_plugin::source_pages(&custom_sources, &query, 1) {
+                            match page {
                                 Ok(page) => {
                                     for item in page.listings {
                                         if !listings.iter().any(|l| l.repo.eq_ignore_ascii_case(&item.repo)) {

@@ -22,22 +22,31 @@
 cargo check --release -p jiyin-app
 
 # Release 构建（fat LTO，耗时数分钟）
+$env:CARGO_TARGET_DIR = "C:\Users\Administrator\Desktop\hczy\build\cargo-target"
 cargo build --release -p jiyin-app
-# 产物：target\release\jiyin-app.exe
+# 产物：build\cargo-target\release\jiyin-app.exe
 
 # 单元测试
 cargo test -p jiyin-core -p jiyin-plugin -p jiyin-player -p jiyin-ui
 ```
 
-> 本机统一约定：所有本地构建/打包/归档内容都放在仓库内被 `.gitignore` 忽略的 `.local\` 目录，不再散落于 `C:\jy-target`、`C:\jybuild-target` 或桌面。由于 MSVC `windres` 对中文路径支持不佳，本机额外建立两个零占用的 ASCII 目录联接：`C:\hc-src` → 仓库根目录、`C:\hc-build` → `<仓库>\.local\build-env`；实际文件仍全部存放在仓库 `.local\` 内。推荐用 MSYS2 bash 执行 `export PATH=/mingw64/bin:$PATH; export CARGO_TARGET_DIR=/c/hc-build/cargo-target; export GPUI_SHADERS_DIR=C:/hc-build/cargo-target/release/build/gpui-fast-d3d11/11a34cd5905e2f06/out; cd /c/hc-src && cargo build --release -p jiyin-app`。`scripts/build-release.ps1` 默认从 `.local\build-env\cargo-target\release\jiyin-app.exe` 取产物，并输出安装包 / 便携版 / `SHA256SUMS.txt` 到 `.local\dist\`。
+> 本机统一约定：项目根目录固定为纯 ASCII 路径 `C:\Users\Administrator\Desktop\hczy`（彻底避开 MSVC `windres` 不支持中文路径的问题，无需目录联接）。构建、打包、备份、归档各自使用项目内独立且被 `.gitignore` 忽略的目录，不再散落到其他位置：
+> - `build\cargo-target\`：Cargo 构建缓存与产物；
+> - `dist\`：打包输出的安装版 / 便携版 / `SHA256SUMS.txt`；
+> - `backups\`：当前交付 `jiyin.exe` 与全部 `jiyin.rNN.bak.exe` 历史备份；
+> - `archive\`：历史旧版源码、旧项目与日志归档。
+>
+> 推荐用 MSYS2 bash 构建：`export PATH=/mingw64/bin:$PATH; export CARGO_TARGET_DIR=/c/Users/Administrator/Desktop/hczy/build/cargo-target; export GPUI_SHADERS_DIR=C:/Users/Administrator/Desktop/hczy/build/cargo-target/release/build/gpui-fast-d3d11/11a34cd5905e2f06/out; cd /c/Users/Administrator/Desktop/hczy && cargo build --release -p jiyin-app`。`scripts/build-release.ps1` 默认从 `build\cargo-target\release\jiyin-app.exe` 取产物，并输出到 `dist\`。
 
 ## 3. 目录与数据
 
 | 路径 | 用途 |
 | --- | --- |
-| `<仓库>\.local\build-env\` | 本机 Cargo 构建环境与 `cargo-target` 缓存（不进 Git、不上传；`C:\hc-build` 为其 ASCII 入口） |
-| `<仓库>\.local\dist\` | 打包输出的安装版 / 便携版 / `SHA256SUMS.txt` |
-| `<仓库>\.local\legacy\` | 历史旧版源码、旧备份项目与日志归档（只保留在本机，不进 Git） |
+| `C:\Users\Administrator\Desktop\hczy\` | 唯一项目根目录（源码、文档、脚本，纯 ASCII） |
+| `<项目>\build\cargo-target\` | 本机 Cargo 构建环境与缓存（不进 Git、不上传） |
+| `<项目>\dist\` | 打包输出的安装版 / 便携版 / `SHA256SUMS.txt` |
+| `<项目>\backups\` | 项目外的交付 exe 与全部历史版本备份（不进 Git、不上传） |
+| `<项目>\archive\` | 历史旧版源码、旧备份项目与日志归档（仅本机，不进 Git） |
 | `%APPDATA%\jiyin\` | 默认应用数据：`settings.json`、`plugins/`、`style-packs/`、`updates/` 等 |
 | `%APPDATA%\jiyin\plugins\` | 音源 / 脚本插件安装目录 |
 | `%APPDATA%\jiyin\style-packs\` | 默认样式包 / 舞台组件 / Folia 社区样式目录（可在设置中修改集中存储根目录） |

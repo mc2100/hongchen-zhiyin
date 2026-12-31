@@ -24,7 +24,7 @@ mod version;
 
 pub use community::{
     community, github_download_urls, github_mirror, set_github_mirror, short_name, source_page,
-    CommunityPage, Listing, COMMUNITY_PER_PAGE, TOPIC,
+    source_pages, CommunityPage, Listing, COMMUNITY_PER_PAGE, TOPIC,
 };
 pub use headers::{RequestHeaders, KIND_AUDIO, KIND_IMAGE};
 pub use install::{

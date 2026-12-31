@@ -719,6 +719,43 @@ pub fn index_url(source: &str) -> String {
 }
 
 /// 拉取美化插件索引（阻塞调用，请放到后台线程）。远端为空或没有已知条目时返回空列表。
+/// Fetches several beautify community indexes concurrently while preserving
+/// source order (built-in source first) and de-duplicating packs by id.
+pub fn fetch_indices(sources: &[String]) -> (Vec<(RemotePack, String)>, Vec<String>) {
+    if sources.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let results: Vec<Result<Vec<RemotePack>, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                let source = source.clone();
+                scope.spawn(move || fetch_index(&source))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or_else(|_| Err("美化社区源加载线程异常退出".into())))
+            .collect()
+    });
+    let mut merged: Vec<(RemotePack, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut warnings = Vec::new();
+    for (source, result) in sources.iter().zip(results) {
+        match result {
+            Ok(list) => {
+                for pack in list {
+                    if seen.insert(pack.id.clone()) {
+                        merged.push((pack, source.clone()));
+                    }
+                }
+            }
+            Err(err) => warnings.push(err),
+        }
+    }
+    (merged, warnings)
+}
+
 pub fn fetch_index(source: &str) -> Result<Vec<RemotePack>, String> {
     let url = index_url(source);
     let timeout = std::time::Duration::from_secs(15);

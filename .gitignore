@@ -3,6 +3,9 @@
 /dist
 /.tmp
 /.local/
+/build/
+/backups/
+/archive/
 /jiyin.exe
 **/*.rs.bk
 *.log

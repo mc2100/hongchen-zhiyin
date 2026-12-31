@@ -362,6 +362,7 @@ pub fn set_enabled(id: &str, enabled: bool) {
     write_cache_atomic(&disabled_file(), &text);
     *disabled_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
     *installed_mods_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *style_modes_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Installed mod ids (fast directory scan, no JSON parsing).
@@ -419,6 +420,7 @@ fn installed_mods_cache() -> &'static Mutex<Option<Vec<InstalledMod>>> {
 /// after every install / uninstall / enable change.
 pub fn invalidate_installed_cache() {
     *installed_mods_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *style_modes_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
     manifest_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
@@ -685,9 +687,27 @@ pub fn runtime_mods_for_style(style: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn style_modes_cache() -> &'static Mutex<Option<Vec<ModStyle>>> {
+    static CACHE: OnceLock<Mutex<Option<Vec<ModStyle>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
 /// Visualizer modes contributed by installed + enabled community style mods.
 /// Mode ids follow Folia's own prefix rule: `mod:<modId>:<registeredId>`.
 pub fn style_modes() -> Vec<ModStyle> {
+    if let Ok(guard) = style_modes_cache().lock() {
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
+        }
+    }
+    let modes = style_modes_uncached();
+    if let Ok(mut guard) = style_modes_cache().lock() {
+        *guard = Some(modes.clone());
+    }
+    modes
+}
+
+fn style_modes_uncached() -> Vec<ModStyle> {
     let mut out = Vec::new();
     for m in installed_mods() {
         if !m.enabled {
