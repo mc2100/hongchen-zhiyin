@@ -23,8 +23,8 @@ mod typescript;
 mod version;
 
 pub use community::{
-    community, github_download_urls, github_mirror, set_github_mirror, short_name, CommunityPage,
-    Listing, COMMUNITY_PER_PAGE, TOPIC,
+    community, github_download_urls, github_mirror, set_github_mirror, short_name, source_page,
+    CommunityPage, Listing, COMMUNITY_PER_PAGE, TOPIC,
 };
 pub use headers::{RequestHeaders, KIND_AUDIO, KIND_IMAGE};
 pub use install::{
@@ -37,6 +37,7 @@ pub use lang::{language, set_language, LANGUAGES};
 pub use manifest::{Manifest, Permissions, Programs};
 pub use native::{is_native_main, NativePlugin};
 pub use plugin::{discover, Plugin, PluginError, Shared};
+pub use typescript::{ts_compiler_available, ts_compiler_path};
 pub use version::{is_newer, version_numbers, NeedsNewerApp};
 
 /// The version of the app, which decides whether a plugin's `minAppVersion`

@@ -281,7 +281,7 @@ pub(crate) fn setting_row(
     let inner = match kind {
         SettingControl::Boolean => boolean_control(view, index, setting, &edit, cx),
         SettingControl::Select => select_control(view, index, setting, &edit, cx),
-        SettingControl::Password | SettingControl::Text => text_control(view, index, setting),
+        SettingControl::Password | SettingControl::Text => text_control(view, index, setting, theme),
     };
     // A password is kept by its buttons, and any typed setting that failed to
     // save offers to try again or put it back, as `ui_source_settings.go`
@@ -290,6 +290,7 @@ pub(crate) fn setting_row(
         || (kind != SettingControl::Text && edit.failed)
     {
         v_flex()
+            .w_full()
             .items_end()
             .gap_2()
             .child(inner)
@@ -305,13 +306,35 @@ pub(crate) fn setting_row(
         }
         detail.push_str(link);
     }
-    section(&setting.label, &detail, control, theme)
+    if kind == SettingControl::Text || kind == SettingControl::Password {
+        section_wide(&setting.label, &detail, control, theme)
+    } else {
+        section(&setting.label, &detail, control, theme)
+    }
 }
 
 /// A text or password setting, in the field made for it.
-fn text_control(view: &AppView, index: usize, setting: &Setting) -> AnyElement {
+fn text_control(view: &AppView, index: usize, setting: &Setting, theme: &Theme) -> AnyElement {
     match view.setting_input(index, &setting.key) {
-        Some(input) => Input::new(input).w(px(240.)).into_any_element(),
+        Some(input) => div()
+            .h(px(32.))
+            .w_full()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .flex()
+            .items_center()
+            .px(px(8.))
+            .child(
+                Input::new(input)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .w_full()
+                    .text_size(px(13.)),
+            )
+            .into_any_element(),
         None => div().into_any_element(),
     }
 }
@@ -430,6 +453,7 @@ fn section(title: &str, detail: &str, control: AnyElement, theme: &Theme) -> Any
         .child(
             v_flex()
                 .flex_1()
+                .min_w_0()
                 .gap_1()
                 .child(
                     div()
@@ -445,6 +469,37 @@ fn section(title: &str, detail: &str, control: AnyElement, theme: &Theme) -> Any
                         .child(detail.to_string()),
                 ),
         )
-        .child(control)
+        .child(div().flex_shrink_0().child(control))
+        .into_any_element()
+}
+
+/// A typed setting gets the full width for its field: long notes, tokens and
+/// URLs stay inside the card instead of being cut off at a 240px edge.
+fn section_wide(title: &str, detail: &str, control: AnyElement, theme: &Theme) -> AnyElement {
+    let hover = theme.muted;
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(10.))
+        .hover(move |row| row.bg(hover))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_semibold()
+                .text_color(theme.foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child(detail.to_string()),
+        )
+        .child(div().w_full().min_w_0().mt(px(6.)).child(control))
         .into_any_element()
 }

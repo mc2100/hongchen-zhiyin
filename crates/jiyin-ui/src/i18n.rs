@@ -88,6 +88,8 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Queue" => "播放队列",
         "Up Next" => "播放队列",
         "Stage" => "舞台",
+        "Translation & Pronunciation" => "翻译与注音",
+        "Stage, Extensions & Performance" => "舞台、扩展与性能",
         "Wall" => "歌词墙",
         "Nothing queued yet." => "队列还是空的",
         "No lyrics" => "没有歌词",
@@ -132,7 +134,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Connected" => "已连接",
         "Agents" => "智能体",
         "No agent is connected. Agents connect as they start, once Jiyin Music is added to them." => {
-            "还没有智能体连接。将寂音音乐添加到智能体后，它们会在启动时自动连接。"
+            "还没有智能体连接。将红尘之音添加到智能体后，它们会在启动时自动连接。"
         }
         "Try asking an agent to “play something calm while I refactor”, “tell me about this song” or “make a playlist of 90s Britpop”." => {
             "试着对智能体说：“重构的时候放点舒缓的音乐”“介绍一下这首歌”或“做一个 90 年代英伦摇滚歌单”。"
@@ -142,7 +144,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Added from another place: add it again to use this app" => {
             "已从其他位置添加：重新添加以使用当前应用"
         }
-        "Start a new session of it to use Jiyin Music" => "开启新会话即可使用寂音音乐",
+        "Start a new session of it to use Jiyin Music" => "开启新会话即可使用红尘之音",
         "Not added yet" => "尚未添加",
         "Added" => "已添加",
         "Add" => "添加",
@@ -230,6 +232,20 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't download this song" => "下载失败，请稍后再试",
         "Song" => "歌曲",
         "Playback" => "播放",
+        "Motion" => "动画",
+        "Interface Animations" => "界面动画",
+        "Play animations across the app. Turning them off jumps every transition straight to its end and lowers CPU, GPU and memory use." => {
+            "开启整个软件的界面动画；关闭后所有过渡直接跳到终点，CPU、显卡和内存占用都会更低"
+        }
+        "Animation Frame Rate" => "动画帧率",
+        "How many frames per second self-drawn animations run at. Lower uses less CPU and GPU." => {
+            "软件自绘动画每秒绘制的帧数，越低越省 CPU 和显卡"
+        }
+        "Animation Curve" => "动画曲线",
+        "How animations ease: Smooth, Linear, Quick or Spring." => {
+            "动画的缓动方式：平滑、线性、快速或弹性"
+        }
+        "Spring" => "弹性",
         "Quality" => "音质",
         "Standard" => "标准",
         "High" => "高",
@@ -243,6 +259,52 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         }
         "Cache" => "缓存",
         "Song Cache" => "歌曲缓存",
+        "Choose whether the song cache is limited by disk capacity, how many of your most played songs it keeps, or both." => {
+            "选择歌曲缓存按磁盘容量限制、按保留的常听歌曲数量限制，或两者同时限制"
+        }
+        "Both" => "两者都有",
+        "Songs" => "首",
+        "How much disk the song cache may use, and how many of your most played songs it keeps; Off turns that part off." => {
+            "歌曲缓存最多占用的磁盘空间，以及保留多少首最常听的歌曲；关则关闭对应限制"
+        }
+        "Capacity" => "容量",
+        "Most Played" => "常听",
+        "Preload Songs" => "预加载",
+        "Fetch the next and previous songs ahead into the song cache, so starting either one is instant; the previous song uses a little more network and disk." => {
+            "提前把下一首和上一首歌取到歌曲缓存，切歌可立即衔接；预加载上一首会多占一点网络与磁盘"
+        }
+        "Preload the Next Song" => "预加载下一首",
+        "Fetch the next song's audio ahead into the song cache, so it starts at once when this one ends." => {
+            "提前把下一首歌的音频取到歌曲缓存，当前歌曲播完即可立即衔接"
+        }
+        "Preload the Previous Song" => "预加载上一首",
+        "Also fetch the previous song ahead into the song cache, so going back starts at once; uses a little more network and disk." => {
+            "同时提前把上一首歌取到歌曲缓存，点上一首可立即播放；会多占一点网络与磁盘"
+        }
+        "Skip Unplayable Songs" => "无法播放时自动跳过",
+        "This plugin can't post comments" => "当前插件不支持发送评论",
+        "Give a short ding and move straight to the next song when one can't be played (VIP only, region locked or the stream failed to load); turn off to stop on that song instead." => {
+            "歌曲因 VIP、地区限制或音频拉取失败而无法播放时，叮一声提示并直接跳到下一首；关闭后会停在当前歌曲并显示原因"
+        }
+        "Smart Transition" => "智能过渡",
+        "Blend the next song in on a bar line like a DJ, lining up tempo and key, and shortening the blend when the keys are far apart; its curve can be tuned below." => {
+            "像 DJ 换碟一样在小节线上把下一首混进来，按速度与调性对齐；调性相差太远时自动缩短交叉时长，曲线可在下方调整"
+        }
+        "Transition Length" => "过渡时长",
+        "How many seconds the two songs overlap during a smart transition." => {
+            "智能过渡时两首歌重叠交叉的秒数"
+        }
+        "Transition Curve" => "过渡曲线",
+        "How the volumes cross over: Smooth keeps the loudness even, Linear moves both evenly, Quick swaps them near the middle." => {
+            "两首歌音量的交叉方式：平滑保持响度均匀，线性匀速交换，快速在中间迅速切换"
+        }
+        "Smooth" => "平滑",
+        "Linear" => "线性",
+        "Quick" => "快速",
+        "Most-Played Cache" => "常听歌曲缓存",
+        "Keep up to this many of your most played songs and drop the least played ones when full; Off turns the limit off." => {
+            "最多保留这么多首最常听的歌曲，满了以后把听得较少的挤出去；关则不限数量"
+        }
         "Cover Resolution" => "封面清晰度",
         "How sharp covers load, as a share of the size they show at; lower saves network, memory and GPU. Type any percentage from 10 to 200." => {
             "按封面显示尺寸的比例加载；越低越省流量、内存与显卡，也可输入 10 到 200 的任意百分比"
@@ -251,6 +313,35 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Where plugins and updates are downloaded from GitHub; a custom mirror is a prefix put before the address." => {
             "插件与更新从 GitHub 下载时使用的线路；自定义填写拼在下载地址前的镜像前缀"
         }
+        "Fonts" => "字体",
+        "Interface Font" => "界面字体",
+        "Lyrics Font" => "歌词页字体",
+        "Floating Lyrics Font" => "悬浮歌词字体",
+        "Stage Font" => "舞台字体",
+        "The typeface used across the app; System keeps the Windows UI font." => {
+            "整个软件使用的字体；系统则使用 Windows 默认界面字体"
+        }
+        "The typeface of the scrolling lyrics pane." => "歌词页滚动歌词使用的字体",
+        "The typeface drawn on the stage." => "舞台渲染歌词使用的字体",
+        "Interface Weight" => "界面粗细",
+        "Lyrics Weight" => "歌词粗细",
+        "Stage Weight" => "舞台粗细",
+        "How heavy the app's own text is." => "软件界面文字的粗细",
+        "How heavy the lyrics pane text is." => "歌词页文字的粗细",
+        "How heavy the stage text is." => "舞台文字的粗细",
+        "Light Weight" => "细",
+        "Regular Weight" => "中",
+        "Bold Weight" => "粗",
+        "Pick a Font" => "选择字体",
+        "Windows UI font" => "Windows 界面字体",
+        "System" => "系统字体",
+        "Thin" => "极细",
+        "Light" => "细体",
+        "Regular" => "常规",
+        "Medium" => "中等",
+        "SemiBold" => "半粗",
+        "Bold" => "粗体",
+        "ExtraBold" => "特粗",
         "Auto" => "自动",
         "Direct" => "直连",
         "Custom" => "自定义",
@@ -354,6 +445,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Couldn't play this song" => "无法播放这首歌",
         "Updating…" => "正在更新…",
         "Grow From the Cover" => "从封面展开",
+        "Floating Lyrics" => "悬浮歌词",
         "Now Playing opens out of the cover in the player bar and shrinks back into it, rather than sliding up from the bottom" => {
             "播放页从播放条的封面展开，关闭时缩回封面，而不是从底部滑上来"
         }
@@ -697,9 +789,9 @@ pub fn install_question(language: Language, name: &str, version: &str) -> String
 /// `plugin_install.go` writes it.
 pub fn needs_newer_app(language: Language, plugin: &str, version: &str) -> String {
     if language == Language::Chinese {
-        format!("{plugin} 需要寂音 {version} 或更高版本，请先更新寂音。")
+        format!("{plugin} 需要红尘之音 {version} 或更高版本，请先更新红尘之音。")
     } else {
-        format!("{plugin} needs jiyin {version} or later. Update jiyin first.")
+        format!("{plugin} needs Hongchen Zhiyin {version} or later. Update Hongchen Zhiyin first.")
     }
 }
 

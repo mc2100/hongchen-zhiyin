@@ -7,13 +7,14 @@ use crate::ahead::{file_path, Ahead, AheadAudio};
 use crate::download::{Cache, Download, DownloadStatus};
 use crate::fade::{Fader, FADE_IN, FADE_OUT};
 use crate::queue::{Queue, Repeat};
-use crate::spectrum::{Metered, Spectrum};
+use crate::spectrum::{analyze_file, Estimate, Metered, Spectrum};
 use crate::{Feed, PlaybackFailure, Snapshot, Sources};
 use jiyin_core::{
     Playback, RemoteState, Source, SourceError, SourceErrorKind, SourceResult, Stream, Track,
 };
 use jiyin_lyrics::{from_source, Line};
 use rodio::Source as _;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,6 +71,26 @@ pub(crate) enum Command {
     SetVolume(f32),
     SetQuality(String),
     SetNormalize(bool),
+    /// Whether the audio just after and just before what plays is fetched
+    /// ahead of time; the next song is on by default.
+    SetPreload {
+        next: bool,
+        prev: bool,
+    },
+    /// Whether a song that can't be played gives a ding and moves on.
+    SetSkipUnplayable(bool),
+    /// How a song hands over to the next: on or off, how many seconds the
+    /// overlap lasts, and the shape of the volume curve.
+    SetTransition {
+        on: bool,
+        seconds: f32,
+        curve: String,
+    },
+    /// What hearing the next song's file said of its tempo and key.
+    NextEstimate {
+        key: String,
+        result: Option<Estimate>,
+    },
     ToggleShuffle,
     CycleRepeat,
     Loaded {
@@ -251,6 +272,93 @@ impl Remote {
     }
 }
 
+/// The shape of the volume handover across a smart transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Curve {
+    /// Equal power: the sum of squares stays level, no dip in the middle.
+    Smooth,
+    /// Both move in a straight line.
+    Linear,
+    /// Each holds its side and the swap happens quickly in the middle.
+    Quick,
+}
+
+impl Curve {
+    fn from_name(name: &str) -> Self {
+        match name {
+            "linear" => Self::Linear,
+            "quick" => Self::Quick,
+            _ => Self::Smooth,
+        }
+    }
+
+    /// How loud the song leaving and the song coming in are at `t` through
+    /// the overlap, from 0 to 1.
+    fn gains(self, t: f32) -> (f32, f32) {
+        let t = t.clamp(0., 1.);
+        match self {
+            Self::Smooth => {
+                let angle = t * std::f32::consts::FRAC_PI_2;
+                (angle.cos(), angle.sin())
+            }
+            Self::Linear => (1. - t, t),
+            Self::Quick => {
+                let s = t * t * (3. - 2. * t);
+                (1. - s, s)
+            }
+        }
+    }
+}
+
+// Camelot wheel place of a key: its number 1 to 12, and true for minor.
+fn camelot(root: u8, minor: bool) -> (u8, bool) {
+    // Camelot: 1A Ab minor, 1B B major; 8A A minor, 8B C major; 9B G major.
+    let major = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
+    let minor_wheel = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
+    let number = if minor {
+        minor_wheel[root as usize % 12]
+    } else {
+        major[root as usize % 12]
+    };
+    (number, minor)
+}
+
+/// How far apart two keys are on the Camelot wheel: 0 the same, 1 relative
+/// or a step round, 2 two steps, and so on.
+fn key_distance(a: (u8, bool), b: (u8, bool)) -> u8 {
+    let steps = |x: u8, y: u8| -> u8 {
+        let d = x.abs_diff(y);
+        d.min(12 - d)
+    };
+    if a.1 == b.1 {
+        steps(a.0, b.0)
+    } else {
+        let d = steps(a.0, b.0);
+        if d == 0 {
+            1
+        } else {
+            d + 1
+        }
+    }
+}
+
+/// A song on its way in while the one playing fades out: both play together
+/// for `dur`, then the incoming one becomes the output.
+struct Xfade {
+    incoming: Arc<rodio::Player>,
+    spectrum: Arc<Spectrum>,
+    stream: Stream,
+    watch: Arc<WatchState>,
+    download: Option<DownloadStatus>,
+    gain: f32,
+    /// The place in the play order the incoming song takes.
+    next_position: usize,
+    dur: Duration,
+    curve: Curve,
+    elapsed: Duration,
+    last: Instant,
+}
+
 pub(crate) struct Engine {
     shared: Arc<RwLock<Snapshot>>,
     sources: Sources,
@@ -292,6 +400,28 @@ pub(crate) struct Engine {
     remote_polling: bool,
     remote_last_poll: Instant,
     ahead: Option<Arc<Ahead>>,
+    /// The previous track fetched ahead into the song cache, so stepping back
+    /// opens it from disk at once. Kept apart from `ahead`, which is consumed
+    /// when the next track opens.
+    prev_ahead: Option<Arc<Ahead>>,
+    preload_next: bool,
+    preload_prev: bool,
+    /// When a song can't be fetched or is VIP-only, skip to the next one and
+    /// count it so the app can give a short ding.
+    skip_unplayable: bool,
+    skips: Arc<Mutex<u64>>,
+    /// Smart transition: overlap the next song in on a bar line, aligned in
+    /// tempo and key, over `transition_len` seconds along `transition_curve`.
+    smart_transition: bool,
+    transition_len: Duration,
+    transition_curve: Curve,
+    xfade: Option<Xfade>,
+    /// The spectrum of what plays, kept from open so its tempo and key can
+    /// be read for the transition.
+    current_spectrum: Option<Arc<Spectrum>>,
+    /// What was heard of the next song's file, by source, id and quality.
+    next_est: HashMap<String, Option<Estimate>>,
+    est_pending: HashSet<String>,
     failures: Arc<Mutex<Vec<PlaybackFailure>>>,
     /// The spectrum of what plays, shared with the player the views read.
     spectrum: Arc<Mutex<Option<Arc<Spectrum>>>>,
@@ -307,6 +437,7 @@ impl Engine {
         cache: Cache,
         tx: Sender<Command>,
         failures: Arc<Mutex<Vec<PlaybackFailure>>>,
+        skips: Arc<Mutex<u64>>,
         spectrum: Arc<Mutex<Option<Arc<Spectrum>>>>,
     ) -> Self {
         // Remote commands run one after another, off the engine's thread, for
@@ -359,6 +490,18 @@ impl Engine {
             remote_polling: false,
             remote_last_poll: Instant::now(),
             ahead: None,
+            prev_ahead: None,
+            preload_next: true,
+            preload_prev: false,
+            skip_unplayable: true,
+            skips,
+            smart_transition: false,
+            transition_len: Duration::from_secs(4),
+            transition_curve: Curve::Smooth,
+            xfade: None,
+            current_spectrum: None,
+            next_est: HashMap::new(),
+            est_pending: HashSet::new(),
             failures,
             spectrum,
             download: None,
@@ -380,7 +523,7 @@ impl Engine {
     pub(crate) fn run(mut self, rx: Receiver<Command>) {
         self.sync();
         loop {
-            let wait = if self.fade.fading() {
+            let wait = if self.fade.fading() || self.xfade.is_some() {
                 Duration::from_millis(8)
             } else {
                 Duration::from_millis(100)
@@ -455,7 +598,11 @@ impl Engine {
                 }
                 let position = self.queue.at().max(0) as usize;
                 let from = Duration::from_millis(session.position.max(0) as u64);
-                self.load(position, false, from, 0, 0);
+                // Restored paused: keep the queue, cover and lyrics in memory
+                // but leave the audio device, decoder and stream closed until
+                // the listener presses play. An app opened on a paused song
+                // then starts without the playback pipeline's memory.
+                self.restore_paused(position, from);
             }
             Command::PlayNext(tracks) => self.insert_queue(tracks, true),
             Command::Enqueue(tracks) => self.insert_queue(tracks, false),
@@ -493,6 +640,46 @@ impl Engine {
             Command::SetNormalize(on) => {
                 self.normalize = on;
                 self.apply_gain();
+            }
+            Command::SetPreload { next, prev } => {
+                self.preload_next = next;
+                self.preload_prev = prev;
+                if !next {
+                    self.cancel_xfade();
+                    self.drop_ahead();
+                }
+                if !prev {
+                    self.prev_ahead = None;
+                }
+                self.get_ahead();
+            }
+            Command::SetSkipUnplayable(on) => self.skip_unplayable = on,
+            Command::SetTransition { on, seconds, curve } => {
+                self.smart_transition = on;
+                self.transition_len =
+                    Duration::from_secs_f32(seconds.clamp(1.0, 15.0));
+                self.transition_curve = Curve::from_name(&curve);
+                if !on {
+                    self.cancel_xfade();
+                } else {
+                    self.get_ahead();
+                }
+            }
+            Command::NextEstimate { key, result } => {
+                self.est_pending.remove(&key);
+                // Bound the per-song estimate cache; when it fills, drop half so
+                // a long library cannot accumulate one entry per song forever.
+                const EST_CAP: usize = 256;
+                if self.next_est.len() >= EST_CAP {
+                    let keep: std::collections::HashSet<String> = self
+                        .next_est
+                        .keys()
+                        .cloned()
+                        .take(self.next_est.len() / 2)
+                        .collect();
+                    self.next_est.retain(|k, _| keep.contains(k));
+                }
+                self.next_est.insert(key, result);
             }
             Command::ToggleShuffle => {
                 self.queue.set_shuffle(!self.queue.shuffle());
@@ -603,6 +790,7 @@ impl Engine {
                 self.stream = Some(loaded.stream);
                 self.watch = Some(loaded.watch);
                 self.download = loaded.download.clone();
+                self.current_spectrum = Some(loaded.spectrum.clone());
                 if let Ok(mut active) = self.spectrum.lock() {
                     *active = Some(loaded.spectrum.clone());
                 }
@@ -627,6 +815,15 @@ impl Engine {
                     }
                     self.fade.fade(1.0, FADE_IN);
                     self.record();
+                    // Count the play for the most-played cache: when its song
+                    // cap is full, the least played one is pushed out.
+                    if let Some(track) = self.queue.current() {
+                        self.cache.played(
+                            track.source.as_deref().unwrap_or(""),
+                            &track.id,
+                            &self.quality,
+                        );
+                    }
                 } else if let Some(out) = &self.out {
                     out.pause();
                 }
@@ -654,14 +851,18 @@ impl Engine {
     }
 
     fn stop_audio(&mut self) {
+        self.cancel_xfade();
         if let Some(out) = self.out.take() {
             out.stop();
         }
         if let Ok(mut active) = self.spectrum.lock() {
             *active = None;
         }
+        self.current_spectrum = None;
         self.download = None;
         self.watch = None;
+        self.ahead = None;
+        self.prev_ahead = None;
         self.mode = Mode::Idle;
         self.fade.attach(1.0);
         self.fade_stops = false;
@@ -677,6 +878,13 @@ impl Engine {
     /// The track that plays when the current one ends, if one does by itself:
     /// not a radio's next, which its feed may not have given yet.
     fn up_next(&self) -> Option<Track> {
+        self.up_next_at().map(|(_, track)| track)
+    }
+
+    /// The track that plays when the current one ends, and its place in the
+    /// play order, if one does by itself: not a radio's next, which its feed
+    /// may not have given yet.
+    fn up_next_at(&self) -> Option<(usize, Track)> {
         let at = self.queue.at();
         let len = self.queue.order().len();
         if at < 0 || at as usize >= len || self.queue.repeat() == Repeat::One {
@@ -693,40 +901,94 @@ impl Engine {
             return None;
         }
         let index = *self.queue.order().get(next)?;
-        self.queue.tracks().get(index).cloned()
+        let track = self.queue.tracks().get(index).cloned()?;
+        Some((next, track))
     }
 
     /// Asks for the next track's audio once the current one plays, unless it's
     /// kept already or its source plays it elsewhere. What was asked for
     /// before that isn't next any more is let go.
     fn get_ahead(&mut self) {
+        // Nothing is open yet (a session restored paused, or playback idle):
+        // prefetching the next song would download or decode a track nobody is
+        // about to play, and keep its buffer in memory. The prefetch starts
+        // when a track is actually loaded, in `loaded`.
+        if self.out.is_none() {
+            self.drop_ahead();
+            self.prev_ahead = None;
+            return;
+        }
         let quality = self.quality.clone();
-        let Some(track) = self.up_next() else {
-            self.drop_ahead();
-            return;
-        };
-        if let Some(ahead) = &self.ahead {
-            if ahead.is(&track, &quality) {
-                return;
+        if self.preload_next {
+            if let Some(track) = self.up_next() {
+                let current = self.ahead.as_ref().is_some_and(|ahead| ahead.is(&track, &quality));
+                if !current {
+                    self.drop_ahead();
+                    let source = self.source_of(&track);
+                    if let Some(source) = source {
+                        if source.info().playback != Playback::Remote {
+                            let source_id = track.source.clone().unwrap_or_default();
+                            if !self.cache.has(&source_id, &track.id, &quality) {
+                                self.ahead = Some(Ahead::start(
+                                    source,
+                                    self.cache.clone(),
+                                    &track,
+                                    &quality,
+                                ));
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.drop_ahead();
             }
+        } else {
             self.drop_ahead();
         }
-        let Some(source) = self.source_of(&track) else {
-            return;
-        };
-        if source.info().playback == Playback::Remote {
-            return;
+        if self.preload_prev {
+            if let Some(track) = self.up_prev() {
+                let current = self
+                    .prev_ahead
+                    .as_ref()
+                    .is_some_and(|ahead| ahead.is(&track, &quality));
+                if !current {
+                    self.prev_ahead = None;
+                    if let Some(source) = self.source_of(&track) {
+                        let source_id = track.source.clone().unwrap_or_default();
+                        if source.info().playback != Playback::Remote
+                            && !self.cache.has(&source_id, &track.id, &quality)
+                        {
+                            self.prev_ahead = Some(Ahead::start(
+                                source,
+                                self.cache.clone(),
+                                &track,
+                                &quality,
+                            ));
+                        }
+                    }
+                }
+            } else {
+                self.prev_ahead = None;
+            }
+        } else {
+            self.prev_ahead = None;
         }
-        let source_id = track.source.clone().unwrap_or_default();
-        if self.cache.has(&source_id, &track.id, &quality) {
-            return;
+    }
+
+    /// The track just before what plays in the play order, wrapping to the
+    /// last like the previous button does.
+    fn up_prev(&self) -> Option<Track> {
+        let at = self.queue.at();
+        let len = self.queue.order().len();
+        if at < 0 || at as usize >= len || len <= 1 {
+            return None;
         }
-        self.ahead = Some(Ahead::start(
-            source,
-            self.cache.clone(),
-            &track,
-            &quality,
-        ));
+        let prev = self.queue.prev_position()?;
+        if prev == at as usize {
+            return None;
+        }
+        let index = *self.queue.order().get(prev)?;
+        self.queue.tracks().get(index).cloned()
     }
 
     /// What was asked for ahead of `track` at `quality`, if it was.
@@ -742,6 +1004,39 @@ impl Engine {
     /// in. What has all come in stays in the cache.
     fn drop_ahead(&mut self) {
         self.ahead = None;
+    }
+
+    /// Picks up the current track of a restored session without opening or
+    /// decoding its audio yet. Everything the UI needs while paused — the
+    /// track, its saved position, its cover from the queue and its lyrics —
+    /// is put in place; pressing play later runs through the normal `load`
+    /// path starting at `pending`, so resuming at the saved spot works even
+    /// though no output was ever opened.
+    fn restore_paused(&mut self, position: usize, from: Duration) {
+        let Some(index) = self.queue.order().get(position).copied() else {
+            return;
+        };
+        let Some(track) = self.queue.tracks().get(index).cloned() else {
+            return;
+        };
+        self.stop_audio();
+        self.gen += 1;
+        let gen = self.gen;
+        self.queue.set_at(position as i32);
+        self.loading = false;
+        self.playing = false;
+        self.error.clear();
+        self.pending = from;
+        self.lyrics = None;
+        self.lyrics_loaded = false;
+        self.stream = None;
+        self.recorded.clear();
+        self.remote = None;
+        self.refresh_order();
+        self.sync();
+        if let Some(source) = self.source_of(&track) {
+            self.load_lyrics(gen, source, track.id.clone());
+        }
     }
 
     /// Loads the track at `position` in the play order, to play or not, from
@@ -800,12 +1095,16 @@ impl Engine {
         self.loading = false;
         self.error = message;
         let len = self.queue.order().len();
-        if dir != 0 && skipped + 1 < len {
+        let step = if dir == 0 { 1 } else { dir };
+        if self.skip_unplayable && len > 1 && skipped + 1 < len {
+            if let Ok(mut skips) = self.skips.lock() {
+                *skips += 1;
+            }
             let at = self.queue.at();
             let len = len as i32;
-            let next = ((at + dir) % len + len) % len;
+            let next = ((at + step) % len + len) % len;
             let playing = self.playing;
-            self.load(next as usize, playing, Duration::ZERO, skipped + 1, dir);
+            self.load(next as usize, playing, Duration::ZERO, skipped + 1, step);
             return;
         }
         self.playing = false;
@@ -950,6 +1249,7 @@ impl Engine {
     }
 
     fn next(&mut self) {
+        self.cancel_xfade();
         if self.queue.is_empty() {
             return;
         }
@@ -967,6 +1267,7 @@ impl Engine {
     }
 
     fn prev(&mut self) {
+        self.cancel_xfade();
         if self.queue.is_empty() {
             return;
         }
@@ -1019,6 +1320,9 @@ impl Engine {
                 out.play();
             }
         }
+        if let Some(xfade) = &self.xfade {
+            xfade.incoming.play();
+        }
         self.fade.fade(1.0, FADE_IN);
         self.fade_stops = false;
         self.sync();
@@ -1068,6 +1372,7 @@ impl Engine {
             self.sync();
             return;
         };
+        self.cancel_xfade();
         let was_seeking = self.seeking;
         self.seek_gen += 1;
         let gen = self.seek_gen;
@@ -1137,6 +1442,10 @@ impl Engine {
     }
 
     fn ended(&mut self) {
+        if self.xfade.is_some() {
+            self.finish_xfade();
+            return;
+        }
         if self.queue.repeat() == Repeat::One {
             if let Some(out) = &self.out {
                 let _ = out.try_seek(Duration::ZERO);
@@ -1195,13 +1504,320 @@ impl Engine {
         self.remote = None;
     }
 
+    /// Stops a song coming in for a smart transition and leaves the song
+    /// that was playing as it was, at its own volume.
+    fn cancel_xfade(&mut self) {
+        if let Some(xfade) = self.xfade.take() {
+            xfade.incoming.stop();
+            self.apply_volume();
+        }
+    }
+
+    /// Gets the next song's audio, and what its file says of its tempo and
+    /// key, ready as the current one nears its end.
+    fn prepare_transition(&mut self) {
+        if !self.smart_transition
+            || self.xfade.is_some()
+            || self.mode != Mode::Local
+            || !self.playing
+            || self.loading
+            || self.seeking
+        {
+            return;
+        }
+        let duration = self.duration();
+        if duration.is_zero() {
+            return;
+        }
+        let remaining = duration.saturating_sub(self.position());
+        if remaining.is_zero() {
+            return;
+        }
+        let Some((_, next)) = self.up_next_at() else {
+            return;
+        };
+        let Some(source) = self.source_of(&next) else {
+            return;
+        };
+        if source.info().playback == Playback::Remote {
+            return;
+        }
+        let quality = self.quality.clone();
+        // Tee up the audio only near the end, cached or not, so the overlap
+        // can begin the moment its bar line comes.
+        if remaining <= self.transition_len + Duration::from_secs(12) {
+            let teed = self
+                .ahead
+                .as_ref()
+                .is_some_and(|ahead| ahead.is(&next, &quality));
+            if !teed {
+                self.ahead = Some(Ahead::start(
+                    source,
+                    self.cache.clone(),
+                    &next,
+                    &quality,
+                ));
+            }
+        }
+        // Hear the next song's file ahead when it's kept on disk.
+        if remaining <= Duration::from_secs(32) {
+            let source_id = next.source.clone().unwrap_or_default();
+            if self.cache.has(&source_id, &next.id, &quality) {
+                let key = transition_key(&next, &quality);
+                if !self.next_est.contains_key(&key) && !self.est_pending.contains(&key) {
+                    self.est_pending.insert(key.clone());
+                    let path = self.cache.path(&source_id, &next.id, &quality);
+                    let tx = self.tx.clone();
+                    std::thread::Builder::new()
+                        .name("jiyin-analyze".into())
+                        .spawn(move || {
+                            let result = analyze_file(&path);
+                            let _ = tx.send(Command::NextEstimate { key, result });
+                        })
+                        .ok();
+                }
+            }
+        }
+    }
+
+    /// Begins overlapping the next song in once the current one reaches the
+    /// transition's start, a bar line of its tempo where it can be heard.
+    fn maybe_start_xfade(&mut self) {
+        if !self.smart_transition
+            || self.xfade.is_some()
+            || self.mode != Mode::Local
+            || !self.playing
+            || self.loading
+            || self.seeking
+        {
+            return;
+        }
+        let duration = self.duration();
+        if duration.is_zero() {
+            return;
+        }
+        let position = self.position();
+        let remaining = duration.saturating_sub(position);
+        if remaining < Duration::from_millis(450) {
+            return;
+        }
+        let Some((next_position, next)) = self.up_next_at() else {
+            return;
+        };
+        let quality = self.quality.clone();
+        let Some(ahead) = self
+            .ahead
+            .as_ref()
+            .filter(|ahead| ahead.is(&next, &quality))
+            .cloned()
+        else {
+            return;
+        };
+        let current = self.current_spectrum.as_ref().and_then(|s| s.estimate());
+        let next_est = self
+            .next_est
+            .get(&transition_key(&next, &quality))
+            .copied()
+            .flatten();
+        let mut len = self.transition_len;
+        // Keys far apart on the Camelot wheel get a shorter overlap, so they
+        // only touch; close keys get the full blend.
+        if let (Some(a), Some(b)) = (current, next_est) {
+            let distance = key_distance(
+                camelot(a.root, a.minor),
+                camelot(b.root, b.minor),
+            );
+            if distance >= 3 {
+                len = len.min(Duration::from_millis(1800));
+            } else if distance == 2 {
+                len = len.mul_f32(0.72);
+            }
+        }
+        len = len
+            .max(Duration::from_millis(600))
+            .min(duration.mul_f32(0.5))
+            .min(Duration::from_millis(15000));
+        let mut start = duration.saturating_sub(len);
+        // Land the handover on a bar line of the song playing, when its
+        // tempo is known: four beats to the bar.
+        if let Some(bpm) = current.and_then(|heard| heard.bpm) {
+            if (60. ..=200.).contains(&bpm) {
+                let bar = Duration::from_secs_f32((4. * 60. / bpm).clamp(0.6, 10.));
+                let target = start.as_secs_f32();
+                let bars = (target / bar.as_secs_f32()).round().max(1.0);
+                let aligned = bars * bar.as_secs_f32();
+                if aligned > 0. && aligned < duration.as_secs_f32() - 0.35 {
+                    start = Duration::from_secs_f32(aligned);
+                }
+            }
+        }
+        if position + Duration::from_millis(80) < start {
+            return;
+        }
+        if position + Duration::from_millis(420) >= duration {
+            return;
+        }
+        let actual_len = if remaining < len {
+            remaining.mul_f32(0.95).max(Duration::from_millis(420))
+        } else {
+            len
+        };
+        let Some(taken) = ahead.try_take() else {
+            return;
+        };
+        self.ahead = None;
+        let Some(audio) = taken else {
+            return;
+        };
+        let Some(source) = self.source_of(&next) else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let Ok(loaded) = open_audio_prepared(
+            source.as_ref(),
+            &next,
+            &quality,
+            &self.cache,
+            Some(audio),
+            tx,
+        ) else {
+            return;
+        };
+        if self.sink.is_none() && !self.open_sink() {
+            return;
+        }
+        let Some(sink) = self.sink.as_ref() else {
+            return;
+        };
+        let incoming = Arc::new(rodio::Player::connect_new(sink.mixer()));
+        incoming.set_volume(0.0);
+        let gain = norm_gain(&loaded.stream);
+        incoming.append(loaded.decoder);
+        incoming.play();
+        self.xfade = Some(Xfade {
+            incoming,
+            spectrum: loaded.spectrum,
+            stream: loaded.stream,
+            watch: loaded.watch,
+            download: loaded.download,
+            gain,
+            next_position,
+            dur: actual_len,
+            curve: self.transition_curve,
+            elapsed: Duration::ZERO,
+            last: Instant::now(),
+        });
+    }
+
+    /// Moves both songs' volumes along the curve as the overlap goes on, and
+    /// finishes it when the incoming song has fully taken over.
+    fn advance_xfade(&mut self) {
+        let Some(out) = self.out.clone() else {
+            return;
+        };
+        let volume = self.volume;
+        let normalize = self.normalize;
+        let old_gain = self.gain;
+        let fade_volume = self.fade.volume();
+        let moving = self.playing && !self.loading && self.mode == Mode::Local;
+        let (finished, out_gain, in_gain, in_base, level) = {
+            let Some(xfade) = self.xfade.as_mut() else {
+                return;
+            };
+            let now = Instant::now();
+            let delta = now.saturating_duration_since(xfade.last);
+            xfade.last = now;
+            if moving {
+                xfade.elapsed += delta;
+            }
+            let t = (xfade.elapsed.as_secs_f32() / xfade.dur.as_secs_f32().max(0.001))
+                .clamp(0., 1.);
+            let (out_gain, in_gain) = xfade.curve.gains(t);
+            let base_out = volume * volume * if normalize { old_gain } else { 1. };
+            let level = if base_out > 1e-9 {
+                (fade_volume / base_out).clamp(0., 1.)
+            } else {
+                1.
+            };
+            let in_base = volume * volume * if normalize { xfade.gain } else { 1. };
+            (t >= 1., out_gain, in_gain, in_base, level)
+        };
+        out.set_volume(fade_volume * out_gain);
+        if let Some(xfade) = &self.xfade {
+            xfade
+                .incoming
+                .set_volume(in_base * in_gain * level);
+        }
+        if finished {
+            self.finish_xfade();
+        }
+    }
+
+    /// The incoming song takes over: it becomes the output, the queue moves
+    /// to it, and its lyrics, play count and what follows are taken up.
+    fn finish_xfade(&mut self) {
+        let Some(xfade) = self.xfade.take() else {
+            return;
+        };
+        if let Some(out) = self.out.take() {
+            out.stop();
+        }
+        self.out = Some(xfade.incoming);
+        self.mode = Mode::Local;
+        self.loading = false;
+        self.seeking = false;
+        self.error.clear();
+        self.gain = xfade.gain;
+        self.stream = Some(xfade.stream);
+        self.watch = Some(xfade.watch);
+        self.download = xfade.download;
+        self.current_spectrum = Some(xfade.spectrum.clone());
+        if let Ok(mut active) = self.spectrum.lock() {
+            *active = Some(xfade.spectrum);
+        }
+        self.queue.set_at(xfade.next_position as i32);
+        self.gen += 1;
+        let gen = self.gen;
+        self.lyrics = None;
+        self.lyrics_loaded = false;
+        self.recorded.clear();
+        self.pending = Duration::ZERO;
+        self.fade.attach(1.0);
+        self.fade_stops = false;
+        self.playing = true;
+        self.apply_gain();
+        if let Some(out) = &self.out {
+            out.play();
+        }
+        self.refresh_order();
+        if let Some(track) = self.queue.current().cloned() {
+            self.cache.played(
+                track.source.as_deref().unwrap_or(""),
+                &track.id,
+                &self.quality,
+            );
+            if let Some(source) = self.source_of(&track) {
+                self.load_lyrics(gen, source, track.id.clone());
+            }
+        }
+        self.record();
+        self.sync();
+        self.get_ahead();
+    }
+
     fn tick(&mut self) {
         self.apply_volume();
+        if self.xfade.is_some() {
+            self.advance_xfade();
+        }
         if self.fade_stops && self.fade.silent() {
             self.fade_stops = false;
             if !self.playing {
                 if let Some(out) = &self.out {
                     out.pause();
+                }
+                if let Some(xfade) = &self.xfade {
+                    xfade.incoming.pause();
                 }
             }
         }
@@ -1210,8 +1826,21 @@ impl Engine {
                 if self.playing && !self.loading {
                     if let Some(out) = &self.out {
                         if out.empty() {
-                            self.ended();
+                            if self.xfade.is_some() {
+                                self.finish_xfade();
+                            } else {
+                                self.ended();
+                            }
                         }
+                    }
+                    if self.xfade.is_none()
+                        && self.smart_transition
+                        && self.mode == Mode::Local
+                        && self.playing
+                        && !self.loading
+                    {
+                        self.prepare_transition();
+                        self.maybe_start_xfade();
                     }
                 }
             }
@@ -1490,6 +2119,9 @@ impl Engine {
     }
 
     fn refresh_order(&mut self) {
+        // A changed order or queue means the teed-up next song may no longer
+        // be next: let it go and leave the song playing as it was.
+        self.cancel_xfade();
         self.queue_arc = Arc::new(self.queue.tracks().to_vec());
         self.order_arc = Arc::new(self.queue.order().to_vec());
     }
@@ -1551,7 +2183,17 @@ impl Engine {
         snapshot.lyrics_loaded = self.lyrics_loaded;
         snapshot.radio = self.radio.as_ref().map(|r| r.name.clone()).unwrap_or_default();
         snapshot.stream = self.stream.clone();
+        snapshot.sampled_at = Some(Instant::now());
     }
+}
+
+fn transition_key(track: &Track, quality: &str) -> String {
+    format!(
+        "{}\u{0}{}\u{0}{}",
+        track.source.clone().unwrap_or_default(),
+        track.id,
+        quality
+    )
 }
 
 fn open_audio(
@@ -1562,19 +2204,28 @@ fn open_audio(
     pre: Option<Arc<Ahead>>,
     tx: Sender<Command>,
 ) -> Result<Loaded, SourceError> {
-    let prepared = match pre {
-        Some(ahead) => match ahead.take() {
-            Some(AheadAudio::File { stream, path }) => Some((
-                Audio::File(
-                    File::open(&path).map_err(|error| SourceError::message(error.to_string()))?,
-                ),
-                stream,
-            )),
-            Some(AheadAudio::Download { stream, download }) => {
-                Some((Audio::Network(download), stream))
-            }
-            None => None,
-        },
+    let prepared = pre.and_then(|ahead| ahead.take());
+    open_audio_prepared(source, track, quality, cache, prepared, tx)
+}
+
+fn open_audio_prepared(
+    source: &dyn Source,
+    track: &Track,
+    quality: &str,
+    cache: &Cache,
+    prepared: Option<AheadAudio>,
+    tx: Sender<Command>,
+) -> Result<Loaded, SourceError> {
+    let prepared = match prepared {
+        Some(AheadAudio::File { stream, path }) => Some((
+            Audio::File(
+                File::open(&path).map_err(|error| SourceError::message(error.to_string()))?,
+            ),
+            stream,
+        )),
+        Some(AheadAudio::Download { stream, download }) => {
+            Some((Audio::Network(download), stream))
+        }
         None => None,
     };
     let (audio, stream) = match prepared {
@@ -1702,6 +2353,42 @@ fn norm_gain(stream: &Stream) -> f32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_smooth_handover_keeps_the_power_and_others_swap() {
+        let (out, incoming) = Curve::Smooth.gains(0.);
+        assert!((out - 1.).abs() < 1e-6 && incoming < 1e-6);
+        let (out, incoming) = Curve::Smooth.gains(0.5);
+        assert!((out * out + incoming * incoming - 1.).abs() < 1e-5);
+        let (out, incoming) = Curve::Quick.gains(0.5);
+        assert!((out - 0.5).abs() < 1e-6 && (incoming - 0.5).abs() < 1e-6);
+        let (out, incoming) = Curve::Linear.gains(0.25);
+        assert!((out - 0.75).abs() < 1e-6 && (incoming - 0.25).abs() < 1e-6);
+        assert_eq!(Curve::from_name("quick"), Curve::Quick);
+        assert_eq!(Curve::from_name("whatever"), Curve::Smooth);
+    }
+
+    #[test]
+    fn the_camelot_wheel_puts_relatives_and_neighbours_close() {
+        // C major is 8B, A minor 8A; both are relatives, one step apart.
+        assert_eq!(camelot(0, false), (8, false));
+        assert_eq!(camelot(9, true), (8, true));
+        assert_eq!(key_distance(camelot(0, false), camelot(0, false)), 0);
+        assert_eq!(
+            key_distance(camelot(0, false), camelot(7, false)),
+            1,
+            "C and G are neighbours"
+        );
+        assert_eq!(
+            key_distance(camelot(0, false), camelot(9, true)),
+            1,
+            "C major and A minor are relatives"
+        );
+        assert!(
+            key_distance(camelot(0, false), camelot(6, false)) >= 3,
+            "C and F# are far apart"
+        );
+    }
+
     // A call that waits past the threshold for bytes says it's buffering,
     // until the wait is over, as the stream of `starved.go` does.
     #[test]
@@ -1731,6 +2418,7 @@ mod tests {
             Cache::new(dir),
             tx,
             Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(0u64)),
             Arc::new(Mutex::new(None)),
         );
         (engine, rx, shared)
@@ -1775,6 +2463,77 @@ mod tests {
             source: Some("s".into()),
             ..Track::default()
         }
+    }
+
+    // A session restored paused keeps its track, saved position and lyrics,
+    // but leaves the audio output and plugin stream closed until play is
+    // pressed; play then opens the track at the saved spot.
+    #[test]
+    fn a_paused_restore_does_not_open_audio_until_play() {
+        let dir = std::env::temp_dir().join(format!(
+            "jiyin-engine-restore-test-{}",
+            std::process::id()
+        ));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let source: Arc<dyn Source> = Arc::new(Asked {
+            asked: asked.clone(),
+        });
+        let fallback = source.clone();
+        let sources: Sources = Arc::new(move |id: &str| (id == "s").then(|| fallback.clone()));
+        let shared = Arc::new(RwLock::new(Snapshot::default()));
+        let (tx, _rx) = mpsc::channel();
+        let mut engine = Engine::new(
+            shared.clone(),
+            sources,
+            Cache::new(&dir),
+            tx,
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(0u64)),
+            Arc::new(Mutex::new(None)),
+        );
+        engine.handle(Command::Restore(crate::Session {
+            queue: vec![track("a")],
+            order: vec![0],
+            at: 0,
+            position: 42_000,
+            ..Default::default()
+        }));
+        let snap = shared.read().unwrap();
+        assert_eq!(snap.track.as_ref().map(|t| t.id.as_str()), Some("a"));
+        assert_eq!(snap.position, Duration::from_secs(42));
+        assert!(!snap.playing && !snap.loading && !snap.ready);
+        drop(snap);
+        assert!(engine.out.is_none(), "restoring opened the audio output");
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "restoring asked the plugin for the stream"
+        );
+        // Turning preload on before anything is open must not fetch the next
+        // track either; only playing does.
+        engine.handle(Command::SetPreload {
+            next: true,
+            prev: true,
+        });
+        assert!(engine.ahead.is_none() && engine.prev_ahead.is_none());
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "preload fetched a track before anything was playing"
+        );
+        // Seeking while closed only moves the saved spot, and play opens
+        // the track there rather than from the start.
+        engine.seek(Duration::from_secs(10));
+        assert_eq!(engine.pending, Duration::from_secs(10));
+        assert_eq!(engine.position(), Duration::from_secs(10));
+        engine.toggle();
+        eventually("play should load the restored track", || {
+            !asked.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            engine.pending,
+            Duration::from_secs(10),
+            "play should resume at the moved saved spot, not from the start"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     struct Asked {
@@ -1869,6 +2628,128 @@ mod tests {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
         bytes
+    }
+
+    // Smart transition: the next song's audio teed up near the end is let in
+    // before this one finishes, and takes over the output and the queue when
+    // the overlap is done.
+    #[test]
+    fn a_smart_transition_hands_over_to_the_next_song() {
+        let dir = std::env::temp_dir().join(format!("jiyin-xfade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_wav = |name: &str, hz: f32, secs: f32| -> String {
+            let rate = 8000u32;
+            let count = (rate as f32 * secs) as usize;
+            let mut bytes = Vec::new();
+            let data_len = (count * 2) as u32;
+            bytes.extend_from_slice(b"RIFF");
+            bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+            bytes.extend_from_slice(b"WAVEfmt ");
+            bytes.extend_from_slice(&16u32.to_le_bytes());
+            bytes.extend_from_slice(&1u16.to_le_bytes());
+            bytes.extend_from_slice(&1u16.to_le_bytes());
+            bytes.extend_from_slice(&rate.to_le_bytes());
+            bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+            bytes.extend_from_slice(&2u16.to_le_bytes());
+            bytes.extend_from_slice(&16u16.to_le_bytes());
+            bytes.extend_from_slice(b"data");
+            bytes.extend_from_slice(&data_len.to_le_bytes());
+            for i in 0..count {
+                let v = (0.25
+                    * (2. * std::f32::consts::PI * hz * i as f32 / rate as f32).sin()
+                    * i16::MAX as f32) as i16;
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            url::Url::from_file_path(&path).unwrap().to_string()
+        };
+        let a = make_wav("a.wav", 440., 4.0);
+        let b = make_wav("b.wav", 660., 4.0);
+        struct Local {
+            urls: Arc<HashMap<String, String>>,
+        }
+        impl Source for Local {
+            fn info(&self) -> jiyin_core::Info {
+                jiyin_core::Info {
+                    id: "s".into(),
+                    name: "s".into(),
+                    ..jiyin_core::Info::default()
+                }
+            }
+            fn can(&self, _what: &str) -> bool {
+                false
+            }
+            fn stream(&self, id: &str, _quality: &str) -> SourceResult<Stream> {
+                self.urls
+                    .get(id)
+                    .map(|url| Stream {
+                        url: url.clone(),
+                        kind: "wav".into(),
+                        ..Stream::default()
+                    })
+                    .ok_or_else(|| SourceError::unavailable("no"))
+            }
+        }
+        let mut urls = HashMap::new();
+        urls.insert("a".to_string(), a);
+        urls.insert("b".to_string(), b);
+        let urls = Arc::new(urls);
+        let (mut engine, rx, shared) = stand_in_engine(&dir);
+        let lookup_urls = urls.clone();
+        engine.sources = Arc::new(move |id| {
+            (id == "s").then(|| {
+                Arc::new(Local {
+                    urls: lookup_urls.clone(),
+                }) as Arc<dyn Source>
+            })
+        });
+        let mut first = track("a");
+        first.duration = 4000;
+        let mut second = track("b");
+        second.duration = 4000;
+        engine.handle(Command::SetTransition {
+            on: true,
+            seconds: 1.0,
+            curve: "smooth".into(),
+        });
+        engine.handle(Command::Play {
+            tracks: vec![first, second],
+            start: Some(0),
+            dir: 1,
+            shuffled: false,
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut handed_over = false;
+        while Instant::now() < deadline {
+            while let Ok(command) = rx.try_recv() {
+                engine.handle(command);
+            }
+            engine.tick();
+            if engine.out.is_none() && engine.error.starts_with("audio output") {
+                // No sound card to play through here: nothing to hand over.
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            let snapshot = shared.read().unwrap();
+            if snapshot.track.as_ref().map(|t| t.id.as_str()) == Some("b") {
+                assert_eq!(snapshot.at, 1);
+                assert!(snapshot.playing);
+                handed_over = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if let Some(out) = &engine.out {
+            out.stop();
+        }
+        if let Some(xfade) = &engine.xfade {
+            xfade.incoming.stop();
+        }
+        assert!(handed_over, "did not hand over to the next song");
+        assert!(engine.xfade.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // What was asked for ahead is opened from there, its source not asked a

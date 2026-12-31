@@ -461,7 +461,9 @@ fn temp_dir(base: &Path) -> PathBuf {
 /// it is for: the latest release's tag, or the default branch's name.
 fn download_repo(repo: &str) -> Result<(Vec<u8>, String), InstallError> {
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(600))
+        // Per candidate: a mirror that accepts the connection then stalls
+        // must not hold the next, faster one back for ten minutes.
+        .timeout(Duration::from_secs(90))
         .user_agent("jiyin")
         .build();
     let token = crate::community::github_token();

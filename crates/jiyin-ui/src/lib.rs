@@ -10,8 +10,13 @@ pub mod agents;
 mod artwork;
 mod bars;
 mod detail;
+mod floating;
+mod floating_art;
+mod floating_params;
+mod fonts;
 mod home;
 mod i18n;
+mod lazy;
 mod list_window;
 mod now_playing;
 mod page_cache;
@@ -26,11 +31,17 @@ mod sidebar;
 mod skeleton;
 mod song_menu;
 mod sprites;
+mod folia_embedded;
+mod folia_stage;
+mod folia_mods;
+mod stage_effects;
+mod style_pack;
 mod updates;
 pub use updates::take_pending_update;
 
 pub(crate) use artwork::artwork;
 pub use app_view::AppView;
+pub use floating::startup_floating;
 pub use app_view::save_session;
 pub(crate) use app_view::{first_playable, PageData};
 pub use settings::{Appearance, Language, Settings};
@@ -68,7 +79,7 @@ pub fn tray_labels(
         .language
         .resolved(system_language);
     let chinese = language == settings::Language::Chinese;
-    let name = "jiyin";
+    let name = "红尘之音";
     jiyin_platform::TrayLabels {
         open: if chinese {
             format!("打开{name}")
@@ -80,6 +91,7 @@ pub fn tray_labels(
         previous: i18n::tr(language, "Previous").to_string(),
         like: i18n::tr(language, "Like/Unlike").to_string(),
         settings: i18n::tr(language, "Settings…").to_string(),
+        toggle_floating: i18n::tr(language, "Floating Lyrics").to_string(),
         check_updates: i18n::tr(language, "Check for Updates…").to_string(),
         quit: if chinese {
             format!("退出{name}")
@@ -260,3 +272,4 @@ mod tests {
         );
     }
 }
+

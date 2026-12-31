@@ -120,6 +120,24 @@ impl Ahead {
         self.ready.notify_all();
     }
 
+    /// Takes what came in only if the ask has finished, without waiting: for
+    /// a smart transition that can let the next song in now or leave it.
+    pub(crate) fn try_take(&self) -> Option<Option<AheadAudio>> {
+        let mut state = self.state.lock().ok()?;
+        if !state.done {
+            return None;
+        }
+        if state.error.is_some() {
+            return Some(None);
+        }
+        let stream = state.stream.take()?;
+        if let Some(path) = state.file.take() {
+            return Some(Some(AheadAudio::File { stream, path }));
+        }
+        let download = state.download.take()?;
+        Some(Some(AheadAudio::Download { stream, download }))
+    }
+
     /// Waits for what was asked for ahead, giving what it came to, or none if
     /// it failed, for the caller to ask again.
     pub(crate) fn take(&self) -> Option<AheadAudio> {

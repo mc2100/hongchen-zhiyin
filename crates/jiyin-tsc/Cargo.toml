@@ -1,0 +1,16 @@
+[package]
+name = "jiyin-tsc"
+description = "External TypeScript-to-JavaScript compiler component for jiyin JS/TS plugins."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxc_allocator.workspace = true
+oxc_codegen.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+oxc_transformer.workspace = true

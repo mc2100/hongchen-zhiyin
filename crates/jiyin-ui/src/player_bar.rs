@@ -1,7 +1,7 @@
 //! The player bar: what is playing, the controls, the progress through it and
 //! the volume. The bar is scrubbed by pressing or dragging on it.
 
-use crate::{artwork, clock, home, i18n, AppView, PLAYER_BAR_HEIGHT};
+use crate::{clock, home, i18n, AppView, PLAYER_BAR_HEIGHT};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
@@ -248,10 +248,13 @@ fn track_info(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(artwork(url, 96))
-            .size(px(48.))
-            .rounded(px(8.))
-            .into_any_element(),
+        Some(url) => crate::lazy::art(
+            "player-bar",
+            url,
+            96,
+            crate::lazy::ArtSize::Square(48.),
+            |src| img(src).size_full().rounded(px(8.)).into_any_element(),
+        ),
         None => div()
             .size(px(48.))
             .rounded(px(8.))
@@ -478,7 +481,7 @@ pub(crate) fn scrubber_on_dark(
     let total = snapshot.duration.as_millis() as i64;
     let shown = shown_position(snapshot.position, snapshot.duration, view.scrub);
     let ratio = if total > 0 {
-        shown.as_secs_f32() / total as f32
+        shown.as_millis() as f32 / total as f32
     } else {
         0.0
     };
@@ -512,6 +515,9 @@ pub(crate) fn scrubber_on_dark(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                // Dragging the bar must scrub, not start Now Playing's pane
+                // swipe or pull-to-close gesture on the root under it.
+                cx.stop_propagation();
                 if let Some(area) = down_bounds.get() {
                     view.scrub = Some(ratio_at(event.position, area));
                     cx.notify();
@@ -580,7 +586,10 @@ pub(crate) fn scrubber_on_dark(
         })
         .child(
             canvas(
-                move |area, _, _| paint_bounds.set(Some(area)),
+                move |area, _, _| {
+                    paint_bounds.set(Some(area));
+                    remember_scrub_area(area);
+                },
                 |_, _, _, _| {},
             )
             .absolute()
@@ -723,7 +732,10 @@ fn progress_bars(
                 })
                 .child(
                     canvas(
-                        move |area, _, _| paint_bounds.set(Some(area)),
+                        move |area, _, _| {
+                            paint_bounds.set(Some(area));
+                            remember_scrub_area(area);
+                        },
                         |_, _, _, _| {},
                     )
                     .absolute()
@@ -740,6 +752,34 @@ fn progress_bars(
                 .text_color(text_colour)
                 .child(clock(total)),
         )
+}
+
+thread_local! {
+    /// Where the visible seek bar was last laid out. The root view uses it
+    /// while a scrub is held, so dragging keeps following the pointer even
+    /// after it leaves the slim 16 px strip of the bar.
+    static SCRUB_AREA: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+}
+
+fn remember_scrub_area(area: Bounds<Pixels>) {
+    SCRUB_AREA.with(|slot| slot.set(Some(area)));
+}
+
+/// Where a pointer is on the visible seek bar, once one has been laid out.
+pub(crate) fn scrub_ratio_at(position: Point<Pixels>) -> Option<f32> {
+    SCRUB_AREA.with(|slot| slot.get()).map(|area| ratio_at(position, area))
+}
+
+/// Ends a scrub held from anywhere in the window, seeking once to where the
+/// pointer last held it.
+pub(crate) fn finish_scrub(view: &mut AppView, cx: &mut Context<AppView>) {
+    if let Some(ratio) = view.scrub.take() {
+        let duration = view.player.snapshot().duration;
+        if duration > Duration::ZERO {
+            view.player.seek(seek_target(duration, ratio));
+        }
+        cx.notify();
+    }
 }
 
 /// Where on a bar a pointer is, 0 to 1.
@@ -809,6 +849,14 @@ fn right_controls(
         view.t("Lyrics")
     };
     let queue_label = view.t("Queue");
+    let floating_on = view.settings.floating.enabled;
+    let floating_label = view.t("Floating Lyrics");
+    let floating_colour = if floating_on { theme.primary } else { muted };
+    let floating_icon = if floating_on {
+        IconName::Captions
+    } else {
+        IconName::CaptionsOff
+    };
     h_flex()
         .flex_1()
         .flex_shrink(0.0)
@@ -857,6 +905,27 @@ fn right_controls(
                         view.now_pane = crate::now_playing::NowPane::Queue;
                         cx.notify();
                     }
+                })),
+        )
+        .child(
+            div()
+                .id("bar-floating-lyrics")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(28.))
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(move |this| this.bg(hover))
+                .aria_label(floating_label)
+                .child(
+                    Icon::new(floating_icon)
+                        .size(px(16.))
+                        .text_color(floating_colour),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.update_floating(cx, |s| s.enabled = !s.enabled);
+                    cx.notify();
                 })),
         )
         .child(volume_button(

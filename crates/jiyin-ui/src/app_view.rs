@@ -10,11 +10,12 @@ use crate::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiyin_core::{
-    Account, AlbumList, AlbumPage, ArtistPage, Browse, Comment, Info, Page, Playback, Playlist,
+    Account, AlbumList, AlbumPage, ArtistPage, Browse, Comment, Info, Link, Page, Playback, Playlist,
     SearchKind, SearchResult, Section, Show, ShowPage, SignInPrompt, Source, SourceError,
     SourceErrorKind, Station, Track,
 };
@@ -72,6 +73,22 @@ pub(crate) struct SettingEdit {
     pub failed: bool,
 }
 
+/// The plugin detail panel shown before installing something from an online
+/// shop tab: full description, link(s), optional cover, and the confirm button.
+#[derive(Clone)]
+pub(crate) struct PluginDetail {
+    /// 1 = audio/script plugin (GitHub repo), 2 = beautify pack, 3 = Folia stage mod.
+    pub kind: u8,
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub description: String,
+    pub links: Vec<(String, String)>,
+    pub cover: String,
+    pub repo: String,
+}
+
 /// The dialog asking for a playlist's name: a new one's, or the new name of
 /// the playlist `rename`, with the song to add to a new one if `add` is set.
 #[derive(Clone)]
@@ -103,7 +120,7 @@ struct SignInDialog {
 }
 
 /// What a source answered for the page showing.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PageData {
     Browse(Browse),
     Album(AlbumPage),
@@ -176,7 +193,7 @@ pub struct AppView {
     pub(crate) cover_enter_gen: u64,
     /// The song the cover showed last, to tell which way the next one
     /// slides in from.
-    pub(crate) cover_track: String,
+    pub(crate) cover_track: Option<u64>,
     pub(crate) cover_at: i32,
     /// Whether the pointer is in the Now Playing window, and how far its
     /// tabs and close button have faded in or out, as `reveal` in
@@ -184,6 +201,33 @@ pub struct AppView {
     pub(crate) np_pointer_in: bool,
     pub(crate) np_reveal: f32,
     pub(crate) np_reveal_gen: u64,
+    /// Last pointer movement inside Now Playing, for immersive auto-hide.
+    pub(crate) np_move_at: std::time::Instant,
+    /// User picked the Stage tab while the heavy stage is enabled, but its
+    /// WebView2 host is still warming up. Keep the old pane (Lyrics or the
+    /// light stage) on screen until the host reports its first painted frame,
+    /// then commit `now_pane = Stage` and turn the window transparent in the
+    /// same frame — no dark placeholder and no loading-label flash.
+    pub(crate) pending_heavy_stage: bool,
+    /// The host must be stopped, but only after the next opaque GPUI frame
+    /// has covered it. Hiding WebView2 before restoring our opaque frame left
+    /// a black/desktop gap for a frame or two on every stage switch.
+    pub(crate) heavy_stop_pending: bool,
+    /// When the listener last left the Stage pane while keeping heavy stage
+    /// enabled. The host stays warm (hidden, RAF paused) briefly so switching
+    /// back is near instant; after the grace period it is fully unmounted.
+    pub(crate) heavy_warm_since: Option<std::time::Instant>,
+    /// When the cold host was first uncovered. A short opaque theme-colored
+    /// veil covers WebView2's white default surface until its first composited
+    /// frame arrives (~150 ms), then fades out over ~180 ms.
+    pub(crate) heavy_veil_since: Option<std::time::Instant>,
+    /// True once that first reveal veil finished; warm pane returns then need
+    /// no veil and show the parked Folia frame immediately.
+    pub(crate) heavy_host_revealed: bool,
+    /// Raw Win32 handle of the main window, for click-through toggling.
+    pub(crate) main_hwnd: isize,
+    /// Whether WS_EX_TRANSPARENT is currently applied to the main window.
+    pub(crate) click_through_applied: bool,
     /// How far the page's scroll edges have faded in, as `edgeShown` in
     /// `ui_main.go` shows them over 180 ms while content lies under a bar
     /// or the pointer is over the top strip.
@@ -195,6 +239,11 @@ pub struct AppView {
     pub(crate) edge_target: (f32, f32),
     /// Which pane it shows beside its cover.
     pub(crate) now_pane: now_playing::NowPane,
+    /// Mounted heavy player-stage runtime (off = no thread, no buffers).
+    pub(crate) stage_host: crate::stage_effects::StageHost,
+    /// Last heavy-stage frame version painted, so the ticker only redraws
+    /// when the mounted runtime published a new frame.
+    stage_frame_seen: u64,
     /// Where the words are scrolled, and the line they were brought to.
     pub(crate) now_scroll: ScrollHandle,
     /// The song the words belong to, so a new one starts over.
@@ -311,6 +360,13 @@ pub struct AppView {
     /// gave none, by `source:id`; remembered for the session so the sidebar
     /// and the page agree on the same one.
     pub(crate) playlist_covers: HashMap<String, String>,
+    /// Covers picked from the songs of home's link cards (recent, cloud and
+    /// the like), keyed by source and target page.
+    pub(crate) link_covers: HashMap<String, String>,
+    /// Cover lookups already on their way, so a redraw does not ask again.
+    cover_prefetching: HashSet<String>,
+    /// Cards whose pages had no song cover to offer; not asked again.
+    missing_covers: HashSet<String>,
     pub(crate) mine_collapsed: bool,
     pub(crate) saved_collapsed: bool,
     /// The playlists each source lists, by source ID, as `mine` and `saved`
@@ -361,6 +417,52 @@ pub struct AppView {
     /// The settings window, once it is opened, to bring it back rather than
     /// open another.
     settings_window: Option<AnyWindowHandle>,
+    /// Floating lyrics overlay: the overlay window, the tiny unlock hotzone,
+    /// their raw Win32 handles, and whether a deferred open is in flight.
+    pub(crate) floating_overlay: Option<AnyWindowHandle>,
+    pub(crate) floating_unlock: Option<AnyWindowHandle>,
+    pub(crate) floating_overlay_hwnd: Option<isize>,
+    pub(crate) floating_unlock_hwnd: Option<isize>,
+    /// Real Folia WebView2 heavy stage runtime (only mounted while visible).
+    pub(crate) folia_stage: crate::folia_stage::FoliaStageRuntime,
+    /// Stage viewport (logical px, relative to the window's client area) last
+    /// measured by the heavy-stage placeholder in Now Playing, and the scale
+    /// factor it is converted with for the child WebView2 host.
+    pub(crate) stage_view_rect: Option<(f32, f32, f32, f32)>,
+    pub(crate) window_scale: f32,
+    /// Which heavy-stage pill menu (if any) is currently open. GPUI popovers
+    /// are drawn inside the main window below native child windows, so the
+    /// WebView host hides briefly while one of these menus is open.
+    pub(crate) heavy_menu_open: Option<u8>,
+    /// Timestamp when a stage tab menu was dismissed by clicking outside.
+    pub(crate) heavy_menu_closed_at: Option<std::time::Instant>,
+    pub(crate) heavy_menu_closed_for: Option<u8>,
+    /// Whether the in-stage Folia tune panel (right side overlay) is open.
+    pub(crate) heavy_tune_panel: bool,
+    /// When the panel was just dismissed by a click outside, so the same
+    /// press landing on the 调节 button must not immediately reopen it.
+    pub(crate) heavy_tune_closed_at: Option<std::time::Instant>,
+    /// Expanded stage sub-plugin detail id in the Plugins page.
+    pub(crate) stage_style_open: Option<String>,
+    /// Active inline numeric edit inside the stage tune panel.
+    pub(crate) heavy_tune_key: Option<String>,
+    pub(crate) heavy_tune_input: Entity<InputState>,
+    pub(crate) heavy_tune_set: Option<Box<dyn Fn(&mut crate::settings::FloatingSettings, f32)>>,
+    pub(crate) heavy_tune_text_key: Option<String>,
+    pub(crate) heavy_tune_text_set: Option<Box<dyn Fn(&mut crate::settings::FloatingSettings, &str)>>,
+    _heavy_tune_sub: Subscription,
+    /// Whether the main window is currently using a transparent backdrop so
+    /// the full-window Folia host parked beneath it shows through.
+    pub(crate) main_transparent: bool,
+    /// Whether DWM composition attribute is currently in transparent mode.
+    /// Turned on early (while root still paints an opaque cover) and turned
+    /// off one opaque frame late, so the transition never exposes desktop or
+    /// a black frame between surface attribute changes.
+    pub(crate) transparent_appearance: bool,
+    pub(crate) opaque_cover_frames: u8,
+    /// Last rounded-corner preference applied to the borderless heavy stage.
+    pub(crate) stage_round_applied: Option<bool>,
+    pub(crate) floating_opening: bool,
     /// What the app says once over everything, and which saying it is, so an
     /// older one doesn't put away a newer.
     toast: Option<String>,
@@ -398,6 +500,48 @@ pub struct AppView {
     /// Whether the Plugins page shows the community's plugins instead of the
     /// installed ones, as `choosePluginsTab` in `ui_plugins.go` switches it.
     pub(crate) plugins_community: bool,
+    /// Whether the Plugins page shows the Built-in Beautify packs tab.
+    pub(crate) plugins_beautify: bool,
+    /// Active Plugins page tab: 0 已安装, 1 音源, 2 美化, 3 舞台, 4 音效.
+    pub(crate) plugins_tab: u8,
+    /// Input for adding a custom community link on an online shop tab.
+    pub(crate) plugin_source_input: Entity<InputState>,
+    /// Full-description detail dialog before installing an online item.
+    pub(crate) plugin_detail: Option<PluginDetail>,
+    /// Per-source loading warnings shown under the custom-source row.
+    pub(crate) plugin_source_status: String,
+    /// Source URL each fetched beautify pack came from, for downloads.
+    pub(crate) pack_source_map: HashMap<String, String>,
+    /// Latest style-pack install/download status message.
+    pub(crate) pack_status: String,
+    /// Style pack id currently downloading, if any.
+    pub(crate) pack_busy: Option<String>,
+    /// Beautify online index listings, loading/error flags and fold states.
+    pub(crate) beautify_items: Vec<crate::style_pack::RemotePack>,
+    pub(crate) beautify_loading: bool,
+    pub(crate) beautify_loaded: bool,
+    pub(crate) beautify_error: String,
+    /// Folia community visualizer mods (Folium mod market).
+    pub(crate) folia_market_items: Vec<crate::folia_mods::MarketEntry>,
+    pub(crate) folia_market_loading: bool,
+    pub(crate) folia_market_error: String,
+    /// Number of card rows the stage market renders at once; grows two rows
+    /// per "Load more" so a scroll never lays out hundreds of off-screen cards.
+    pub(crate) stage_shop_rows: usize,
+    pub(crate) folia_mod_busy: Option<String>,
+    pub(crate) folia_mod_status: String,
+    /// 描述文字默认两行收拢；这里记录当前展开的卡片 key。
+    pub(crate) desc_expanded: Option<String>,
+    pub(crate) plugins_community_folded: bool,
+    pub(crate) plugins_beautify_folded: bool,
+    /// 在线美化页的两个独立折叠区：音乐律动 / 音量条与播放条。
+    pub(crate) beautify_rhythm_folded: bool,
+    pub(crate) beautify_bar_folded: bool,
+    /// 「已安装」页四组折叠条：音源与脚本 / 美化 / 舞台 / 音效，默认都收起。
+    pub(crate) installed_plugins_folded: bool,
+    pub(crate) installed_packs_folded: bool,
+    pub(crate) installed_stage_folded: bool,
+    pub(crate) installed_audio_folded: bool,
     /// The community's plugins found, whether a page is on its way, whether
     /// there are more, why the last did not come, and whether any came yet.
     pub(crate) community_listings: Vec<jiyin_plugin::Listing>,
@@ -521,6 +665,10 @@ pub(crate) struct CommentState {
     /// Whether the listener's comment is on its way.
     pub(crate) posting: bool,
     pub(crate) scroll: ScrollHandle,
+    /// Estimated height of the comment list's content, measured while it
+    /// draws, so the ticker knows when the listener has scrolled near the
+    /// bottom and the next page should load by itself.
+    pub(crate) estimated_height: f32,
     /// The count the comments' tab shows: the last song's while the next
     /// one's loads, so that it rolls from one to the other.
     pub(crate) shown_total: i64,
@@ -540,6 +688,7 @@ impl Default for CommentState {
             err: String::new(),
             posting: false,
             scroll: ScrollHandle::new(),
+            estimated_height: 0.0,
             shown_total: 0,
         }
     }
@@ -560,14 +709,31 @@ impl AppView {
         let session_path = data_dir.join("session.json");
         let saved_session = restore_session(&player, &session_path);
         let settings = Settings::load(&data_dir);
+        cx.set_reduce_motion(!settings.animations);
+        crate::fonts::remember_system(cx);
+        crate::fonts::apply(&settings, cx);
         crate::artwork::init(data_dir.join("artwork"));
-        crate::artwork::set_scale(settings.cover_scale);
+        crate::style_pack::init(data_dir.join("style-packs"), &settings.plugin_storage_dir);
+        // 随程序分发的本地美化样式包：首次启动自动装入统一的已安装目录（只做一次）。
+        crate::style_pack::auto_install_local();
+        // Pages kept from earlier runs: home and daily pages stay all day,
+        // playlists and the rest for as long as their kind's lifetime.
+        crate::page_cache::init_disk(data_dir.join("pages"));
+        let _ = crate::artwork::set_scale(settings.cover_scale);
         jiyin_plugin::set_github_mirror(settings.github_mirror.clone());
         crate::artwork::set_sources(&sources, &settings.disabled_plugins);
         let lang = settings.language.resolved(system_language);
         jiyin_plugin::set_language(lang.plugin_code());
         player.set_quality(settings.quality.level());
         player.set_normalize(settings.normalize);
+        player.set_preload(settings.preload_next, settings.preload_prev);
+        player.set_skip_unplayable(settings.skip_unplayable);
+        player.set_transition(
+            settings.smart_transition,
+            crate::settings::clamp_transition_seconds(settings.transition_seconds),
+            &crate::settings::clamp_transition_curve(&settings.transition_curve),
+        );
+        player.set_play_limit(settings.play_cache_limit as u64);
         player.set_cache_limit(settings.cache_mb);
         player.set_volume(settings.volume);
         // Asked once: drawing a page must not reach into a plugin.
@@ -604,12 +770,33 @@ impl AppView {
         // another window never reach the screen: the app stops redrawing for
         // them and catches up when it is shown again.
         let visible_now = window.is_visible();
-        let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
+        let visibility = cx.observe_window_visibility(window, |view, visibility, window, cx| {
             let visible = visibility.is_visible();
             if visible != view.window_visible {
                 view.window_visible = visible;
                 if visible {
                     cx.notify();
+                } else {
+                    // Restore the opaque window frame before the next show so
+                    // a minimized/hidden window can never flash the desktop
+                    // while the Folia host is torn down.
+                    if view.main_transparent {
+                        window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
+                        view.main_transparent = false;
+                        view.transparent_appearance = false;
+                        view.opaque_cover_frames = 0;
+                        view.stage_round_applied = None;
+                        gpui_kit::base::set_root_surface_transparent(window, false);
+                    }
+                    // Minimizing / hiding tears the heavy Folia host down
+                    // immediately; it is remounted when the stage is visible
+                    // again. No process or local server stays resident.
+                    view.heavy_stop_pending = false;
+                    view.heavy_warm_since = None;
+                    view.heavy_veil_since = None;
+                    view.pending_heavy_stage = false;
+                    view.stage_view_rect = None;
+                    view.folia_stage.stop();
                 }
             }
         });
@@ -620,10 +807,17 @@ impl AppView {
         let community_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::tr(lang, "Search Plugins"))
         });
+        let plugin_source_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if lang == crate::settings::Language::Chinese {
+                "添加社区链接，例如 https://github.com/owner/repo"
+            } else {
+                "Add community link, e.g. https://github.com/owner/repo"
+            })
+        });
         let community_subscription = cx.subscribe_in(
             &community_search,
             window,
-            |view, _, event, _, cx| match event {
+            |view, _, event, window, cx| match event {
                 InputEvent::Change => {
                     // Emptied by its button or by hand, the list is of them
                     // all again, as `ui.Watch(d.query.Get)` in
@@ -642,6 +836,7 @@ impl AppView {
                     if q != view.community_query {
                         view.load_community(true, cx);
                     }
+                    window.blur(cx);
                 }
                 InputEvent::Focus | InputEvent::Blur => cx.notify(),
                 _ => {}
@@ -653,9 +848,12 @@ impl AppView {
         let plugin_repo_subscription = cx.subscribe_in(
             &plugin_repo,
             window,
-            |view, _, event, _, cx| match event {
+            |view, _, event, window, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => view.submit_plugin_repo(cx),
+                InputEvent::PressEnter { .. } => {
+                    view.submit_plugin_repo(cx);
+                    window.blur(cx);
+                }
                 _ => {}
             },
         );
@@ -665,9 +863,12 @@ impl AppView {
         let naming_subscription = cx.subscribe_in(
             &naming_input,
             window,
-            |view, _, event, _, cx| match event {
+            |view, _, event, window, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => view.submit_playlist_name(cx),
+                InputEvent::PressEnter { .. } => {
+                    view.submit_playlist_name(cx);
+                    window.blur(cx);
+                }
                 _ => {}
             },
         );
@@ -677,9 +878,12 @@ impl AppView {
         let comment_subscription = cx.subscribe_in(
             &comment_draft,
             window,
-            |view, _, event, _, cx| match event {
+            |view, _, event, window, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => view.post_comment(cx),
+                InputEvent::PressEnter { .. } => {
+                    view.post_comment(cx);
+                    window.blur(cx);
+                }
                 _ => {}
             },
         );
@@ -745,7 +949,7 @@ impl AppView {
         let ticker = cx.spawn(async move |this, cx| {
             // What was drawn last, so a still player does not redraw the
             // window four times a second for nothing.
-            let mut drawn: Option<(u64, bool, i32, bool, bool, String, bool)> = None;
+            let mut drawn: Option<(u64, bool, i32, bool, bool, u64, bool)> = None;
             let mut interval = Duration::from_millis(250);
             let mut art_seen = crate::artwork::generation();
             // Whether the stage made its rendering caches; they are dropped
@@ -753,12 +957,23 @@ impl AppView {
             let mut stage_live = false;
             let mut np_live = false;
             let mut hidden_cleared = false;
+            let mut last_hidden_trim = Instant::now();
+            let mut last_evict = Instant::now();
+            let mut last_trim = Instant::now();
+            let mut last_idle_trim = Instant::now();
+            let mut evicted = 0usize;
+            let mut evicted_since_trim = 0usize;
             loop {
                 cx.background_executor().timer(interval).await;
                 let alive = this.update(cx, |view, cx| {
                     // Coding agents reach the window here, even while it's
                     // hidden: their bridge waits on these replies.
                     let agent_pending = view.pump_agent_calls(cx);
+                    // A song that couldn't be fetched (VIP, region, broken
+                    // stream) was skipped: give a short ding, even minimized.
+                    if view.player.take_skips() > 0 && view.settings.skip_unplayable {
+                        jiyin_platform::notify_beep();
+                    }
                     if let Some(host) = view.agents.clone() {
                         let rev = host.state.rev();
                         if rev != view.agent_rev {
@@ -781,6 +996,13 @@ impl AppView {
                         }
                     }
                     if !view.window_visible {
+                        // The real Folia heavy host is never kept resident while
+                        // the window is hidden/minimized.
+                        view.folia_stage.stop();
+                        // Old native heavy approximation stays unmounted.
+                        if view.stage_host.is_mounted() {
+                            view.stage_host.unmount();
+                        }
                         // Nothing this loop does can reach a screen: wait
                         // until the window is shown again. The stage and the
                         // soft layers let go of what they cached, keeping only
@@ -790,15 +1012,54 @@ impl AppView {
                             stage_live = false;
                             now_playing::release_stage_resources();
                             crate::sprites::clear_caches();
+                            // Drop every decoded cover texture GPUI was keeping
+                            // and give the freed pages back to the system: only
+                            // the player itself stays in memory minimized.
+                            crate::artwork::drop_all_assets(cx);
+                            // Keep only the page on screen in memory; other
+                            // cached pages are reloaded from disk if opened.
+                            let active_source = view
+                                .infos
+                                .get(view.active)
+                                .map(|info| info.id.clone())
+                                .unwrap_or_default();
+                            let current =
+                                crate::page_cache::PageKey::new(active_source, view.route.clone());
+                            view.page_cache.shrink_memory(&current);
+                            jiyin_platform::trim_memory();
+                            last_hidden_trim = Instant::now();
+                        } else if last_hidden_trim.elapsed() >= Duration::from_secs(30) {
+                            // Track changes, crossfade decoders and cache work keep
+                            // allocating while the window is minimized. Hand pages
+                            // back to the system regularly so the working set stays
+                            // flat instead of creeping up between songs; the loop
+                            // already skips every UI update while hidden, so this is
+                            // the only housekeeping needed and it never touches a
+                            // visible frame.
+                            last_hidden_trim = Instant::now();
+                            jiyin_platform::trim_memory();
                         }
-                        interval = if agent_pending || view.agents.is_some() {
+                        // Minimized is for playback only: poll rarely, and
+                        // only hurry when an agent has work waiting to answer.
+                        interval = if agent_pending {
                             Duration::from_millis(50)
                         } else {
                             Duration::from_millis(400)
                         };
                         return;
                     }
+                    if hidden_cleared {
+                        // Back from minimized: give the idle trim a fresh
+                        // grace period instead of counting the hidden time.
+                        last_idle_trim = Instant::now();
+                    }
                     hidden_cleared = false;
+                    if last_evict.elapsed() >= Duration::from_millis(2000) {
+                        last_evict = Instant::now();
+                        // Drop decoded cover textures that scrolled out of view
+                        // so a long session stays within a modest RAM/GPU budget.
+                        evicted = crate::artwork::evict_stale(cx);
+                    }
                     for failure in view.player.take_failures() {
                         view.playback_failed(failure, cx);
                     }
@@ -835,15 +1096,16 @@ impl AppView {
                     // The next song's cover slides in from the side the
                     // queue moved towards, as the cover's slide in
                     // `ui_cover.go` brings it in.
-                    let track_key = snapshot
-                        .track
-                        .as_ref()
-                        .map(|track| {
-                            format!("{}\0{}", track.source.as_deref().unwrap_or(""), track.id)
-                        })
-                        .unwrap_or_default();
+                    // 用 (source, id) 的 64 位哈希作曲目指纹，避免每 250ms 一次的 ticker 里 format! 堆分配。
+                    let track_key: Option<u64> = snapshot.track.as_ref().map(|track| {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        track.source.as_deref().unwrap_or("").hash(&mut h);
+                        track.id.hash(&mut h);
+                        h.finish()
+                    });
                     if track_key != view.cover_track {
-                        let changed = !view.cover_track.is_empty() && !track_key.is_empty();
+                        let changed = view.cover_track.is_some() && track_key.is_some();
                         view.cover_track = track_key;
                         if changed && view.now_playing && !cx.reduce_motion() {
                             let dir = if view.cover_at >= 0
@@ -907,6 +1169,84 @@ impl AppView {
                     let stage_pane = now_playing && view.now_pane == now_playing::NowPane::Stage;
                     let lyrics_pane =
                         now_playing && view.now_pane == now_playing::NowPane::Lyrics;
+                    // Heavy stage lifecycle: mount on the visible stage pane,
+                    // unload when it is left (unless background keep), and
+                    // feed the runtime this frame playback state.
+                    let accent_hue = cx.theme().primary.h * 360.0;
+                    view.sync_heavy_stage(&snapshot, accent_hue, cx);
+                    // QA hook: deterministic heavy/light/page cycling for
+                    // automated crash & flicker checks (ignored when unset).
+                    if std::env::var_os("JIYIN_DEBUG_STAGE_CYCLE").is_some() {
+                        static CYCLE_T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+                        let ms = CYCLE_T0.get_or_init(Instant::now).elapsed().as_millis();
+                        if (2500..3200).contains(&ms) {
+                            view.choose_pane(now_playing::NowPane::Lyrics, cx);
+                        } else if (5500..6200).contains(&ms) {
+                            view.choose_pane(now_playing::NowPane::Stage, cx);
+                        } else if (8500..9200).contains(&ms) {
+                            if view.settings.floating.heavy_stage {
+                                view.settings.floating.heavy_stage = false;
+                                view.pending_heavy_stage = false;
+                                view.settings.save();
+                                view.np_move_at = Instant::now();
+                                view.np_reveal = 1.0;
+                                cx.notify();
+                            }
+                        } else if (11500..12200).contains(&ms) {
+                            if !view.settings.floating.heavy_stage {
+                                view.settings.floating.heavy_stage = true;
+                                view.pending_heavy_stage = false;
+                                view.settings.save();
+                                view.np_move_at = Instant::now();
+                                view.np_reveal = 1.0;
+                                cx.notify();
+                            }
+                        }
+                    }
+                    if view.folia_full_visible() != view.main_transparent {
+                        cx.notify();
+                    }
+                    let heavy_showing = view.folia_stage_active()
+                        && (view.now_pane == now_playing::NowPane::Stage || view.pending_heavy_stage);
+                    let heavy_active = view.stage_host.is_rendering() || heavy_showing;
+                    if heavy_active {
+                        let version = view.stage_host.version();
+                        if version != view.stage_frame_seen {
+                            view.stage_frame_seen = version;
+                            cx.notify();
+                        }
+                    }
+                    // Paused and quiet: nothing on screen is animating, so hand
+                    // the idle working set back to Windows once playback has
+                    // been stopped for a while (including a session restored
+                    // paused). Pages fault back in lazily on the next click or
+                    // play; while music plays or the stage runs this stays off
+                    // so it never adds a hitch to playback.
+                    if !snapshot.playing && !snapshot.loading && !heavy_active {
+                        if last_idle_trim.elapsed() >= Duration::from_secs(60) {
+                            last_idle_trim = Instant::now();
+                            jiyin_platform::trim_memory();
+                        }
+                    } else {
+                        last_idle_trim = Instant::now();
+                    }
+                    // Do not compact the heap or trim the working set on a short timer while
+                    // music plays: those calls stall the UI thread and were a periodic
+                    // CPU/GPU spike. Only hand memory back after a long quiet stretch,
+                    // and only if evicted covers actually freed something.
+                    let reduce_motion = cx.reduce_motion();
+                    if evicted > 0 {
+                        evicted_since_trim += evicted;
+                        evicted = 0;
+                    }
+                    if evicted_since_trim > 0
+                        && last_trim.elapsed() >= Duration::from_secs(45)
+                        && (!snapshot.playing || !now_playing)
+                    {
+                        last_trim = Instant::now();
+                        evicted_since_trim = 0;
+                        jiyin_platform::trim_memory();
+                    }
                     // Words springing in or glowing on the stage get every
                     // frame; the rest of its drift and the words filling in
                     // on the lyrics pane can do with 30 or 20 frames a second.
@@ -929,42 +1269,128 @@ impl AppView {
                         stage_live = false;
                         now_playing::release_stage_resources();
                     }
-                    let stage_fast_anim = stage_pane && stage_fast(&snapshot);
-                    let stage_hq = stage_pane && snapshot.playing && !cx.reduce_motion();
-                    let live_anim = snapshot.playing
-                        && (now_playing
-                            || view.settings.smoke
-                            || view.settings.player_style != PlayerStyle::Cover
+                    let stage_fast_anim =
+                        stage_pane && !reduce_motion && stage_fast(&snapshot);
+                    // While a word is springing, glowing or drifting its glow out, the stage
+                    // gets every frame; the quiet stretches between words only need a
+                    // gentle tick, which leaves the CPU/GPU free for playback.
+                    let stage_hq = stage_pane && snapshot.playing && stage_fast_anim;
+                    let live_anim = !reduce_motion
+                        && snapshot.playing
+                        && (view.settings.smoke
+                            // 唱片/磁带旋转只绘制在播放页内部，其他页面不应因此 30fps 重绘。
+                            || (now_playing && view.settings.player_style != PlayerStyle::Cover)
                             || daily_spinning
                             || bars_active);
-                    interval = if burst_active
-                        || backdrop_fading
-                        || stage_fast_anim
-                        || stage_hq
-                        || lyric_sliding
+                    // Immersive Now Playing: after the configured delay since
+                    // the pointer last moved (or left) the top tabs/close and
+                    // the playback bar fade away; any movement brings them back
+                    // immediately. 0 = never auto-hide.
+                    let hide_secs = view.settings.floating.playback_ui_hide_secs.max(0.0);
+                    if view.now_playing {
+                        let idle = hide_secs > 0.0
+                            && view.np_move_at.elapsed() > Duration::from_secs_f32(hide_secs);
+                        // While any stage panel (背景样式/歌词样式/调节/画质) is open the
+                        // user may be operating inside it and stop moving the pointer;
+                        // keep the whole chrome visible until the panel closes.
+                        let panel_open = view.heavy_tune_panel || view.heavy_menu_open.is_some();
+                        let target = if panel_open || hide_secs <= 0.0 || !idle { 1.0 } else { 0.0 };
+                        if (view.np_reveal - target).abs() > 0.002 {
+                            view.np_reveal += (target - view.np_reveal) * 0.38;
+                            if (view.np_reveal - target).abs() <= 0.01 {
+                                view.np_reveal = target;
+                            }
+                            cx.notify();
+                        }
+                    }
+                    // Tell the heavy Folia page whether the native chrome is
+                    // visible so its bottom subtitle/translation rows lift
+                    // above the player bar or drop to the very bottom.
+                    view.folia_stage.set_chrome_hidden(view.np_reveal < 0.5);
+                    // While the Folia host owns the screen and the GPUI chrome
+                    // has faded out, the main window is fully transparent: do
+                    // not repaint it just because playback time advanced. The
+                    // Folia renderer already received the telemetry and draws
+                    // directly on its own GPU surface; pointer movement wakes
+                    // the overlay immediately through its event handlers.
+                    let folia_owns_screen = view.main_transparent
+                        && view.np_reveal <= 0.01
+                        && !view.heavy_tune_panel
+                        && view.heavy_menu_open.is_none()
+                        && view.scrub.is_none();
+                    // Folia-style click-through: only while the heavy stage
+                    // page is visible; Ctrl+Alt+P anywhere turns it back off.
+                    if view.settings.floating.heavy_stage_click_through
+                        && jiyin_platform::click_through_combo_down()
                     {
-                        Duration::from_millis(16)
+                        view.settings.floating.heavy_stage_click_through = false;
+                        view.settings.save();
+                        cx.notify();
+                    }
+                    let want_click_through = now_playing
+                        && view.now_pane == now_playing::NowPane::Stage
+                        && (view.settings.floating.heavy_stage && crate::style_pack::stage_available())
+                        && view.settings.floating.heavy_stage_click_through;
+                    if want_click_through != view.click_through_applied {
+                        jiyin_platform::set_window_click_through(view.main_hwnd, want_click_through);
+                        view.click_through_applied = want_click_through;
+                    }
+                    let anim_frame = view.frame_interval();
+                    let anim_fast = anim_frame.min(Duration::from_millis(33));
+                    // Animation frames follow the user's frame-rate setting; 30 fps
+                    // stays the smooth default while lower values cut repaint cost.
+                    interval = if reduce_motion {
+                        // No easing to draw: refresh the clock/lyrics a few times
+                        // a second and leave the rest of the window idle.
+                        if snapshot.playing {
+                            Duration::from_millis(250)
+                        } else {
+                            Duration::from_millis(500)
+                        }
+                    } else if heavy_active {
+                        // Heavy stage runs at its own capped frame rate; while
+                        // paused it drops to the runtime idle 8 fps.
+                        let fps = view.settings.floating.heavy_stage_fps.clamp(10, 60) as u64;
+                        if snapshot.playing {
+                            Duration::from_millis((1000 / fps).max(16))
+                        } else {
+                            Duration::from_millis(125)
+                        }
+                    } else if stage_hq || stage_fast_anim {
+                        anim_fast
+                    } else if burst_active || backdrop_fading || lyric_sliding {
+                        anim_fast
                     } else if lyrics_pane && snapshot.playing {
-                        Duration::from_millis(33)
+                        // Word-by-word highlighting in the lyrics pane.
+                        anim_fast
+                    } else if stage_pane && snapshot.playing {
+                        // Quiet stretch on the stage: slow drift and breath.
+                        anim_frame.min(Duration::from_millis(50))
                     } else if live_anim {
-                        Duration::from_millis(41)
+                        // Smoke, fog and the spinning records.
+                        anim_fast
                     } else if snapshot.playing {
-                        // Only the clock and the little equalizers move.
-                        Duration::from_millis(50)
+                        // Only the progress clock moves; 10 fps keeps the bar
+                        // smooth while avoiding constant full-window repaints.
+                        Duration::from_millis(100)
                     } else {
                         Duration::from_millis(250)
                     };
+                    // With animations off the stage and lyrics are static, so the
+                    // clock only needs half-second granularity instead of forcing a
+                    // whole-window repaint every tick.
+                    let clock_ms = if reduce_motion {
+                        (snapshot.position.as_millis() / 500 * 500) as u64
+                    } else {
+                        snapshot.position.as_millis() as u64
+                    };
                     let now = (
-                        snapshot.position.as_millis() as u64,
+                        clock_ms,
                         snapshot.playing,
                         snapshot.at,
                         snapshot.loading,
                         snapshot.ready,
-                        snapshot
-                            .track
-                            .as_ref()
-                            .map(|track| track.id.clone())
-                            .unwrap_or_default(),
+                        track_key.unwrap_or(0),
                         view.like_burst.is_some(),
                     );
                     // A cover that landed draws again, in place of its
@@ -972,11 +1398,40 @@ impl AppView {
                     let art = crate::artwork::generation();
                     if art != art_seen {
                         art_seen = art;
-                        cx.notify();
+                        if !folia_owns_screen {
+                            cx.notify();
+                        }
                     }
                     if drawn.as_ref() != Some(&now) {
                         drawn = Some(now);
-                        cx.notify();
+                        if !folia_owns_screen {
+                            cx.notify();
+                        }
+                    }
+                    // Comments load by themselves as the listener nears the
+                    // bottom of what is already loaded, rather than building
+                    // hundreds of rows and waiting for a button.
+                    if view.now_pane == now_playing::NowPane::Comments
+                        && view.comments.more
+                        && !view.comments.loading
+                        && view.comments.err.is_empty()
+                        && !view.comments.list.is_empty()
+                        && view.comments.estimated_height > 0.0
+                    {
+                        let offset = -f32::from(view.comments.scroll.offset().y);
+                        let viewport =
+                            f32::from(view.comments.scroll.bounds().size.height).max(320.0);
+                        if offset + viewport + 260.0 >= view.comments.estimated_height {
+                            view.load_comments(cx);
+                        }
+                    }
+                    // The stage is a continuously moving picture: draw every
+                    // frame while it plays, not only when the sampled second
+                    // or position in milliseconds happened to change.
+                    if stage_hq || stage_fast_anim {
+                        if !folia_owns_screen {
+                            cx.notify();
+                        }
                     }
                     // The bar's heart asks about the song playing, once.
                     if let Some(track) = snapshot.track.clone() {
@@ -1001,6 +1456,11 @@ impl AppView {
         let source_count = sources.len();
         let page_scroll = ScrollHandle::new();
         let plugin_scroll_anchor = ScrollAnchor::for_handle(page_scroll.clone());
+        let heavy_tune_input = cx.new(|cx| InputState::new(window, cx));
+        let heavy_tune_sub = cx.subscribe_in(&heavy_tune_input, window, |view, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => view.commit_heavy_tune_edit(window, cx),
+            _ => {}
+        });
         let mut view = Self {
             sources,
             infos,
@@ -1035,11 +1495,19 @@ impl AppView {
             cover_enter: 0.0,
             cover_enter_v: 0.0,
             cover_enter_gen: 0,
-            cover_track: String::new(),
+            cover_track: None,
             cover_at: -1,
             np_pointer_in: false,
             np_reveal: 0.0,
             np_reveal_gen: 0,
+            np_move_at: std::time::Instant::now(),
+            pending_heavy_stage: false,
+            heavy_stop_pending: false,
+            heavy_warm_since: None,
+            heavy_veil_since: None,
+            heavy_host_revealed: false,
+            main_hwnd: crate::floating::window_hwnd(window).unwrap_or(0),
+            click_through_applied: false,
             edge_top: 0.0,
             edge_bottom: 0.0,
             top_bar_hovered: false,
@@ -1051,6 +1519,8 @@ impl AppView {
             } else {
                 now_playing::NowPane::default()
             },
+            stage_host: Default::default(),
+            stage_frame_seen: 0,
             now_scroll: ScrollHandle::new(),
             now_lyric_track: String::new(),
             now_lyric_at: None,
@@ -1108,6 +1578,9 @@ impl AppView {
             station_at: 0,
             playlists: Vec::new(),
             playlist_covers: HashMap::new(),
+            link_covers: HashMap::new(),
+            cover_prefetching: HashSet::new(),
+            missing_covers: HashSet::new(),
             mine_collapsed: false,
             saved_collapsed: false,
             source_playlists: ListsCache::default(),
@@ -1131,6 +1604,30 @@ impl AppView {
             settings_error: String::new(),
             cache_used: None,
             settings_window: None,
+            floating_overlay: None,
+            floating_unlock: None,
+            floating_overlay_hwnd: None,
+            floating_unlock_hwnd: None,
+            folia_stage: crate::folia_stage::FoliaStageRuntime::default(),
+            stage_view_rect: None,
+            window_scale: 1.0,
+            heavy_menu_open: None,
+            heavy_menu_closed_at: None,
+            heavy_menu_closed_for: None,
+            heavy_tune_panel: false,
+            heavy_tune_closed_at: None,
+            stage_style_open: None,
+            heavy_tune_key: None,
+            heavy_tune_input,
+            heavy_tune_set: None,
+            heavy_tune_text_key: None,
+            heavy_tune_text_set: None,
+            _heavy_tune_sub: heavy_tune_sub,
+            main_transparent: false,
+            transparent_appearance: false,
+            opaque_cover_frames: 0,
+    stage_round_applied: None,
+            floating_opening: false,
             toast: None,
             toast_id: 0,
             accounts: vec![None; source_count],
@@ -1155,6 +1652,33 @@ impl AppView {
             _comment_subscription: comment_subscription,
             quiet: QuietState::default(),
             plugins_community: false,
+            plugins_beautify: false,
+            plugins_tab: 0,
+            plugin_source_input,
+            plugin_detail: None,
+            plugin_source_status: String::new(),
+            pack_source_map: HashMap::new(),
+            pack_status: String::new(),
+            pack_busy: None,
+            beautify_items: Vec::new(),
+            beautify_loading: false,
+            beautify_loaded: false,
+            beautify_error: String::new(),
+            folia_market_items: Vec::new(),
+            folia_market_loading: false,
+            folia_market_error: String::new(),
+            stage_shop_rows: 2,
+            folia_mod_busy: None,
+            folia_mod_status: String::new(),
+            desc_expanded: None,
+            plugins_community_folded: true,
+            plugins_beautify_folded: true,
+            beautify_rhythm_folded: true,
+            beautify_bar_folded: true,
+            installed_plugins_folded: true,
+            installed_packs_folded: true,
+            installed_stage_folded: true,
+            installed_audio_folded: true,
             community_listings: Vec::new(),
             community_loading: false,
             community_more: false,
@@ -1195,11 +1719,29 @@ impl AppView {
             plugin_marked: None,
             plugin_reveal: false,
         };
+        // Hook WM_MOVE / WM_SIZE / WM_NCHITTEST / WM_GETMINMAXINFO once so the
+        // Folia host can follow sync and the transparent stage window can be
+        // truly borderless (no white non-client frame).
+        jiyin_platform::watch_stage_window(view.main_hwnd);
+        jiyin_platform::set_stage_borderless(view.main_hwnd, true);
+        jiyin_platform::set_stage_round(view.main_hwnd, view.settings.floating.window_round_corners);
+        view.stage_round_applied = Some(view.settings.floating.window_round_corners);
         let disabled = view.settings.disabled_plugins.clone();
         for id in disabled {
             if id != "local" {
                 view.player.unregister(&id);
             }
+        }
+        // QA hook: lets automated captures open the heavy stage directly
+        // without touching the user's saved settings. Ignored when unset.
+        if std::env::var_os("JIYIN_DEBUG_HEAVY_STAGE").is_some() {
+            view.settings.floating.heavy_stage = true;
+            view.now_playing = true;
+            view.now_t = 1.0;
+            view.now_pane = crate::now_playing::NowPane::Stage;
+            view.np_pointer_in = true;
+            view.np_reveal = 1.0;
+            view.np_move_at = std::time::Instant::now();
         }
         view.restore_plugin_updates();
         let checker = cx.spawn(async move |this, cx| {
@@ -1261,7 +1803,11 @@ impl AppView {
         Theme::change(self.settings.appearance.mode(system_is_dark), Some(window), cx);
         // The colors are MyGo's `paletteFor`, not the kit's: the app and the
         // music it shows look like the app it is a copy of.
-        Theme::update(cx, |theme| paint_mygo_theme(theme, dark));
+        let curve = crate::settings::clamp_animation_curve(&self.settings.animation_curve);
+        Theme::update(cx, |theme| {
+            paint_mygo_theme(theme, dark);
+            theme.motion.apply_curve(&curve);
+        });
         // The kit's own scrollbars (in dialogs and other drawers) keep the
         // bar MyGo draws over every scroll area.
         crate::scrollbar::install_theme(cx, dark);
@@ -2991,6 +3537,28 @@ impl AppView {
     /// whichever was chosen, for the next song, as `choosePane` in
     /// `ui_nowplaying.go` does.
     pub(crate) fn choose_pane(&mut self, pane: now_playing::NowPane, cx: &mut Context<Self>) {
+        let heavy_ready = self.settings.floating.heavy_stage
+            && crate::style_pack::stage_available()
+            && self.folia_stage.is_active()
+            && self.folia_stage.host_shown();
+        if pane == now_playing::NowPane::Stage
+            && self.settings.floating.heavy_stage
+            && crate::style_pack::stage_available()
+            && !heavy_ready
+        {
+            // Heavy stage host is not painted yet: keep the pane the user was
+            // looking at on screen and let sync_heavy_stage commit Stage only
+            // once WebView2 has produced its first real frame.
+            self.pending_heavy_stage = true;
+            self.np_pointer_in = true;
+            self.np_move_at = std::time::Instant::now();
+            cx.notify();
+            return;
+        }
+        self.pending_heavy_stage = false;
+        if pane == now_playing::NowPane::Stage {
+            self.np_move_at = std::time::Instant::now();
+        }
         self.now_pane = pane;
         if matches!(
             pane,
@@ -3040,6 +3608,18 @@ impl AppView {
         cx.notify();
     }
 
+    /// Final volume commit for a drag gesture: always persists once. Live drag
+    /// previews write `settings.volume` in memory only, so the equality guard
+    /// in `set_volume` would otherwise skip the save when the released value
+    /// equals the last live preview (leaving the old volume on disk).
+    pub(crate) fn set_volume_persist(&mut self, volume: f32, cx: &mut Context<Self>) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.player.set_volume(volume);
+        self.settings.volume = volume;
+        self.settings.save();
+        cx.notify();
+    }
+
     /// A cover for a playlist that came without one, picked from the covers of
     /// the songs it holds. The pick is steady for a playlist (it comes from
     /// its id) so the picture doesn't change from one frame or visit to the
@@ -3075,6 +3655,173 @@ impl AppView {
         Self::playlist_cover_of(playlist)
     }
 
+    /// The cover for a home link card: its own when it has one, else a song
+    /// cover picked from the page it opens.
+    pub(crate) fn link_cover(&self, link: &Link) -> Option<String> {
+        if let Some(url) = link.image_url.as_deref().filter(|url| !url.is_empty()) {
+            return Some(url.to_string());
+        }
+        let source = self.infos.get(self.active).map(|info| info.id.as_str()).unwrap_or("");
+        self.link_covers
+            .get(&format!("{source}:{}", link.page))
+            .cloned()
+    }
+
+    /// Finds a song's album cover inside a fetched page, for cards that have
+    /// no cover of their own.
+    fn cover_from_page(data: &PageData) -> Option<String> {
+        match data {
+            PageData::Playlist(page) => {
+                Self::playlist_cover_of(page).or_else(|| page.image_url.clone().filter(|u| !u.is_empty()))
+            }
+            PageData::Browse(page) => {
+                for section in &page.sections {
+                    if let Some(cover) = Self::pick_track_cover(section) {
+                        return Some(cover);
+                    }
+                    for playlist in &section.playlists {
+                        if let Some(cover) = Self::playlist_cover_of(playlist) {
+                            return Some(cover);
+                        }
+                    }
+                }
+                None
+            }
+            PageData::Liked(page) => Self::pick_covers(page.tracks.iter()),
+            _ => None,
+        }
+    }
+
+    fn pick_track_cover(section: &Section) -> Option<String> {
+        Self::pick_covers(section.tracks.iter())
+    }
+
+    fn pick_covers<'a>(tracks: impl Iterator<Item = &'a Track>) -> Option<String> {
+        tracks
+            .filter_map(|track| track.album.image_url.clone())
+            .find(|url| !url.is_empty())
+    }
+
+    /// Looks up a song cover for the cards on the page that have none: home's
+    /// link cards, and playlists whose source gave neither a picture nor any
+    /// songs. At most a handful are asked for per page, off the UI thread,
+    /// and the results are kept so redraws do not ask again.
+    fn prefetch_missing_covers(&mut self, cx: &mut Context<Self>) {
+        let Some(PageData::Browse(browse)) = self.page.as_ref() else {
+            return;
+        };
+        let browse = browse.clone();
+        let Some(info) = self.infos.get(self.active) else {
+            return;
+        };
+        let source_id = info.id.clone();
+        let mut jobs: Vec<(String, Route, String)> = Vec::new();
+        let mut playlists_to_pick: Vec<String> = Vec::new();
+        for section in &browse.sections {
+            for link in &section.links {
+                if link.image_url.as_deref().is_some_and(|u| !u.is_empty()) {
+                    continue;
+                }
+                let key = format!("{source_id}:{}", link.page);
+                if self.link_covers.contains_key(&key)
+                    || self.missing_covers.contains(&key)
+                    || self.cover_prefetching.contains(&format!("link:{key}"))
+                    || jobs.len() >= 12
+                {
+                    continue;
+                }
+                jobs.push((
+                    format!("link:{key}"),
+                    Route::Browse(link.page.clone()),
+                    key,
+                ));
+            }
+            for playlist in &section.playlists {
+                if playlist.image_url.as_deref().is_some_and(|u| !u.is_empty()) {
+                    continue;
+                }
+                let key = format!("{source_id}:{}", playlist.id);
+                if self.playlist_covers.contains_key(&key)
+                    || self.missing_covers.contains(&key)
+                    || Self::playlist_cover_of(playlist).is_some()
+                    || self.cover_prefetching.contains(&format!("pl:{key}"))
+                    || jobs.len() >= 14
+                {
+                    continue;
+                }
+                jobs.push((
+                    format!("pl:{key}"),
+                    Route::Playlist(playlist.id.clone()),
+                    key,
+                ));
+                playlists_to_pick.push(playlist.id.clone());
+            }
+        }
+        let _ = playlists_to_pick;
+        let Some(source) = self.sources.get(self.active).cloned() else {
+            return;
+        };
+        for (job_id, route, store_key) in jobs {
+            if !self.cover_prefetching.insert(job_id.clone()) {
+                continue;
+            }
+            // A page kept on disk already knows a song cover; no network
+            // needed for that one.
+            let cache_key = PageKey::new(source_id.clone(), route.clone());
+            let cached = self.page_cache.disk_get(&cache_key, Instant::now());
+            if let Some(data) = cached {
+                if let Some(cover) = Self::cover_from_page(&data) {
+                    self.store_cover(&job_id, &store_key, cover);
+                } else {
+                    self.cover_prefetching.remove(&job_id);
+                    self.missing_covers.insert(store_key.clone());
+                }
+                cx.notify();
+                continue;
+            }
+            let job_for_task = job_id.clone();
+            let store_for_task = store_key.clone();
+            let source_for_task = source.clone();
+            let source_id_task = source_id.clone();
+            let cache_route = route.clone();
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_spawn(async move { load_page(source_for_task.as_ref(), &route) })
+                    .await;
+                this.update(cx, |view, cx| {
+                    view.cover_prefetching.remove(&job_for_task);
+                    if let Ok(data) = result {
+                        if let Some(cover) = Self::cover_from_page(&data) {
+                            view.store_cover(&job_for_task, &store_for_task, cover);
+                            view.page_cache.insert(
+                                PageKey::new(source_id_task.clone(), cache_route),
+                                data,
+                                Instant::now(),
+                            );
+                        } else {
+                            view.cover_prefetching.remove(&job_for_task);
+                            view.missing_covers.insert(store_for_task.clone());
+                        }
+                        // Another batch, if this page has more cards waiting.
+                        view.prefetch_missing_covers(cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn store_cover(&mut self, job_id: &str, store_key: &str, cover: String) {
+        self.cover_prefetching.remove(job_id);
+        if job_id.starts_with("link:") {
+            self.link_covers.insert(store_key.to_string(), cover);
+        } else {
+            self.playlist_covers.insert(store_key.to_string(), cover);
+        }
+    }
+
     /// Remembers the cover picked for the playlist showing now, when it had
     /// none of its own, so its sidebar row shows the same picture.
     fn remember_playlist_cover(&mut self) {
@@ -3105,8 +3852,575 @@ impl AppView {
         }
         self.settings.cover_scale = percent;
         self.settings.save();
-        crate::artwork::set_scale(percent);
+        // Drop the old resolution's decoded textures before the redraw asks
+        // for the new, smaller ones, so memory falls instead of holding both.
+        for path in crate::artwork::set_scale(percent) {
+            gpui_kit::ImageSource::from(path.as_path()).remove_asset(cx);
+        }
+        cx.refresh_windows();
         cx.notify();
+    }
+
+    /// Turns fetching the next / previous song ahead into the cache on or
+    /// off, as the playback settings ask.
+    pub(crate) fn set_preload_next(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.preload_next == on {
+            return;
+        }
+        self.settings.preload_next = on;
+        self.settings.save();
+        self.player
+            .set_preload(self.settings.preload_next, self.settings.preload_prev);
+        cx.notify();
+    }
+
+    pub(crate) fn set_preload_prev(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.preload_prev == on {
+            return;
+        }
+        self.settings.preload_prev = on;
+        self.settings.save();
+        self.player
+            .set_preload(self.settings.preload_next, self.settings.preload_prev);
+        cx.notify();
+    }
+
+    /// Whether an unplayable song dings and skips to the next one.
+    pub(crate) fn set_skip_unplayable(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.skip_unplayable == on {
+            return;
+        }
+        self.settings.skip_unplayable = on;
+        self.settings.save();
+        self.player.set_skip_unplayable(on);
+        cx.notify();
+    }
+
+    /// Hands the smart transition setting to the player: whether it overlaps
+    /// the next song in, for how long, and along which curve.
+    fn apply_transition(&mut self, cx: &mut Context<Self>) {
+        self.player.set_transition(
+            self.settings.smart_transition,
+            crate::settings::clamp_transition_seconds(self.settings.transition_seconds),
+            &crate::settings::clamp_transition_curve(&self.settings.transition_curve),
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn set_smart_transition(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.smart_transition == on {
+            return;
+        }
+        self.settings.smart_transition = on;
+        self.settings.save();
+        self.apply_transition(cx);
+    }
+
+    pub(crate) fn set_transition_seconds(&mut self, seconds: f32, cx: &mut Context<Self>) {
+        let seconds = crate::settings::clamp_transition_seconds(seconds);
+        if (self.settings.transition_seconds - seconds).abs() < 0.01 {
+            return;
+        }
+        self.settings.transition_seconds = seconds;
+        self.settings.save();
+        self.apply_transition(cx);
+    }
+
+    pub(crate) fn set_transition_curve(&mut self, curve: &str, cx: &mut Context<Self>) {
+        let curve = crate::settings::clamp_transition_curve(curve);
+        if self.settings.transition_curve == curve {
+            return;
+        }
+        self.settings.transition_curve = curve;
+        self.settings.save();
+        self.apply_transition(cx);
+    }
+
+    /// Turns every interface animation on or off. Off puts the whole GPUI
+    /// app into reduced-motion mode (component springs, spinners and fades
+    /// jump straight to their end) and doubles as the switch for the app's
+    /// own self-drawn easing loops.
+    pub(crate) fn set_animations(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.settings.animations == enabled {
+            return;
+        }
+        self.settings.animations = enabled;
+        self.settings.save();
+        cx.set_reduce_motion(!enabled);
+        cx.notify();
+    }
+
+    /// How many frames a second the app's self-drawn animations may paint.
+    pub(crate) fn set_animation_fps(&mut self, fps: u32, cx: &mut Context<Self>) {
+        let fps = crate::settings::clamp_animation_fps(fps);
+        if self.settings.animation_fps == fps {
+            return;
+        }
+        self.settings.animation_fps = fps;
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// The easing curve shared by GPUI components and the self-drawn loops.
+    pub(crate) fn set_animation_curve(&mut self, curve: &str, cx: &mut Context<Self>) {
+        let curve = crate::settings::clamp_animation_curve(curve);
+        if self.settings.animation_curve == curve {
+            return;
+        }
+        self.settings.animation_curve = curve.clone();
+        self.settings.save();
+        Theme::update(cx, |theme| theme.motion.apply_curve(&curve));
+        cx.notify();
+    }
+
+    /// The time between self-drawn animation frames, from the chosen rate.
+    /// Reconciles the mounted heavy stage with the current settings and
+    /// place in the app. Called every ticker pass and at the top of the stage
+    /// render so toggling the switch reacts immediately.
+    pub(crate) fn sync_heavy_stage(
+        &mut self,
+        snapshot: &jiyin_player::Snapshot,
+        accent_hue: f32,
+        cx: &mut Context<Self>,
+    ) {
+        // The old native "Folia approximation" stays permanently off. Heavy
+        // stage is now the real Folia WebView2 component only; light stage is
+        // the untouched native GPUI stage.
+        self.stage_host.ensure(None, 30);
+        if self.folia_stage.is_active() && !self.folia_stage.ensure_alive() {
+            let msg = self.folia_stage.error().unwrap_or("Folia 舞台宿主已退出").to_string();
+            self.folia_stage.stop();
+            if self.settings.floating.heavy_stage {
+                self.settings.floating.heavy_stage = false;
+                self.settings.save();
+            }
+            self.toast = Some(msg);
+            cx.notify();
+        }
+        jiyin_platform::set_stage_host_window(self.folia_stage.host_hwnd());
+        if self.settings.floating.heavy_stage && !crate::style_pack::stage_available() {
+            // Component was disabled, uninstalled or is incomplete: heavy
+            // stage must never stay "on" while the light stage silently runs.
+            self.settings.floating.heavy_stage = false;
+            self.settings.save();
+            cx.notify();
+        }
+        let heavy = self.settings.floating.heavy_stage && crate::style_pack::stage_available();
+        if !heavy {
+            self.pending_heavy_stage = false;
+        }
+        let wants_stage = self.now_pane == now_playing::NowPane::Stage || self.pending_heavy_stage;
+        let visible_window = self.window_visible
+            && !crate::folia_stage::window_minimized(self.main_hwnd);
+        // Prewarm keeps the parked host alive (and starts it from the main
+        // interface, before Now Playing is ever opened) when enabled.
+        let allowed = visible_window
+            && (self.now_playing || self.settings.floating.heavy_stage_prewarm);
+        let visible = allowed && self.now_playing && wants_stage;
+        // Deferred teardown: WebView2 is hidden only after an opaque GPUI
+        // frame is already covering it. Previously stop() hid the host in the
+        // same tick that switched panes, before the next opaque frame was
+        // painted, showing a black/desktop gap while switching.
+        if self.heavy_stop_pending {
+            if heavy && visible {
+                self.heavy_stop_pending = false;
+                self.heavy_warm_since = None;
+            } else if !self.main_transparent {
+                self.heavy_stop_pending = false;
+                self.heavy_warm_since = None;
+                if self.folia_stage.is_active() || self.folia_stage.error().is_some() {
+                    self.folia_stage.stop();
+                    self.stage_view_rect = None;
+                    cx.notify();
+                }
+                return;
+            } else {
+                cx.notify();
+                return;
+            }
+        }
+        if !heavy || !allowed {
+            self.pending_heavy_stage = false;
+            self.heavy_warm_since = None;
+            if self.folia_stage.is_active() || self.folia_stage.error().is_some() {
+                if self.main_transparent {
+                    self.heavy_stop_pending = true;
+                    cx.notify();
+                } else {
+                    self.folia_stage.stop();
+                    self.stage_view_rect = None;
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if !visible {
+            // Proactive prewarm: while heavy stage is selected but the user
+            // is still reading Lyrics/another pane, start WebView2 now and
+            // let Folia load/paint its real stage parked behind the opaque
+            // window (rAF paused). Clicking Stage then reveals an already
+            // composited frame immediately instead of booting WebView2.
+            if !self.folia_stage.is_active() {
+                let fps = self.settings.floating.heavy_stage_fps;
+                let scale = self.settings.floating.heavy_stage_render_scale;
+                let aa = self.settings.floating.heavy_stage_antialias.clone();
+                if let Err(err) = self.folia_stage.start(self.main_hwnd, fps, scale, &aa) {
+                    eprintln!("folia stage: {err}");
+                    self.toast = Some(err);
+                    self.settings.floating.heavy_stage = false;
+                    self.pending_heavy_stage = false;
+                    self.settings.save();
+                    cx.notify();
+                    return;
+                }
+                self.park_heavy_rect();
+                cx.notify();
+            }
+            // Heavy stage stays enabled but the listener is on Lyrics/another
+            // pane. Keep the painted host parked directly behind the opaque
+            // main window for a long grace (its window stays visible with rAF
+            // paused, zero GPU/CPU animation work) so returning to Stage is
+            // instant and never re-boots or flashes the white default surface.
+            if self.folia_stage.is_active() {
+                // Feed the prewarm host its real config/telemetry so Folia
+                // renders the actual stage beneath the opaque window.
+                let zh = self.lang == crate::settings::Language::Chinese;
+                let key = crate::folia_stage::config_key(snapshot, &self.settings, accent_hue, zh);
+                let cfg = if self.folia_stage.config_changed(&key) {
+                    let bg = self.settings.floating.heavy_stage_bg_custom.trim().to_string();
+                    self.folia_stage.set_custom_bg(if bg.is_empty() { None } else { Some(std::path::PathBuf::from(bg)) });
+                    let bg_url = self.folia_stage.custom_bg_url();
+                    let snap = snapshot.clone();
+                    let settings = self.settings.clone();
+                    Some(self.folia_stage.config_for(key, || crate::folia_stage::build_config(&snap, &settings, accent_hue, zh, bg_url.as_deref())))
+                } else {
+                    None
+                };
+                let style_mods_changed = if cfg.is_some() {
+                    self.folia_stage
+                        .set_style_mods(&self.settings.floating.heavy_stage_lyrics_style)
+                } else {
+                    false
+                };
+                let levels = self.player.levels();
+                let (clock, audio, hud) = crate::folia_stage::build_telemetry(snapshot, &self.settings, zh, levels);
+                self.folia_stage.publish(cfg, clock, audio, hud);
+                if style_mods_changed {
+                    self.folia_stage.reload_page();
+                }
+                if self.heavy_warm_since.is_none() {
+                    self.heavy_warm_since = Some(std::time::Instant::now());
+                }
+                if self.heavy_warm_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(300)) {
+                    self.heavy_warm_since = None;
+                    self.folia_stage.stop();
+                    self.stage_view_rect = None;
+                    cx.notify();
+                } else {
+                    if self.main_transparent {
+                        // Render will paint the opaque page over the still
+                        // visible parked host on this pass.
+                        cx.notify();
+                    }
+                    self.park_heavy_rect();
+                }
+            }
+            return;
+        }
+        self.heavy_warm_since = None;
+        if !self.folia_stage.is_active() {
+            self.heavy_host_revealed = false;
+            self.heavy_veil_since = None;
+            let fps = self.settings.floating.heavy_stage_fps;
+            let scale = self.settings.floating.heavy_stage_render_scale;
+            let aa = self.settings.floating.heavy_stage_antialias.clone();
+            if let Err(err) = self.folia_stage.start(self.main_hwnd, fps, scale, &aa) {
+                eprintln!("folia stage: {err}");
+                self.toast = Some(err);
+                // Fall back to the light stage instead of respawning the host
+                // every frame when the component cannot start.
+                self.settings.floating.heavy_stage = false;
+                self.pending_heavy_stage = false;
+                self.settings.save();
+                cx.notify();
+                return;
+            }
+            self.stage_view_rect = None;
+            self.push_heavy_rect();
+            cx.notify();
+        }
+        self.folia_stage.sync_quality(
+            self.settings.floating.heavy_stage_fps,
+            self.settings.floating.heavy_stage_render_scale,
+            &self.settings.floating.heavy_stage_antialias,
+        );
+        // Apply HUD changes/actions before building this frame's payload.
+        let patches = self.folia_stage.take_patches();
+        let actions = self.folia_stage.take_actions();
+        let mut dirty = false;
+        let mut leave = false;
+        for p in patches {
+            let f = &mut self.settings.floating;
+            if let Some(m) = p.mode {
+                if matches!(m.as_str(), "cadenza"|"cappella"|"claddagh"|"classic"|"diorama"|"nebbia"|"fume"|"hanabi"|"lumiere"|"machi"|"metaphor"|"monet"|"partita"|"pendolo"|"sonnet"|"still"|"tempera"|"tilt"|"tune") || m.starts_with("mod:") {
+                    f.heavy_stage_lyrics_style = m;
+                }
+            }
+            if let Some(b) = p.background {
+                if matches!(b.as_str(), "common"|"latent"|"monet"|"nomand"|"sora"|"url") {
+                    f.heavy_stage_style = b;
+                }
+            }
+            if let Some(v) = p.scale { f.heavy_stage_scale = v.clamp(0.6, 1.8); }
+            if let Some(a) = p.animation {
+                if matches!(a.as_str(), "calm" | "normal" | "chaotic") {
+                    f.heavy_stage_animation = a;
+                }
+            }
+            if let Some(v) = p.translation { f.heavy_stage_translation = v; }
+            if let Some(v) = p.font { f.heavy_stage_font = v; }
+            dirty = true;
+        }
+        for a in actions {
+            match a {
+                crate::folia_stage::FoliaAction::Leave => {
+                    self.settings.floating.heavy_stage = false;
+                    leave = true;
+                    dirty = true;
+                }
+                crate::folia_stage::FoliaAction::TogglePlay => self.player.toggle_play(),
+                crate::folia_stage::FoliaAction::Next => self.player.next(),
+                crate::folia_stage::FoliaAction::Prev => self.player.prev(),
+            }
+        }
+        if dirty {
+            self.settings.save();
+            if leave { cx.notify(); }
+        }
+        let levels = self.player.levels();
+        let zh = self.lang == crate::settings::Language::Chinese;
+        let key = crate::folia_stage::config_key(snapshot, &self.settings, accent_hue, zh);
+        let cfg = if self.folia_stage.config_changed(&key) {
+            let bg = self.settings.floating.heavy_stage_bg_custom.trim().to_string();
+            self.folia_stage.set_custom_bg(if bg.is_empty() { None } else { Some(std::path::PathBuf::from(bg)) });
+            let bg_url = self.folia_stage.custom_bg_url();
+            let snap = snapshot.clone();
+            let settings = self.settings.clone();
+            Some(self.folia_stage.config_for(key, || crate::folia_stage::build_config(&snap, &settings, accent_hue, zh, bg_url.as_deref())))
+        } else {
+            None
+        };
+        let style_mods_changed = if cfg.is_some() {
+            self.folia_stage
+                .set_style_mods(&self.settings.floating.heavy_stage_lyrics_style)
+        } else {
+            false
+        };
+        let (clock, audio, hud) = crate::folia_stage::build_telemetry(snapshot, &self.settings, zh, levels);
+        self.folia_stage.publish(cfg, clock, audio, hud);
+        if style_mods_changed {
+            self.folia_stage.reload_page();
+        }
+        self.push_heavy_rect();
+        // The host is visible behind our still-opaque window and has painted
+        // its first real frame: commit the pending Stage tab now. The next
+        // render makes the main window transparent over the already-painted
+        // Folia canvas, so the user sees one direct switch instead of a dark
+        // placeholder or loading hint flash.
+        if self.pending_heavy_stage && self.folia_stage.host_shown() {
+            self.pending_heavy_stage = false;
+            self.now_pane = now_playing::NowPane::Stage;
+            self.settings.lyrics_stage = true;
+            self.settings.save();
+            self.np_move_at = std::time::Instant::now();
+            cx.notify();
+        }
+    }
+
+    /// Commits the inline numeric edit from the stage tune panel (Enter or blur).
+    pub(crate) fn commit_heavy_tune_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_num = self.heavy_tune_key.take().is_some();
+        let had_text = self.heavy_tune_text_key.take().is_some();
+        if !had_num && !had_text {
+            return;
+        }
+        let raw = self.heavy_tune_input.read(cx).value().to_string();
+        if had_text {
+            let v = raw.trim().to_string();
+            if let Some(setter) = self.heavy_tune_text_set.take() {
+                if !v.is_empty() {
+                    setter(&mut self.settings.floating, &v);
+                    self.settings.save();
+                    self.push_heavy_rect();
+                }
+            }
+        } else if let Ok(v) = raw.trim().parse::<f32>() {
+            if v.is_finite() {
+                if let Some(setter) = self.heavy_tune_set.take() {
+                    setter(&mut self.settings.floating, v);
+                    self.settings.save();
+                    self.push_heavy_rect();
+                }
+            }
+        }
+        self.heavy_tune_set = None;
+        self.heavy_tune_text_set = None;
+        window.blur(cx);
+        cx.notify();
+    }
+    /// Pushes the measured stage viewport to the host. While the Now Playing
+    /// layer is opening or being pulled the host is hidden (zero rect) instead
+    /// of being killed, so it follows the settled layout instantly.
+    pub(crate) fn push_heavy_rect(&mut self) {
+        if !self.folia_stage.is_active() {
+            return;
+        }
+        // The WebView sits behind the main window and fills its whole client
+        // area, so the original top bar / tabs / transport stay native GPUI
+        // drawn above the Folia background, with no inner viewport cut-out.
+        let ready = self.settings.floating.heavy_stage
+            && self.window_visible
+            && self.now_playing
+            && (self.now_pane == now_playing::NowPane::Stage || self.pending_heavy_stage)
+            && self.now_t >= 0.995
+            && self.now_pull.abs() < 0.5
+            && !self.now_held;
+        let rect = if ready {
+            self.stage_view_rect
+                .filter(|(_, _, w, h)| *w > 2.0 && *h > 2.0)
+        } else {
+            // Heavy stage is still mounted but Now Playing is showing another
+            // pane (Lyrics, etc.) or its entrance animation. Keep the warm
+            // host visible behind the opaque main window and paused instead
+            // of hiding it: hiding + re-showing WebView2 flashes its default
+            // white surface for ~100-200 ms and was the remaining stage-switch
+            // blink. `sync_heavy_stage`/`stop` still hide it when heavy is
+            // turned off or torn down.
+            if self.settings.floating.heavy_stage
+                && self.folia_stage.is_active()
+                && self.window_visible
+                && self.now_playing
+            {
+                self.park_heavy_rect();
+            }
+            return;
+        };
+        self.folia_stage.set_rect(rect, self.window_scale);
+    }
+
+    /// Keeps the warm Folia host parked at the full stage viewport while the
+    /// main window is opaque on another pane. The host window remains visible
+    /// behind main (no state change on return) but its animation is frozen.
+    pub(crate) fn park_heavy_rect(&mut self) {
+        if !self.folia_stage.is_active() {
+            return;
+        }
+        let rect = self.stage_view_rect.filter(|(_, _, w, h)| *w > 2.0 && *h > 2.0);
+        if self.now_playing {
+            if let Some(rect) = rect {
+                self.folia_stage.set_warm_rect(Some(rect), self.window_scale);
+            } else {
+                self.folia_stage.set_warm_full(self.window_scale);
+            }
+        } else {
+            // Main-interface prewarm: no Now Playing viewport yet; fill the
+            // whole client behind the opaque window so the first song click
+            // into Stage shows an already-painted Folia frame.
+            self.folia_stage.set_warm_full(self.window_scale);
+        }
+    }
+
+    /// True when the host has confirmed it is visible at the full-window rect
+    /// and the main window can safely turn transparent behind its chrome.
+    pub(crate) fn folia_full_visible(&self) -> bool {
+        self.settings.floating.heavy_stage
+            && crate::style_pack::stage_available()
+            && self.folia_stage_active()
+            && self.folia_stage.host_shown()
+            && self.window_visible
+            && !crate::folia_stage::window_minimized(self.main_hwnd)
+            && self.now_playing
+            && self.now_pane == now_playing::NowPane::Stage
+            && self.now_t >= 0.995
+            && self.now_pull.abs() < 0.5
+            && !self.now_held
+    }
+
+    /// True while the real Folia WebView2 stage owns the stage viewport.
+    pub(crate) fn folia_stage_active(&self) -> bool {
+        self.folia_stage.is_active()
+    }
+
+    /// Layer-masked view of the mounted heavy-stage frame. The floating
+    /// overlay asks for LYRICS + ORNAMENT, so it never receives the heavy
+    /// background orbs.
+    pub(crate) fn stage_frame(
+        &self,
+        layers: crate::stage_effects::StageLayers,
+    ) -> Option<crate::stage_effects::StageFrame> {
+        self.stage_host.frame_for(layers)
+    }
+    fn frame_interval(&self) -> Duration {
+        let fps = crate::settings::clamp_animation_fps(self.settings.animation_fps);
+        Duration::from_millis((1000 / fps.max(8)) as u64)
+    }
+
+    /// Seconds between two self-drawn frames, for spring integration.
+    fn frame_secs(&self) -> f32 {
+        let fps = crate::settings::clamp_animation_fps(self.settings.animation_fps);
+        1.0 / fps.max(8) as f32
+    }
+
+    /// Switches the song cache between capacity-only, most-played-only and
+    /// both. The mode itself is not stored: it is read back from the two
+    /// limits (a huge byte budget means the count is the only cap).
+    pub(crate) fn set_cache_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        let cache = self.settings.cache_mb;
+        let play = self.settings.play_cache_limit;
+        let normal_cache = if cache > 0 && cache < crate::settings::CACHE_UNLIMITED_MB {
+            cache
+        } else {
+            2048
+        };
+        let (want_cache, want_play) = match mode {
+            "capacity" => (normal_cache, 0),
+            "played" => (
+                crate::settings::CACHE_UNLIMITED_MB,
+                if play > 0 { play } else { 30 },
+            ),
+            _ => (normal_cache, if play > 0 { play } else { 30 }),
+        };
+        if want_cache != cache {
+            self.set_cache_limit(want_cache, cx);
+        }
+        if want_play != play {
+            self.set_play_cache_limit(want_play, cx);
+        }
+    }
+
+    /// Turns the most-played song cap on or off / changes how many songs it
+    /// keeps, pruning the song cache to match right away.
+    pub(crate) fn set_play_cache_limit(&mut self, songs: u32, cx: &mut Context<Self>) {
+        if self.settings.play_cache_limit == songs {
+            return;
+        }
+        self.settings.play_cache_limit = songs;
+        self.settings.save();
+        let player = self.player.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let size = cx
+                .background_spawn(async move {
+                    player.set_play_limit(songs as u64);
+                    player.cache_size()
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.cache_used = Some(size);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Takes where GitHub downloads go, keeps it, and uses it from the next
@@ -3119,6 +4433,42 @@ impl AppView {
         self.settings.github_mirror = mode.clone();
         self.settings.save();
         jiyin_plugin::set_github_mirror(mode);
+        cx.notify();
+    }
+
+    /// Picks one of the installed fonts for `which`: "ui", "lyrics" or
+    /// "stage". An empty name goes back to the system UI font.
+    pub(crate) fn set_font_family(&mut self, which: &str, family: String, cx: &mut Context<Self>) {
+        let family = family.trim().to_string();
+        let slot = match which {
+            "lyrics" => &mut self.settings.lyrics_font,
+            "stage" => &mut self.settings.stage_font,
+            _ => &mut self.settings.ui_font,
+        };
+        if *slot == family {
+            return;
+        }
+        *slot = family;
+        self.settings.save();
+        crate::fonts::apply(&self.settings, cx);
+        cx.notify();
+    }
+
+    /// Sets how heavy the text is in `which`: the app, the lyrics or the
+    /// stage, from 100 to 900.
+    pub(crate) fn set_font_weight(&mut self, which: &str, weight: u16, cx: &mut Context<Self>) {
+        let weight = crate::settings::clamp_font_weight(weight);
+        let slot = match which {
+            "lyrics" => &mut self.settings.lyrics_font_weight,
+            "stage" => &mut self.settings.stage_font_weight,
+            _ => &mut self.settings.ui_font_weight,
+        };
+        if *slot == weight {
+            return;
+        }
+        *slot = weight;
+        self.settings.save();
+        crate::fonts::apply(&self.settings, cx);
         cx.notify();
     }
 
@@ -3244,6 +4594,8 @@ impl AppView {
             return;
         };
         if !source.can("postComment") {
+            let message = self.t("This plugin can't post comments");
+            self.toast(message, cx);
             return;
         }
         if self.source_signed_out(index) {
@@ -3299,21 +4651,29 @@ impl AppView {
     pub(crate) fn start_now_animation(&mut self, cx: &mut Context<Self>) {
         self.now_anim_gen += 1;
         let generation = self.now_anim_gen;
+        let target = if self.now_playing { 1.0 } else { 0.0 };
+        if cx.reduce_motion() {
+            self.now_t = target;
+            self.now_pull = 0.0;
+            cx.notify();
+            return;
+        }
+        let frame = self.frame_interval();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
+            cx.background_executor().timer(frame).await;
             let keep = this
                 .update(cx, |view, cx| {
                     if view.now_anim_gen != generation {
                         return false;
                     }
                     let target = if view.now_playing { 1.0 } else { 0.0 };
-                    let step = if cx.reduce_motion() {
-                        16.0 / 200.0
-                    } else {
-                        16.0 / 340.0
-                    };
+                    if cx.reduce_motion() {
+                        view.now_t = target;
+                        view.now_pull = 0.0;
+                        cx.notify();
+                        return false;
+                    }
+                    let step = view.frame_interval().as_secs_f32() / 0.34;
                     if view.now_t < target {
                         view.now_t = (view.now_t + step).min(target);
                     } else if view.now_t > target {
@@ -4372,10 +5732,10 @@ impl AppView {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(
                     None,
-                    size(px(780.), px(640.)),
+                    size(px(860.), px(680.)),
                     cx,
                 )),
-                window_min_size: Some(size(px(640.), px(420.))),
+                window_min_size: Some(size(px(720.), px(460.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.clone()),
                     appears_transparent: true,
@@ -4565,6 +5925,474 @@ impl AppView {
         }
     }
 
+    /// 插件页页签：0 已安装、1 音源、2 美化、3 舞台、4 音效（暂未开放）。
+    pub(crate) fn choose_plugins_tab_mode(&mut self, tab: u8, cx: &mut Context<Self>) {
+        self.plugins_tab = tab;
+        self.plugins_community = tab == 1;
+        self.plugins_beautify = tab == 2;
+        self.plugin_marked = None;
+        self.plugin_reveal = false;
+        self.plugin_detail = None;
+        self.plugin_source_status.clear();
+        self.stage_shop_rows = 2;
+        match tab {
+            1 => {
+                if !self.community_loaded && !self.community_loading {
+                    self.load_community(true, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            2 => {
+                if !self.beautify_loaded && !self.beautify_loading {
+                    self.load_beautify(cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            3 => {
+                if self.folia_market_items.is_empty() && !self.folia_market_loading {
+                    self.load_stage_market(cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            _ => cx.notify(),
+        }
+    }
+
+    fn set_plugin_source_input(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_source_input.update(cx, |state, cx| {
+            state.set_value(value, window, cx);
+        });
+    }
+
+    /// Adds the link in the custom-source field to the active online tab.
+    pub(crate) fn add_plugin_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.plugin_source_input.read(cx).value().trim().to_string();
+        let tab = self.plugins_tab;
+        if raw.is_empty() || (tab != 1 && tab != 2 && tab != 3) {
+            return;
+        }
+        let url = if raw.starts_with("http://") || raw.starts_with("https://") {
+            raw.clone()
+        } else if raw.contains("github.com/") {
+            format!("https://{raw}")
+        } else {
+            raw.clone()
+        };
+        let list = match tab {
+            1 => &mut self.settings.plugin_sources_audio,
+            2 => &mut self.settings.plugin_sources_beautify,
+            _ => &mut self.settings.plugin_sources_stage,
+        };
+        if !list.iter().any(|s| s.eq_ignore_ascii_case(&url)) {
+            list.push(url);
+            self.settings.save();
+        }
+        self.set_plugin_source_input("", window, cx);
+        self.plugin_source_status.clear();
+        match tab {
+            1 => self.load_community(true, cx),
+            2 => self.load_beautify(cx),
+            3 => self.load_stage_market(cx),
+            _ => cx.notify(),
+        }
+    }
+
+    /// Removes one user-added community source from the active online tab.
+    pub(crate) fn remove_plugin_source(&mut self, tab: u8, index: usize, cx: &mut Context<Self>) {
+        let changed = match tab {
+            1 => index < self.settings.plugin_sources_audio.len() && { self.settings.plugin_sources_audio.remove(index); true },
+            2 => index < self.settings.plugin_sources_beautify.len() && { self.settings.plugin_sources_beautify.remove(index); true },
+            3 => index < self.settings.plugin_sources_stage.len() && { self.settings.plugin_sources_stage.remove(index); true },
+            _ => false,
+        };
+        if !changed {
+            return;
+        }
+        self.settings.save();
+        self.plugin_source_status.clear();
+        match tab {
+            1 => self.load_community(true, cx),
+            2 => self.load_beautify(cx),
+            3 => self.load_stage_market(cx),
+            _ => cx.notify(),
+        }
+    }
+
+    pub(crate) fn toggle_installed_stage_fold(&mut self, cx: &mut Context<Self>) {
+        self.installed_stage_folded = !self.installed_stage_folded;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_installed_audio_fold(&mut self, cx: &mut Context<Self>) {
+        self.installed_audio_folded = !self.installed_audio_folded;
+        cx.notify();
+    }
+
+    /// Fetches the Folia stage-mod market: built-in Folia catalog plus any
+    /// custom stage community links added by the listener.
+    pub(crate) fn load_stage_market(&mut self, cx: &mut Context<Self>) {
+        if self.folia_market_loading {
+            return;
+        }
+        self.folia_market_loading = true;
+        self.folia_market_error.clear();
+        self.plugin_source_status.clear();
+        cx.notify();
+        let custom = self.settings.plugin_sources_stage.clone();
+        cx.spawn(async move |this, cx| {
+            let (items, warnings) = cx
+                .background_spawn(async move { crate::folia_mods::fetch_catalog_sources(&custom) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.folia_market_loading = false;
+                view.folia_market_items = items;
+                view.stage_shop_rows = 2;
+                if !warnings.is_empty() {
+                    view.plugin_source_status = warnings.join(" · ");
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 折叠 / 展开社区插件列表。
+    pub(crate) fn toggle_community_fold(&mut self, cx: &mut Context<Self>) {
+        self.plugins_community_folded = !self.plugins_community_folded;
+        cx.notify();
+    }
+
+    /// 折叠 / 展开美化插件在线列表。
+    pub(crate) fn toggle_beautify_fold(&mut self, cx: &mut Context<Self>) {
+        self.plugins_beautify_folded = !self.plugins_beautify_folded;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_beautify_rhythm_fold(&mut self, cx: &mut Context<Self>) {
+        self.beautify_rhythm_folded = !self.beautify_rhythm_folded;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_beautify_bar_fold(&mut self, cx: &mut Context<Self>) {
+        self.beautify_bar_folded = !self.beautify_bar_folded;
+        cx.notify();
+    }
+
+    /// 修改插件集中存储根目录：立即切换安装目录并重扫本地状态。若重型舞台
+    /// 正在使用旧目录里的组件，先关闭再切换，避免 WebView2 还抓着旧路径。
+    pub(crate) fn set_plugin_storage_dir(&mut self, dir: &str, cx: &mut Context<Self>) {
+        let dir = dir.trim().to_string();
+        if self.settings.plugin_storage_dir == dir {
+            return;
+        }
+        self.release_folia_component();
+        self.settings.plugin_storage_dir = dir.clone();
+        self.settings.save();
+        crate::style_pack::init(self.data_dir.join("style-packs"), &dir);
+        self.pack_status.clear();
+        self.reload_folia_mods(cx);
+        cx.notify();
+    }
+
+    /// 折叠 / 展开「已安装」页的普通插件组。
+    pub(crate) fn toggle_installed_plugins_fold(&mut self, cx: &mut Context<Self>) {
+        self.installed_plugins_folded = !self.installed_plugins_folded;
+        cx.notify();
+    }
+
+    /// 折叠 / 展开「已安装」页的美化插件组。
+    pub(crate) fn toggle_installed_packs_fold(&mut self, cx: &mut Context<Self>) {
+        self.installed_packs_folded = !self.installed_packs_folded;
+        cx.notify();
+    }
+
+    /// Turns the heavy stage off and kills its mounted runtime before a
+    /// component enable/disable/install/uninstall changes its files.
+    fn release_folia_component(&mut self) {
+        self.folia_stage.stop();
+        if self.settings.floating.heavy_stage {
+            self.settings.floating.heavy_stage = false;
+            self.settings.save();
+        }
+    }
+
+    /// 样式包启用开关（与普通插件卡片上的开关一致）。
+    pub(crate) fn pack_set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        if id == "stage-folia" && !enabled {
+            self.release_folia_component();
+        }
+        crate::style_pack::set_enabled(id, enabled);
+        cx.notify();
+    }
+
+    /// Pulls every custom Beautify community index. Beautify has no built-in
+    /// community yet, so with no custom links the shop is simply empty.
+    pub(crate) fn load_beautify(&mut self, cx: &mut Context<Self>) {
+        self.beautify_error.clear();
+        self.beautify_loaded = true;
+        self.beautify_loading = true;
+        self.plugin_source_status.clear();
+        cx.notify();
+        // 内置 GitHub 样式包社区始终参与拉取；设置里的自定义下载源与用户添加的
+        // 美化社区再追加在后，按 id 去重时内置项优先。
+        let mut sources: Vec<String> = Vec::new();
+        let custom_source = self.settings.style_pack_source.trim();
+        sources.push(if custom_source.is_empty() {
+            crate::style_pack::DEFAULT_SOURCE.to_string()
+        } else {
+            custom_source.to_string()
+        });
+        for source in &self.settings.plugin_sources_beautify {
+            let source = source.trim();
+            if !source.is_empty() && !sources.iter().any(|s| s.eq_ignore_ascii_case(source)) {
+                sources.push(source.to_string());
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            let (items, warnings) = cx
+                .background_spawn(async move {
+                    let mut merged: Vec<(crate::style_pack::RemotePack, String)> = Vec::new();
+                    let mut warnings = Vec::new();
+                    for source in sources {
+                        match crate::style_pack::fetch_index(&source) {
+                            Ok(list) => {
+                                for pack in list {
+                                    if !merged.iter().any(|(p, _)| p.id == pack.id) {
+                                        merged.push((pack, source.clone()));
+                                    }
+                                }
+                            }
+                            Err(err) => warnings.push(err),
+                        }
+                    }
+                    (merged, warnings)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.beautify_loading = false;
+                view.pack_source_map.clear();
+                view.beautify_items.clear();
+                for (pack, source) in items {
+                    view.pack_source_map.insert(pack.id.clone(), source);
+                    view.beautify_items.push(pack);
+                }
+                if !warnings.is_empty() {
+                    view.plugin_source_status = warnings.join(" · ");
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Downloads and installs a Folia community style mod from the market.
+    pub(crate) fn folia_mod_install(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.folia_mod_busy.is_some() {
+            return;
+        }
+        let Some(entry) = self.folia_market_items.iter().find(|m| m.id == id).cloned() else {
+            return;
+        };
+        self.folia_mod_busy = Some(id.clone());
+        self.folia_mod_status.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move { crate::folia_mods::install(&entry) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.folia_mod_busy = None;
+                match res {
+                    Ok(ok) => view.folia_mod_status = format!("{ok}: OK"),
+                    Err(err) => view.folia_mod_status = err,
+                }
+                view.reload_folia_mods(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn folia_mod_remove(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.folia_mod_busy.is_some() {
+            return;
+        }
+        crate::folia_mods::remove(&id);
+        self.folia_mod_status = format!("- {id}");
+        self.reload_folia_mods(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn folia_mod_set_enabled(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        crate::folia_mods::set_enabled(&id, enabled);
+        self.reload_folia_mods(cx);
+        cx.notify();
+    }
+
+    /// The embedded Folia page loads mods once at startup; after installing,
+    /// removing or toggling a community style mod, tear the warm host down so
+    /// the next ticker pass boots it with the fresh mod list.
+    fn reload_folia_mods(&mut self, cx: &mut Context<Self>) {
+        let modes = crate::folia_mods::style_modes();
+        let active = self.settings.floating.heavy_stage_lyrics_style.clone();
+        if active.starts_with("mod:") && !modes.iter().any(|m| m.mode_id == active) {
+            self.settings.floating.heavy_stage_lyrics_style = "classic".into();
+            self.settings.save();
+        }
+        if self.folia_stage.is_active() {
+            self.folia_stage.stop();
+            self.stage_view_rect = None;
+            self.heavy_host_revealed = false;
+            self.heavy_veil_since = None;
+        }
+        cx.notify();
+    }
+
+    /// 从本地统一目录安装一个美化样式包。
+    pub(crate) fn pack_install_local(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == "stage-folia" {
+            self.release_folia_component();
+        }
+        match crate::style_pack::install_local(id) {
+            Ok(()) => {
+                if id == "stage-folia" {
+                    crate::style_pack::set_enabled(id, true);
+                }
+                self.pack_status = format!("{}: OK", id);
+            }
+            Err(e) => self.pack_status = e,
+        }
+        cx.notify();
+    }
+
+    /// 一键安装本地统一目录里的全部美化样式包。
+    pub(crate) fn pack_install_all_local(&mut self, cx: &mut Context<Self>) {
+        let n = crate::style_pack::install_all_local();
+        self.pack_status = format!("+{n}");
+        cx.notify();
+    }
+
+    /// 卸载一个美化样式包。
+    pub(crate) fn pack_remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == "stage-folia" {
+            self.release_folia_component();
+        }
+        match crate::style_pack::remove(id) {
+            Ok(()) => self.pack_status = format!("- {id}"),
+            Err(e) => self.pack_status = e,
+        }
+        cx.notify();
+    }
+
+    /// 在线下载安装（默认地址 / 自定义地址）。Folia 重型组件默认自带本地
+    /// 离线包，点击下载时优先用本地包立即安装；若用户配置了自定义源则
+    /// 优先在线下载并在失败时回退本地包。
+    pub(crate) fn pack_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.pack_busy.is_some() {
+            return;
+        }
+        let source = self
+            .pack_source_map
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| self.settings.style_pack_source.clone());
+        let pack_id = id.to_string();
+        if pack_id == "stage-folia" {
+            self.release_folia_component();
+        }
+        let ui_id = pack_id.clone();
+        self.pack_busy = Some(ui_id.clone());
+        self.pack_status = String::new();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let local_ready = pack_id == "stage-folia"
+                        && source.trim().is_empty()
+                        && crate::style_pack::has_local(&pack_id);
+                    if local_ready {
+                        return crate::style_pack::install_local(&pack_id).map(|_| pack_id.clone());
+                    }
+                    crate::style_pack::download_and_install(&source, &pack_id).or_else(|err| {
+                        if pack_id == "stage-folia" && crate::style_pack::has_local(&pack_id) {
+                            crate::style_pack::install_local(&pack_id)
+                                .map(|_| pack_id.clone())
+                                .map_err(|local| format!("{err}; 本地组件包安装失败: {local}"))
+                        } else {
+                            Err(err)
+                        }
+                    })
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.pack_busy = None;
+                match res {
+                    Ok(real) => {
+                        if real == "stage-folia" {
+                            crate::style_pack::set_enabled("stage-folia", true);
+                        }
+                        view.pack_status = format!("{}: OK", real);
+                    }
+                    Err(e) => view.pack_status = e,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 从本地 .jpack / .zip 文件导入安装。
+    pub(crate) fn pack_install_from_file(&mut self, cx: &mut Context<Self>) {
+        if self.pack_busy.is_some() {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let title = "Select a style pack (.jpack)".to_string();
+        let filter = "Style packs (*.jpack, *.zip)".to_string();
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_spawn(async move {
+                    jiyin_platform::pick_file(&title, &filter, &["jpack", "zip"])
+                })
+                .await;
+            let Some(path) = picked else { return };
+            this.update(cx, |view, cx| {
+                view.pack_busy = Some("<file>".into());
+                cx.notify();
+            })
+            .ok();
+            let res = cx
+                .background_spawn(async move {
+                    let _ = data_dir;
+                    crate::style_pack::install_file(std::path::Path::new(&path))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.pack_busy = None;
+                match res {
+                    Ok(id) => {
+                        if id == "stage-folia" {
+                            view.release_folia_component();
+                            crate::style_pack::set_enabled("stage-folia", true);
+                        }
+                        view.pack_status = format!("{id}: OK");
+                    }
+                    Err(e) => view.pack_status = e,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Asks GitHub for the community's plugins, or the next page of them, off
     /// the UI thread: `community` in `ui_plugins.go` loads a page at a time.
     pub(crate) fn load_community(&mut self, reset: bool, cx: &mut Context<Self>) {
@@ -4591,9 +6419,40 @@ impl AppView {
         } else {
             (self.community_listings.len() / jiyin_plugin::COMMUNITY_PER_PAGE + 1) as i64
         };
+        let custom_sources = if reset { self.settings.plugin_sources_audio.clone() } else { Vec::new() };
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { jiyin_plugin::community(&query, page) })
+                .background_spawn(async move {
+                    let mut listings: Vec<jiyin_plugin::Listing> = Vec::new();
+                    let mut more = false;
+                    let mut warnings: Vec<String> = Vec::new();
+                    match jiyin_plugin::community(&query, page) {
+                        Ok(page) => {
+                            listings.extend(page.listings);
+                            more = page.more;
+                        }
+                        Err(err) => warnings.push(err),
+                    }
+                    if reset {
+                        for source in custom_sources {
+                            match jiyin_plugin::source_page(&source, &query, 1) {
+                                Ok(page) => {
+                                    for item in page.listings {
+                                        if !listings.iter().any(|l| l.repo.eq_ignore_ascii_case(&item.repo)) {
+                                            listings.push(item);
+                                        }
+                                    }
+                                }
+                                Err(err) => warnings.push(format!("{source}: {err}")),
+                            }
+                        }
+                    }
+                    if listings.is_empty() && !warnings.is_empty() {
+                        Err(warnings.join(" · "))
+                    } else {
+                        Ok((listings, more, warnings))
+                    }
+                })
                 .await;
             this.update(cx, |view, cx| {
                 if view.community_generation != generation {
@@ -4601,14 +6460,21 @@ impl AppView {
                 }
                 view.community_loading = false;
                 match result {
-                    Ok(page) => {
+                    Ok((listings, more, warnings)) => {
                         if reset {
-                            view.community_listings = page.listings;
+                            view.community_listings = listings;
                         } else {
-                            view.community_listings.extend(page.listings);
+                            for item in listings {
+                                if !view.community_listings.iter().any(|l| l.repo.eq_ignore_ascii_case(&item.repo)) {
+                                    view.community_listings.push(item);
+                                }
+                            }
                         }
-                        view.community_more = page.more;
+                        view.community_more = more;
                         view.community_error.clear();
+                        if !warnings.is_empty() {
+                            view.plugin_source_status = warnings.join(" · ");
+                        }
                     }
                     Err(error) => view.community_error = error,
                 }
@@ -4872,6 +6738,8 @@ impl AppView {
     /// `plugin_install.go` does.
     fn show_installed(&mut self, id: &str, cx: &mut Context<Self>) {
         self.plugins_community = false;
+        self.plugins_beautify = false;
+        self.plugins_tab = 0;
         if self.route != Route::Plugins {
             self.go(Route::Plugins, cx);
         } else {
@@ -5409,18 +7277,24 @@ impl AppView {
         }
         self.daily_fan_gen += 1;
         let generation = self.daily_fan_gen;
+        let frame = self.frame_interval();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
+            cx.background_executor().timer(frame).await;
             let keep = this
                 .update(cx, |view, cx| {
                     if view.daily_fan_gen != generation {
                         return false;
                     }
                     let target = if view.daily_hovered { 1.0 } else { 0.0 };
+                    if cx.reduce_motion() {
+                        view.daily_fan = target;
+                        view.daily_fan_v = 0.0;
+                        cx.notify();
+                        return false;
+                    }
+                    let dt = view.frame_secs();
                     let (value, velocity) =
-                        crate::home::fan_step(view.daily_fan, view.daily_fan_v, target, 0.016);
+                        crate::home::fan_step(view.daily_fan, view.daily_fan_v, target, dt);
                     view.daily_fan = value;
                     view.daily_fan_v = velocity;
                     cx.notify();
@@ -5466,6 +7340,14 @@ impl AppView {
             }
             return;
         }
+        if cx.reduce_motion() {
+            self.edge_top = target_top;
+            self.edge_bottom = target_bottom;
+            self.edge_animating = false;
+            self.edge_gen += 1;
+            cx.notify();
+            return;
+        }
         if self.edge_animating && self.edge_target == (target_top, target_bottom) {
             return;
         }
@@ -5473,10 +7355,9 @@ impl AppView {
         self.edge_animating = true;
         self.edge_gen += 1;
         let generation = self.edge_gen;
+        let frame = self.frame_interval();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
+            cx.background_executor().timer(frame).await;
             let keep = this
                 .update(cx, |view, cx| {
                     if view.edge_gen != generation {
@@ -5494,8 +7375,16 @@ impl AppView {
                     } else {
                         0.0
                     };
-                    view.edge_top = edge_step(view.edge_top, target_top, 0.016);
-                    view.edge_bottom = edge_step(view.edge_bottom, target_bottom, 0.016);
+                    if cx.reduce_motion() {
+                        view.edge_top = target_top;
+                        view.edge_bottom = target_bottom;
+                        view.edge_animating = false;
+                        cx.notify();
+                        return false;
+                    }
+                    let dt = view.frame_secs();
+                    view.edge_top = edge_step(view.edge_top, target_top, dt);
+                    view.edge_bottom = edge_step(view.edge_bottom, target_bottom, dt);
                     let keep = view.edge_top != target_top || view.edge_bottom != target_bottom;
                     if !keep {
                         view.edge_animating = false;
@@ -5528,20 +7417,60 @@ impl AppView {
             return;
         }
         self.np_pointer_in = inside;
+        self.np_move_at = std::time::Instant::now();
+        self.np_reveal_gen += 1;
+        if inside {
+            self.spawn_np_reveal_fade(1.0, cx);
+            return;
+        }
+        // Leaving waits the configured auto-hide delay before fading out; a
+        // quick re-entry cancels the pending fade through the generation.
+        let delay = self.settings.floating.playback_ui_hide_secs.max(0.0);
+        let generation = self.np_reveal_gen;
+        cx.notify();
+        if delay <= 0.0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs_f32(delay))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.np_reveal_gen == generation && !view.np_pointer_in {
+                    view.spawn_np_reveal_fade(0.0, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Fades Now Playing's chrome toward 0 or 1, cancelling older fades.
+    pub(crate) fn spawn_np_reveal_fade(&mut self, target: f32, cx: &mut Context<Self>) {
         self.np_reveal_gen += 1;
         let generation = self.np_reveal_gen;
+        if cx.reduce_motion() {
+            self.np_reveal = target;
+            cx.notify();
+            return;
+        }
+        let frame = self.frame_interval();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
+            cx.background_executor().timer(frame).await;
             let keep = this
                 .update(cx, |view, cx| {
                     if view.np_reveal_gen != generation {
                         return false;
                     }
-                    let target = if view.np_pointer_in { 1.0 } else { 0.0 };
-                    view.np_reveal =
-                        crate::now_playing::reveal_step(view.np_reveal, target, 0.016);
+                    if cx.reduce_motion() {
+                        view.np_reveal = target;
+                        cx.notify();
+                        return false;
+                    }
+                    view.np_reveal = crate::now_playing::reveal_step(
+                        view.np_reveal,
+                        target,
+                        view.frame_secs(),
+                    );
                     cx.notify();
                     view.np_reveal != target
                 })
@@ -5557,24 +7486,36 @@ impl AppView {
     /// cover's slide in `ui_cover.go` does: from the right going on, from
     /// the left going back, on a spring to rest.
     pub(crate) fn slide_cover(&mut self, dir: f32, cx: &mut Context<Self>) {
+        self.cover_enter_gen += 1;
+        if cx.reduce_motion() {
+            self.cover_enter = 0.0;
+            self.cover_enter_v = 0.0;
+            cx.notify();
+            return;
+        }
         self.cover_enter = dir * 0.5;
         self.cover_enter_v = 0.0;
-        self.cover_enter_gen += 1;
         let generation = self.cover_enter_gen;
+        let frame = self.frame_interval();
         cx.notify();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
+            cx.background_executor().timer(frame).await;
             let keep = this
                 .update(cx, |view, cx| {
                     if view.cover_enter_gen != generation {
                         return false;
                     }
+                    if cx.reduce_motion() {
+                        view.cover_enter = 0.0;
+                        view.cover_enter_v = 0.0;
+                        cx.notify();
+                        return false;
+                    }
+                    let dt = view.frame_secs();
                     let (value, velocity) = crate::now_playing::slide_step(
                         view.cover_enter,
                         view.cover_enter_v,
-                        0.016,
+                        dt,
                     );
                     view.cover_enter = value;
                     view.cover_enter_v = velocity;
@@ -5628,17 +7569,26 @@ impl AppView {
             return;
         }
         self.cover_shine_gen += 1;
+        if cx.reduce_motion() {
+            self.cover_shine = target;
+            cx.notify();
+            return;
+        }
         let generation = self.cover_shine_gen;
+        let frame = self.frame_interval();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
+            cx.background_executor().timer(frame).await;
             let keep = this
                 .update(cx, |view, cx| {
                     if view.cover_shine_gen != generation {
                         return false;
                     }
-                    let step = 16.0 / 300.0;
+                    if cx.reduce_motion() {
+                        view.cover_shine = target;
+                        cx.notify();
+                        return false;
+                    }
+                    let step = view.frame_secs() / 0.3;
                     if view.cover_shine < target {
                         view.cover_shine = (view.cover_shine + step).min(target);
                     } else {
@@ -5673,20 +7623,25 @@ impl AppView {
         }
         self.cover_spring = Some((offset, velocity));
         let generation = self.cover_spring_gen;
+        let frame = self.frame_interval();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
+            cx.background_executor().timer(frame).await;
             let keep = this
                 .update(cx, |view, cx| {
                     if view.cover_spring_gen != generation {
                         return false;
                     }
+                    if cx.reduce_motion() {
+                        view.cover_spring = None;
+                        cx.notify();
+                        return false;
+                    }
                     let Some((offset, velocity)) = view.cover_spring else {
                         return false;
                     };
+                    let dt = view.frame_secs();
                     let (offset, velocity) =
-                        crate::now_playing::settle_step(offset, velocity, 0.016);
+                        crate::now_playing::settle_step(offset, velocity, dt);
                     view.cover_spring = if offset == 0.0 && velocity == 0.0 {
                         None
                     } else {
@@ -6125,12 +8080,18 @@ impl AppView {
         };
         // Whatever was on its way to the page before is another page's now.
         self.reset_paging();
-        if let Some(data) = self.page_cache.get(&key).cloned() {
+        if let Some(data) = self
+            .page_cache
+            .get(&key)
+            .cloned()
+            .or_else(|| self.page_cache.disk_get(&key, Instant::now()))
+        {
             self.generation += 1;
             self.loading = false;
             self.error.clear();
             self.page = Some(data);
             self.remember_playlist_cover();
+            self.prefetch_missing_covers(cx);
             self.ask_page_likes(cx);
             if self.page_cache.is_due(&key, Instant::now()) {
                 self.start_refresh(key, cx);
@@ -6205,6 +8166,7 @@ impl AppView {
                             view.error.clear();
                             view.page = Some(page);
                             view.remember_playlist_cover();
+                            view.prefetch_missing_covers(cx);
                             if let Some(needs) = view.needs_setup.get_mut(view.active) {
                                 *needs = false;
                             }
@@ -6300,6 +8262,7 @@ impl AppView {
                 view.error.clear();
                 view.page = Some(data);
                 view.remember_playlist_cover();
+                view.prefetch_missing_covers(cx);
                 if let Some(needs) = view.needs_setup.get_mut(view.active) {
                     *needs = false;
                 }
@@ -6733,7 +8696,7 @@ fn subscribe_search(
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> Subscription {
-    cx.subscribe_in(search, window, |view, state, event, _, cx| match event {
+    cx.subscribe_in(search, window, |view, state, event, window, cx| match event {
         InputEvent::Focus => {
             view.search_focused = true;
             view.search_open = true;
@@ -6768,6 +8731,7 @@ fn subscribe_search(
             view.dismiss_suggestions();
             view.search_open = false;
             view.search_highlight = None;
+            window.blur(cx);
             cx.notify();
         }
     })
@@ -6875,7 +8839,7 @@ fn paint_mygo_theme(theme: &mut Theme, dark: bool) {
     theme.sidebar_primary = accent;
 
     theme.input = if dark { hover } else { colour(0xf2f2f4) };
-    theme.radius = px(8.);
+        theme.radius = px(8.);
     theme.radius_lg = px(12.);
 }
 
@@ -6911,6 +8875,7 @@ fn shade(color: Hsla, factor: f32) -> Hsla {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let perf_t0 = perf_on().then(std::time::Instant::now);
+        crate::lazy::bind_view(cx.entity().downgrade());
         if self.now_playing != self.now_anim_open {
             self.now_anim_open = self.now_playing;
             self.start_now_animation(cx);
@@ -6922,6 +8887,72 @@ impl Render for AppView {
             }
         }
         self.step_bars();
+        // Full-window Folia stage: once the host confirms it covers the client
+        // area, this window turns transparent so the untouched GPUI chrome is
+        // composited over the native WebView2 canvas below. Anywhere else it
+        // returns to an opaque window so desktop pixels never show through.
+        let want_transparent = self.folia_full_visible();
+        let heavy_live = self.folia_stage_active()
+            && self.settings.floating.heavy_stage
+            && crate::style_pack::stage_available()
+            && self.window_visible
+            && !crate::folia_stage::window_minimized(self.main_hwnd)
+            && self.now_playing;
+        // Composition mode is fixed to Transparent for the window's whole life
+        // (set in WindowOptions at creation). Toggling it at runtime made the
+        // GPUI/DWM surface flash white while WebView2 was booting or when
+        // leaving the heavy stage. `main_transparent` now only decides whether
+        // the root paints its opaque theme background or lets the host show.
+        let was_transparent = self.main_transparent;
+        if want_transparent && !was_transparent && !self.heavy_host_revealed {
+            self.heavy_veil_since = Some(std::time::Instant::now());
+        }
+        self.transparent_appearance = true;
+        self.main_transparent = want_transparent;
+        let _ = heavy_live;
+        // WebView2 does not paint its first frame until its window is actually
+        // unoccluded, so uncovering a new host briefly shows WebView2's white
+        // default surface (~150 ms). Paint the theme background over the stage
+        // as a native veil while that first frame arrives, then fade it out;
+        // the native top bar/tabs/transport stay drawn above it the whole time.
+        let veil_alpha = if self.main_transparent {
+            if let Some(t) = self.heavy_veil_since {
+                let e = t.elapsed().as_secs_f32();
+                if e < 0.12 {
+                    Some(1.0)
+                } else if e < 0.32 {
+                    Some((1.0 - (e - 0.12) / 0.20).clamp(0.0, 1.0))
+                } else {
+                    self.heavy_veil_since = None;
+                    self.heavy_host_revealed = true;
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            self.heavy_veil_since = None;
+            None
+        };
+        // The main window stays borderless for its whole lifetime (applied at
+        // creation), so entering/leaving the heavy stage never changes window
+        // style or client geometry. The corner preference is a global window
+        // look: rounded or square on every page, including the heavy stage.
+        let round = self.settings.floating.window_round_corners;
+        if self.stage_round_applied != Some(round) {
+            jiyin_platform::set_stage_round(self.main_hwnd, round);
+            self.stage_round_applied = Some(round);
+        }
+        // The component Root surface normally paints an opaque theme
+        // background; let this window's root go unpainted while the full
+        // window Folia canvas is visible below it. Root's style plugin runs
+        // before child views render, so a change schedules one more frame.
+        // Keep the root surface unpainted for the whole lifetime: in opaque mode
+        // the root div below paints the full theme background itself; in heavy
+        // stage mode that div turns transparent/veil and lets Folia show through.
+        // Never toggling the surface flag removes the one-frame white clear that
+        // happened every time the main window entered/left the heavy stage.
+        gpui_kit::base::set_root_surface_transparent(window, true);
         let theme = cx.theme().clone();
         // Once Now Playing covers the window all the way and rests in place,
         // the page and the sidebar under it are not built, and show again
@@ -6931,10 +8962,48 @@ impl Render for AppView {
         let covered = np_covers(self.now_playing, self.now_t, self.now_pull, self.now_held);
         let (under_top, under_bottom) = self.scroll_edges();
         self.scroll_edges = (under_top, under_bottom);
+        let ui_font = crate::fonts::ui();
+        // The stage veil must always be Now Playing's near-black, never the
+        // app theme background: with a light system theme that made the
+        // "anti-flash" cover itself a bright white flash over Folia.
+        let stage_veil = Hsla::from(Rgba {
+            r: 0x0b as f32 / 255.0,
+            g: 0x0b as f32 / 255.0,
+            b: 0x0d as f32 / 255.0,
+            a: 1.0,
+        });
+        let root_bg = if self.main_transparent {
+            veil_alpha.map(|a| stage_veil.opacity(a.clamp(0.0, 1.0)))
+        } else {
+            Some(theme.background)
+        };
         let mut root = v_flex()
             .relative()
             .size_full()
-            .bg(theme.background)
+            .when_some(root_bg, |r, color| r.bg(color))
+            .font_family(if ui_font.family.is_empty() {
+                theme.font_family.clone()
+            } else {
+                ui_font.family.clone()
+            })
+            .font_weight(ui_font.font_weight())
+            // A click anywhere that is not an input puts the keyboard focus
+            // away, so a field does not keep its focus ring after editing.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, cx| window.blur(cx)),
+            )
+            // While a seek bar is held, keep following the pointer across the
+            // whole window; releasing outside the slim bar still finishes the
+            // scrub instead of leaving it stuck or dropping the drag.
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                if view.scrub.is_some() && event.dragging() {
+                    if let Some(ratio) = crate::player_bar::scrub_ratio_at(event.position) {
+                        view.scrub = Some(ratio);
+                        cx.notify();
+                    }
+                }
+            }))
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if view.handle_shortcut(event, window, cx) {
                     cx.stop_propagation();
@@ -6953,6 +9022,9 @@ impl Render for AppView {
             // A click anywhere outside the search field and the list under it
             // folds the list away, as clicking away from a combobox does.
             .on_mouse_up(MouseButton::Left, cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                if view.scrub.is_some() {
+                    crate::player_bar::finish_scrub(view, cx);
+                }
                 let at = event.position;
                 let mut changed = false;
                 // A click anywhere outside the search field and the list under
@@ -7002,6 +9074,21 @@ impl Render for AppView {
                     cx.notify();
                 }
             }))
+            .when(self.main_transparent, |root| {
+                if let Some(a) = veil_alpha {
+                    root.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .bg(theme.tokens.background.opacity(a.clamp(0.0, 1.0))),
+                    )
+                } else {
+                    root
+                }
+            })
             .when(!covered, |root| {
                 root.child(
                     h_flex()
@@ -7071,6 +9158,9 @@ impl Render for AppView {
         }
         if self.plugin_dialog_open {
             root = root.child(plugin_install_dialog(self, &theme, cx));
+        }
+        if self.plugin_detail.is_some() {
+            root = root.child(plugin_detail_dialog(self, window, &theme, cx));
         }
         if self.deleting_plugin.is_some() {
             root = root.child(deleting_plugin_dialog(self, &theme, cx));
@@ -7201,7 +9291,19 @@ fn naming_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> An
                         .text_color(theme.muted_foreground)
                         .child(label),
                 )
-                .child(Input::new(&view.naming_input).w_full().text_size(px(14.))),
+                .child(
+                    div().h(px(32.)).w_full().rounded(px(8.)).border_1()
+                        .border_color(theme.border).bg(theme.muted)
+                        .flex().items_center().px(px(8.))
+                        .child(
+                            Input::new(&view.naming_input)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .w_full()
+                                .text_size(px(14.)),
+                        ),
+                ),
         )
         .child(
             h_flex()
@@ -7246,6 +9348,263 @@ fn naming_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> An
 /// `plugin_install.go` draws it: one downloaded or read and not yet allowed,
 /// with where it came from and what it asks for; a field to type a GitHub
 /// repository in; or one from this computer being opened.
+fn plugin_detail_dialog(
+    view: &AppView,
+    window: &mut Window,
+    theme: &Theme,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let Some(detail) = view.plugin_detail.clone() else {
+        return div().into_any_element();
+    };
+    let zh = view.lang == Language::Chinese;
+    let installed = match detail.kind {
+        1 => view.sources.iter().any(|source| {
+            source
+                .origin_repo()
+                .is_some_and(|repo| repo.eq_ignore_ascii_case(&detail.repo))
+                || source.info().id.eq_ignore_ascii_case(&detail.id)
+                || detail.repo.ends_with(&format!("/{}", source.info().id))
+        }),
+        2 => crate::style_pack::is_installed(&detail.id),
+        4 => crate::style_pack::is_installed(&detail.id),
+        _ => crate::folia_mods::installed_mods().iter().any(|m| m.id == detail.id),
+    };
+    let busy = match detail.kind {
+        1 => view.plugin_installing.is_some(),
+        2 => view.pack_busy.as_deref() == Some(detail.id.as_str()),
+        4 => view.pack_busy.as_deref() == Some(detail.id.as_str()),
+        _ => view.folia_mod_busy.as_deref() == Some(detail.id.as_str()),
+    };
+    let mut panel = v_flex()
+        .id("plugin-detail")
+        .w(px(560.))
+        .max_h(px(720.))
+        .p(px(24.))
+        .gap(px(12.))
+        .rounded(px(18.))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(24.), crate::sidebar::ink(0, 0, 0, 0.4))
+                .blur_radius(px(60.))
+                .spread_radius(px(-12.)),
+        ])
+        .occlude()
+        .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+        .capture_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                view.plugin_detail = None;
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }));
+    if !detail.cover.is_empty() {
+        // Panel is 560 wide with 24 padding on each side: 512 logical px.
+        // Pass the real drawn size × DPI; `artwork` then applies the global
+        // cover-quality percentage and the shared lazy/thumbnail pipeline.
+        panel = panel.child(
+            div()
+                .w_full()
+                .h(px(210.))
+                .flex_shrink_0()
+                .rounded(px(12.))
+                .overflow_hidden()
+                .bg(theme.muted)
+                .child({
+                    let dpi = window.scale_factor();
+                    let requested = ((512. * dpi.max(1.0)).ceil() as u32).clamp(24, 2048);
+                    crate::lazy::art(
+                        "plugin-detail-cover",
+                        &detail.cover,
+                        requested,
+                        crate::lazy::ArtSize::Full,
+                        |src| {
+                            img(src)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        },
+                    )
+                }),
+        );
+    }
+    let kind_label = match detail.kind {
+        1 => if zh { "音源 / 脚本插件" } else { "Audio / Script plugin" },
+        2 => if zh { "美化插件" } else { "Beautify plugin" },
+        4 => if zh { "舞台组件" } else { "Stage runtime component" },
+        _ => if zh { "舞台样式插件" } else { "Stage style mod" },
+    };
+    let meta = if detail.version.trim().is_empty() {
+        format!("{} · {}", kind_label, detail.author)
+    } else {
+        format!("{} · {} · v{}", kind_label, detail.author, detail.version)
+    };
+    panel = panel.child(
+        v_flex()
+            .w_full()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(19.))
+                    .font_bold()
+                    .text_color(theme.foreground)
+                    .child(detail.name.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.muted_foreground)
+                    .child(meta),
+            ),
+    );
+    let description = if detail.description.trim().is_empty() {
+        if zh { "暂无简介".to_string() } else { "No description".to_string() }
+    } else {
+        detail.description.clone()
+    };
+    panel = panel.child(
+        div()
+            .id("plugin-detail-description")
+            .w_full()
+            .max_h(px(250.))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(13.5))
+                    .line_height(relative(1.6))
+                    .text_color(theme.foreground)
+                    .child(description),
+            ),
+    );
+    if !detail.links.is_empty() {
+        let mut links_col = v_flex().w_full().gap(px(5.));
+        for (label, url) in detail.links.clone() {
+            if url.trim().is_empty() {
+                continue;
+            }
+            let target = url.clone();
+            links_col = links_col.child(
+                h_flex()
+                    .id(SharedString::from(format!("plugin-detail-link-{}", label)))
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.75))
+                    .on_click(move |_, _, _| {
+                        let _ = jiyin_platform::open_url(&target);
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .bg(theme.muted)
+                            .text_size(px(11.5))
+                            .text_color(theme.muted_foreground)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(theme.primary)
+                            .child(url),
+                    ),
+            );
+        }
+        panel = panel.child(
+            v_flex()
+                .w_full()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_semibold()
+                        .text_color(theme.muted_foreground)
+                        .child(if zh { "链接" } else { "Links" }),
+                )
+                .child(links_col),
+        );
+    }
+    let mut buttons = h_flex().w_full().justify_end().gap(px(10.)).mt(px(4.));
+    buttons = buttons.child(
+        Button::new("plugin-detail-cancel")
+            .label(SharedString::from(if zh { "关闭" } else { "Close" }))
+            .ghost()
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.plugin_detail = None;
+                cx.notify();
+            })),
+    );
+    if installed {
+        buttons = buttons.child(
+            div()
+                .h(px(36.))
+                .px(px(18.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.muted)
+                .text_size(px(14.))
+                .font_semibold()
+                .text_color(theme.muted_foreground)
+                .child(if zh { "已安装" } else { "Installed" }),
+        );
+    } else {
+        let kind = detail.kind;
+        let id = detail.id.clone();
+        let repo = detail.repo.clone();
+        let label = if busy {
+            if zh { "下载中…" } else { "Downloading…" }
+        } else if zh {
+            "安装"
+        } else {
+            "Install"
+        };
+        buttons = buttons.child(
+            Button::new("plugin-detail-install")
+                .label(SharedString::from(label))
+                .primary()
+                .disabled(busy)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.plugin_detail = None;
+                    match kind {
+                        1 => view.install_plugin(&repo, window, cx),
+                        2 => view.pack_download(&id, cx),
+                        4 => view.pack_download(&id, cx),
+                        _ => view.folia_mod_install(id.clone(), cx),
+                    }
+                })),
+        );
+    }
+    panel = panel.child(buttons);
+    div()
+        .id("plugin-detail-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(crate::sidebar::ink(0, 0, 0, 0.35))
+        .occlude()
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.plugin_detail = None;
+            cx.notify();
+        }))
+        .child(panel)
+        .into_any_element()
+}
+
 fn plugin_install_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let lang = view.lang;
     let cancel = view.t("Cancel");
@@ -7324,7 +9683,19 @@ fn plugin_install_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppView
         panel = panel
             .child(heading(view.t("Install from GitHub").to_string()))
             .child(notice(description.to_string()))
-            .child(Input::new(&view.plugin_repo).w_full().text_size(px(14.)));
+            .child(
+                div().h(px(32.)).w_full().rounded(px(8.)).border_1()
+                    .border_color(theme.border).bg(theme.muted)
+                    .flex().items_center().px(px(8.))
+                    .child(
+                        Input::new(&view.plugin_repo)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .w_full()
+                            .text_size(px(14.)),
+                    ),
+            );
         confirm = Some((
             action.to_string(),
             disabled,
@@ -7398,7 +9769,7 @@ fn deleting_plugin_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppVie
         view.t("Its folder moves to the Trash. Its settings stay, in case you install it again.");
     let cancel = view.t("Cancel");
     let remove = view.t("Remove");
-    v_flex()
+    let panel = v_flex()
         .id("remove-plugin")
         .w(px(360.))
         .p(px(24.))
@@ -7455,7 +9826,22 @@ fn deleting_plugin_dialog(view: &AppView, theme: &Theme, cx: &mut Context<AppVie
                     cx,
                     |view, cx| view.confirm_remove_plugin(cx),
                 )),
-        )
+        );
+    // Like the other dialogs, a dimmed sheet over the whole window with the
+    // panel in the middle instead of a row inside the layout that shoves the
+    // player bar around.
+    div()
+        .id("dialog-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(crate::sidebar::ink(0, 0, 0, 0.35))
+        .occlude()
+        .child(panel)
         .into_any_element()
 }
 
@@ -7780,7 +10166,7 @@ fn np_covers(now_playing: bool, now_t: f32, now_pull: f32, now_held: bool) -> bo
 /// One 16 ms step of the 180 ms fade the page's scroll edges take, as
 /// `edgeShown` in `ui_main.go` animates them.
 fn edge_step(value: f32, target: f32, dt: f32) -> f32 {
-    let step = dt.clamp(0.0, 0.032) / 0.18;
+    let step = dt.clamp(0.0, 0.07) / 0.18;
     if value < target {
         (value + step).min(target)
     } else {
@@ -8182,3 +10568,8 @@ mod tests {
         assert_eq!(page_extra(&Route::Playlist("2".into())), 32.);
     }
 }
+
+
+
+
+

@@ -155,11 +155,18 @@ fn main() {
                 )),
                 window_min_size: Some(size(px(880.), px(580.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("jiyin".into()),
+                    title: Some("红尘之音".into()),
                     appears_transparent: true,
                     traffic_light_position: None,
                 }),
                 app_owns_titlebar_drag: true,
+                // The main window is created in transparent composition from
+                // the start: switching DWM appearance at runtime cleared the
+                // GPUI surface to white for several frames when the heavy
+                // stage was revealed. Normal pages paint their own opaque
+                // theme background over it; only the stage viewport leaves
+                // the root unpainted so the WebView2 host shows through.
+                window_background: WindowBackgroundAppearance::Transparent,
                 ..WindowOptions::default()
             };
             let opened = gpui_kit::open_window(options, cx, {
@@ -174,6 +181,13 @@ fn main() {
                     // executable carries.
                     if let Some(handle) = handle {
                         jiyin_platform::set_window_icon(handle);
+                        // Keep the main window undecorated for its whole life:
+                        // entering the heavy stage then never swaps WS_CAPTION/
+                        // WS_THICKFRAME for WS_POPUP, so the client rect cannot
+                        // jump or flash. Custom resize hit-testing and global
+                        // rounded corners are handled by the platform layer.
+                        jiyin_platform::watch_stage_window(handle);
+                        jiyin_platform::set_stage_borderless(handle, true);
                     }
                     mark!("window closure");
                     let view = cx.new(|cx| {
@@ -189,6 +203,12 @@ fn main() {
                         )
                     });
                     mark!("view created");
+                    // Restore the desktop floating lyrics if it was left on.
+                    view.update(cx, |view, cx| jiyin_ui::startup_floating(view, cx));
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("JIYIN_OPEN_SETTINGS").is_some() {
+                        view.update(cx, |view, cx| view.open_settings(cx));
+                    }
                     // The system's Now Playing shows what plays, and its
                     // buttons drive the player. Where the desktop gives the
                     // app no card, the keyboard's own keys drive it instead.
@@ -281,6 +301,11 @@ fn main() {
                                             jiyin_platform::TrayEvent::Settings => {
                                                 let _ = view.update(cx, |view, cx| {
                                                     view.open_settings(cx)
+                                                });
+                                            }
+                                            jiyin_platform::TrayEvent::ToggleFloating => {
+                                                let _ = view.update(cx, |view, cx| {
+                                                    view.toggle_floating_enabled(cx)
                                                 });
                                             }
                                             jiyin_platform::TrayEvent::CheckUpdates => {

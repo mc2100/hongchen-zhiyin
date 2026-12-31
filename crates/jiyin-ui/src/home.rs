@@ -3,8 +3,7 @@
 
 use crate::settings::Language;
 use crate::{
-    artwork, clock, detail, search, AppView, PageData, Route, PAGE_PAD, PLAYER_BAR_HEIGHT,
-    TOP_BAR_HEIGHT,
+    clock, detail, search, AppView, PageData, Route, PAGE_PAD, PLAYER_BAR_HEIGHT, TOP_BAR_HEIGHT,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -687,7 +686,13 @@ fn browse_header(
                 .flex_shrink_0()
                 .rounded_full()
                 .shadow_lg()
-                .child(img(crate::artwork(url, 480)).size_full().rounded_full()),
+                .child(crate::lazy::art(
+                    "artist-header",
+                    url,
+                    480,
+                    crate::lazy::ArtSize::Square(212.),
+                    |src| img(src).size_full().rounded_full().into_any_element(),
+                )),
         )
         .child(
             v_flex()
@@ -1231,10 +1236,13 @@ fn feature_card(
                         .blur_radius(px(22.))
                         .spread_radius(px(-6.))])
                     .child(match cover {
-                        Some(url) => img(crate::artwork(&url, 320))
-                            .size_full()
-                            .rounded(px(10.))
-                            .into_any_element(),
+                        Some(url) => crate::lazy::art(
+                            format!("daily-stack-{i}"),
+                            &url,
+                            320,
+                            crate::lazy::ArtSize::Square(size),
+                            |src| img(src).size_full().rounded(px(10.)).into_any_element(),
+                        ),
                         None => div()
                             .size_full()
                             .rounded(px(10.))
@@ -1282,7 +1290,13 @@ fn feature_card(
                 .size(px(RECORD_SIZE * 0.42))
                 .rounded_full()
                 .overflow_hidden()
-                .child(img(crate::artwork(&url, 240)).size_full().rounded_full())
+                .child(crate::lazy::art(
+                    "daily-label",
+                    &url,
+                    240,
+                    crate::lazy::ArtSize::Square(RECORD_SIZE * 0.42),
+                    |src| img(src).size_full().rounded_full().into_any_element(),
+                ))
                 .into_any_element(),
             None => div()
                 .size(px(RECORD_SIZE * 0.42))
@@ -1330,10 +1344,13 @@ fn feature_card(
                     .blur_radius(px(30.))
                     .spread_radius(px(-8.))])
                 .child(match &cover {
-                    Some(url) => img(crate::artwork(url, 320))
-                        .size_full()
-                        .rounded(px(12.))
-                        .into_any_element(),
+                    Some(url) => crate::lazy::art(
+                        "daily-sleeve",
+                        url,
+                        320,
+                        crate::lazy::ArtSize::Square(SLEEVE_SIZE),
+                        |src| img(src).size_full().rounded(px(12.)).into_any_element(),
+                    ),
                     None => div()
                         .size_full()
                         .rounded(px(12.))
@@ -1528,7 +1545,7 @@ fn section_view(
             .playlists
             .iter()
             .map(|playlist| {
-                let image = AppView::playlist_cover_of(playlist);
+                let image = view.playlist_cover(playlist);
                 clickable(
                     format!("playlist-{}", playlist.id),
                     Route::Playlist(playlist.id.clone()),
@@ -1607,12 +1624,13 @@ fn section_view(
             .links
             .iter()
             .map(|link| {
+                let image = view.link_cover(link);
                 clickable(
                     format!("link-{}", link.page),
                     Route::Browse(link.page.clone()),
                     card(
                         &link.page,
-                        link.image_url.as_deref(),
+                        image.as_deref(),
                         &link.title,
                         link.subtitle.as_deref(),
                         size,
@@ -1727,11 +1745,19 @@ pub(crate) fn card(
 ) -> AnyElement {
     let group = SharedString::from(format!("card-{id}"));
     let artwork = match image {
-        Some(url) if !url.is_empty() => img(artwork(url, 340))
-            .size_full()
-            .when(round, |picture| picture.rounded_full())
-            .when(!round, |picture| picture.rounded(px(10.)))
-            .into_any_element(),
+        Some(url) if !url.is_empty() => crate::lazy::art(
+            format!("card-{id}"),
+            url,
+            340,
+            crate::lazy::ArtSize::Square(f32::from(size)),
+            |src| {
+                img(src)
+                    .size_full()
+                    .when(round, |picture| picture.rounded_full())
+                    .when(!round, |picture| picture.rounded(px(10.)))
+                    .into_any_element()
+            },
+        ),
         _ => div()
             .size_full()
             .when(round, |picture| picture.rounded_full())
@@ -2007,10 +2033,13 @@ fn track_row(
         )
         .when(covers, |row| {
             row.child(match cover.as_deref().filter(|url| !url.is_empty()) {
-                Some(url) => img(artwork(url, 96))
-                    .size(px(38.))
-                    .rounded(px(6.))
-                    .into_any_element(),
+                Some(url) => crate::lazy::art(
+                    format!("track-{pid}-{index}"),
+                    url,
+                    96,
+                    crate::lazy::ArtSize::Square(38.),
+                    |src| img(src).size_full().rounded(px(6.)).into_any_element(),
+                ),
                 None => div()
                     .size(px(38.))
                     .flex_shrink_0()

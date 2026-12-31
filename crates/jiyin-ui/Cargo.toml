@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 gpui-kit = { path = "../../gpui-kit-main/gpui-kit-main/crates/kit", default-features = false, features = ["gpui-fast", "component", "assets"] }
 jiyin-core.workspace = true
+raw-window-handle = "0.6"
 jiyin-player.workspace = true
 jiyin-platform.workspace = true
 url.workspace = true
@@ -19,3 +20,9 @@ serde.workspace = true
 serde_json.workspace = true
 qrcode = { version = "0.14", default-features = false }
 ureq.workspace = true
+zip.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+# Embedded heavy-stage host (Folia's WebView2 renderer runs on a thread of
+# jiyin.exe so Task Manager keeps it inside the app's own process group).
+tao = "0.38"
+wry = "0.58"

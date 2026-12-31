@@ -21,7 +21,7 @@ use rquickjs::{
     Context, Ctx, FromJs, Function, Module, Object, Persistent, Promise, Runtime, Value,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -986,6 +986,9 @@ struct FetchResponse {
     url: String,
     headers: Vec<(String, String)>,
     body: String,
+    /// The answer as it came off the wire, so binary bodies (`arrayBuffer()`)
+    /// reach the plugin byte for byte instead of being flattened to text.
+    bytes: Vec<u8>,
 }
 
 fn native_fetch(
@@ -1070,15 +1073,19 @@ fn native_fetch(
             out_headers.push((name.clone(), value.to_string()));
         }
     }
-    let body = response
-        .into_string()
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("reading the answer failed: {e}"))?;
+    let body = String::from_utf8_lossy(&bytes).into_owned();
     Ok(FetchResponse {
         status,
         status_text,
         url: final_url,
         headers: out_headers,
         body,
+        bytes,
     })
 }
 
@@ -1125,6 +1132,10 @@ fn response_object<'js>(
     }
     object.set("headers", headers)?;
     object.set("body", response.body)?;
+    object.set(
+        "bytes",
+        rquickjs::ArrayBuffer::new(ctx.clone(), response.bytes)?,
+    )?;
     Ok(object.into_value())
 }
 
@@ -1200,6 +1211,142 @@ const PRELUDE: &str = r#"
   };
   g.clearTimeout = g.clearInterval = function (id) { timers.delete(id); };
   g.queueMicrotask = function (fn) { Promise.resolve().then(fn); };
+
+  // UTF-8 bridges the plugins expect from the browser. QuickJS has none, so
+  // they are written out here once and shared by TextEncoder/TextDecoder and
+  // Response.text().
+  function __utf8Encode(input) {
+    const str = String(input);
+    const out = [];
+    for (let i = 0; i < str.length; i++) {
+      let c = str.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        const d = str.charCodeAt(i + 1);
+        if (d >= 0xdc00 && d <= 0xdfff) {
+          c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+          i++;
+        } else c = 0xfffd;
+      } else if (c >= 0xdc00 && c <= 0xdfff) c = 0xfffd;
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return new Uint8Array(out);
+  }
+  function __utf8Decode(bytes, fatal) {
+    let out = "";
+    let chunk = [];
+    const flush = () => {
+      if (chunk.length) { out += String.fromCharCode.apply(null, chunk); chunk = []; }
+    };
+    for (let i = 0; i < bytes.length;) {
+      const b0 = bytes[i];
+      let cp = 0, extra = 0, ok = true;
+      if (b0 < 0x80) cp = b0;
+      else if ((b0 & 0xe0) === 0xc0) { cp = b0 & 31; extra = 1; if (cp < 2) ok = false; }
+      else if ((b0 & 0xf0) === 0xe0) { cp = b0 & 15; extra = 2; }
+      else if ((b0 & 0xf8) === 0xf0) { cp = b0 & 7; extra = 3; if (cp < 1) ok = false; }
+      else ok = false;
+      if (ok && extra > 0) {
+        if (i + extra >= bytes.length) ok = false;
+        else {
+          for (let j = 1; j <= extra; j++) {
+            const b = bytes[i + j];
+            if ((b & 0xc0) !== 0x80) { ok = false; break; }
+            cp = (cp << 6) | (b & 63);
+          }
+          if (ok && ((cp > 0x10ffff) || (cp >= 0xd800 && cp <= 0xdfff)
+              || (extra === 2 && cp < 0x800) || (extra === 3 && cp < 0x10000))) ok = false;
+        }
+      }
+      if (!ok) {
+        if (fatal) throw new TypeError("The encoded data was not valid utf-8");
+        cp = 0xfffd;
+        extra = 0;
+      }
+      i += 1 + (ok ? extra : 0);
+      if (cp < 0x10000) chunk.push(cp);
+      else {
+        const n = cp - 0x10000;
+        chunk.push(0xd800 + (n >> 10), 0xdc00 + (n & 1023));
+      }
+      if (chunk.length > 8192) flush();
+    }
+    flush();
+    return out;
+  }
+  class TextEncoder {
+    constructor() { this.encoding = "utf-8"; }
+    encode(input) { return __utf8Encode(input === undefined ? "" : input); }
+    encodeInto(input, dest) {
+      const bytes = __utf8Encode(input === undefined ? "" : input);
+      const n = Math.min(bytes.length, dest.length);
+      dest.set(bytes.subarray(0, n));
+      return { read: String(input).length, written: n };
+    }
+  }
+  class TextDecoder {
+    constructor(label, options) {
+      this.encoding = String(label || "utf-8").trim().toLowerCase();
+      this.fatal = Boolean(options && options.fatal);
+      this.ignoreBOM = Boolean(options && options.ignoreBOM);
+    }
+    decode(input) {
+      if (input === undefined || input === null) return "";
+      let bytes;
+      if (input instanceof ArrayBuffer) bytes = new Uint8Array(input);
+      else if (ArrayBuffer.isView(input)) bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      else bytes = new Uint8Array(input);
+      const enc = this.encoding;
+      if (enc === "latin1" || enc === "iso-8859-1" || enc === "windows-1252" || enc === "ascii") {
+        const win = enc === "windows-1252";
+        const high = [0x20ac,0x81,0x201a,0x0192,0x201e,0x2026,0x2020,0x2021,0x02c6,0x2030,0x0160,0x2039,0x0152,0x8d,0x017d,0x8f,0x90,0x2018,0x2019,0x201c,0x201d,0x2022,0x2013,0x2014,0x02dc,0x2122,0x0161,0x203a,0x0153,0x9d,0x017e,0x0178];
+        let out = "";
+        for (let i = 0; i < bytes.length; i++) {
+          const b = bytes[i];
+          out += String.fromCharCode(win && b >= 0x80 && b <= 0x9f ? high[b - 0x80] : b);
+        }
+        return out;
+      }
+      return __utf8Decode(bytes, this.fatal);
+    }
+  }
+  g.TextEncoder = TextEncoder;
+  g.TextDecoder = TextDecoder;
+
+  g.atob = function (input) {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let clean = String(input == null ? "" : input).replace(/[\t\n\f\r ]/g, "");
+    if (clean.length % 4 === 1) throw new TypeError("Invalid character");
+    let out = "";
+    let buffer = 0, bits = 0;
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (ch === "=") break;
+      const v = alphabet.indexOf(ch);
+      if (v < 0) throw new TypeError("Invalid character");
+      buffer = (buffer << 6) | v;
+      bits += 6;
+      if (bits >= 8) { bits -= 8; out += String.fromCharCode((buffer >> bits) & 255); }
+    }
+    return out;
+  };
+  g.btoa = function (input) {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const s = String(input == null ? "" : input);
+    let out = "";
+    for (let i = 0; i < s.length; i += 3) {
+      const a = s.charCodeAt(i), b = i + 1 < s.length ? s.charCodeAt(i + 1) : 0, c = i + 2 < s.length ? s.charCodeAt(i + 2) : 0;
+      if (a > 255 || b > 255 || c > 255) throw new TypeError("Invalid character");
+      const n = (a << 16) | (b << 8) | c;
+      out += alphabet[(n >> 18) & 63] + alphabet[(n >> 12) & 63];
+      out += i + 1 < s.length ? alphabet[(n >> 6) & 63] : "=";
+      out += i + 2 < s.length ? alphabet[n & 63] : "=";
+    }
+    return out;
+  };
+
   g.__runTimers = function () {
     const now = Date.now();
     for (const [id, t] of Array.from(timers)) {
@@ -1379,17 +1526,45 @@ const PRELUDE: &str = r#"
       this.url = r.url || "";
       this.redirected = false;
       this.headers = new Headers(r.headers || {});
-      this._body = r.body || "";
+      this._raw = r.bytes || null;
+      this._body = r.body == null ? "" : String(r.body);
     }
-    text() { return Promise.resolve(this._body); }
-    json() { return new Promise((ok, bad) => { try { ok(JSON.parse(this._body)); } catch (e) { bad(e); } }); }
-    arrayBuffer() {
+    _bytes() {
+      if (this._raw) return new Uint8Array(this._raw);
       const text = this._body;
       const out = new Uint8Array(text.length);
       for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 255;
-      return Promise.resolve(out.buffer);
+      return out;
     }
-    clone() { return new Response({ status: this.status, statusText: this.statusText, url: this.url, headers: this.headers.toObject(), body: this._body }); }
+    _text() {
+      if (this._raw) return __utf8Decode(new Uint8Array(this._raw), false);
+      return this._body;
+    }
+    text() { return Promise.resolve(this._text()); }
+    json() { return new Promise((ok, bad) => { try { ok(JSON.parse(this._text())); } catch (e) { bad(e); } }); }
+    arrayBuffer() {
+      const bytes = this._bytes();
+      return Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    }
+    blob() {
+      const raw = this._bytes().slice();
+      return Promise.resolve({
+        size: raw.length,
+        type: this.headers.get("content-type") || "",
+        arrayBuffer: () => Promise.resolve(raw.buffer),
+        text: () => Promise.resolve(__utf8Decode(raw, false)),
+      });
+    }
+    clone() {
+      return new Response({
+        status: this.status,
+        statusText: this.statusText,
+        url: this.url,
+        headers: this.headers.toObject(),
+        body: this._body,
+        bytes: this._raw ? this._raw.slice(0) : undefined,
+      });
+    }
   }
   g.Response = Response;
 

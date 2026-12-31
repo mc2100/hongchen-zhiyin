@@ -322,6 +322,12 @@ pub struct Cache {
     dir: PathBuf,
     limit: Arc<AtomicU64>,
     counter: Arc<AtomicU64>,
+    /// How many songs the most-played cache keeps, or 0 to keep the plain
+    /// byte-budget cache only.
+    play_limit: Arc<AtomicU64>,
+    /// How many times each song has been played, by kept file name, so the
+    /// least played are pushed out when the count limit is reached.
+    plays: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 /// The limit in bytes an app's song cache starts with, as `CacheMB` in
@@ -330,10 +336,62 @@ pub const CACHE_DEFAULT_LIMIT: u64 = 2048 << 20;
 
 impl Cache {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
+        let dir = dir.into();
+        let plays = std::fs::read_to_string(dir.join("play_counts.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<HashMap<String, u64>>(&text).ok())
+            .unwrap_or_default();
+        // No download is running yet at startup: anything left as `.part` by
+        // a quit or crash cannot resume, so it is removed rather than left
+        // taking disk space until the next prune.
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("part") {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
         Self {
-            dir: dir.into(),
+            dir,
             limit: Arc::new(AtomicU64::new(CACHE_DEFAULT_LIMIT)),
             counter: Arc::new(AtomicU64::new(0)),
+            play_limit: Arc::new(AtomicU64::new(0)),
+            plays: Arc::new(Mutex::new(plays)),
+        }
+    }
+
+    /// Changes how many most-played songs are kept; 0 turns the count cap
+    /// off, leaving only the byte budget.
+    pub fn set_play_limit(&self, songs: u64) {
+        self.play_limit.store(songs, Ordering::Relaxed);
+        self.prune(None);
+    }
+
+    /// The number of most-played songs kept, 0 when there is no count cap.
+    pub fn play_limit(&self) -> u64 {
+        self.play_limit.load(Ordering::Relaxed)
+    }
+
+    /// Counts one play of a song, keeping a kept copy as one of the most
+    /// played and pushing out the least played when the cap is reached.
+    pub fn played(&self, source: &str, id: &str, quality: &str) {
+        let path = self.path(source, id, quality);
+        let Some(name) = path.file_name().map(|name| name.to_string_lossy().to_string()) else {
+            return;
+        };
+        {
+            let Ok(mut plays) = self.plays.lock() else {
+                return;
+            };
+            *plays.entry(name).or_insert(0) += 1;
+            let _ = std::fs::create_dir_all(&self.dir);
+            if let Ok(text) = serde_json::to_string(&*plays) {
+                let _ = std::fs::write(self.dir.join("play_counts.json"), text);
+            }
+        }
+        if path.is_file() || self.play_limit() > 0 {
+            self.prune(None);
         }
     }
 
@@ -400,16 +458,34 @@ impl Cache {
     pub(crate) fn prune(&self, keep: Option<&Path>) {
         self.drop_parts();
         let limit = self.limit();
+        let play_limit = self.play_limit();
+        let plays = self.plays.lock().ok();
         let mut songs = self.songs();
-        songs.sort_by_key(|song| song.used);
+        // Least played first; among songs played alike, the one left longest
+        // ago goes first, so recently played favourites stay.
+        songs.sort_by_key(|song| {
+            let count = plays
+                .as_ref()
+                .and_then(|plays| {
+                    song.path
+                        .file_name()
+                        .and_then(|name| plays.get(name.to_string_lossy().as_ref()).copied())
+                })
+                .unwrap_or(0);
+            (count, song.used)
+        });
         let mut total: u64 = songs.iter().map(|song| song.size).sum();
+        let mut count = songs.len();
         for song in songs {
-            if total <= limit {
-                return;
+            let over_bytes = total > limit;
+            let over_count = play_limit > 0 && count as u64 > play_limit;
+            if !over_bytes && !over_count {
+                break;
             }
             if keep != Some(song.path.as_path()) {
                 let _ = fs::remove_file(&song.path);
                 total -= song.size;
+                count -= 1;
             }
         }
     }

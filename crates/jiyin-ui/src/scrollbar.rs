@@ -26,6 +26,10 @@ use gpui_kit::*;
 /// How wide the bar's strip along the right edge of its box is: the 6 DIP
 /// thumb with 3 DIP on either side, as MyGo's `TrackWidth` (thumb + 6).
 pub const TRACK_WIDTH: f32 = 12.;
+/// The right gutter every scroll area reserves so its bar (this overlay's
+/// 12 DIP strip or GPUI's 16 DIP native scrollbar) never paints over rows,
+/// buttons or inputs. Scroll content ends this far before the right edge.
+pub const GUTTER: f32 = 20.;
 /// The thumb's width at rest.
 pub const THUMB_WIDTH: f32 = 6.;
 /// The gap between the thumb and each end of the track.

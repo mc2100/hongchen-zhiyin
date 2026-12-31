@@ -1,0 +1,162 @@
+{
+  "schema": 1,
+  "name": "Jiyin Style Packs",
+  "packs": [
+    {
+      "id": "bar-jelly",
+      "name": "Liquid Jelly",
+      "name_en": "Liquid Jelly",
+      "name_zh": "液体果冻",
+      "kind": "bar",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Flowing liquid bar with foam, glare and feathering.",
+      "description_zh": "流动液体条：气泡、水面辉光、多色流光与羽化边缘。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/bar-jelly.jpack"
+    },
+    {
+      "id": "bar-wave",
+      "name": "Wavy Slider · Material 3",
+      "name_en": "Wavy Slider · Material 3",
+      "name_zh": "波浪滑块 · Material 3",
+      "kind": "bar",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Material 3 expressive wavy slider (played wave + handle only).",
+      "description_zh": "Material 3 波浪滑块：仅绘制已播放波浪曲线与恒定粗细滑块。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/bar-wave.jpack"
+    },
+    {
+      "id": "bar-wavem2",
+      "name": "Wavy Slider · Material 2",
+      "name_en": "Wavy Slider · Material 2",
+      "name_zh": "波浪滑块 · Material 2",
+      "kind": "bar",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Material 2 wavy slider variant.",
+      "description_zh": "Material 2 风格波浪滑块。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/bar-wavem2.jpack"
+    },
+    {
+      "id": "bar-mosaic",
+      "name": "Mosaic",
+      "name_en": "Mosaic",
+      "name_zh": "马赛克",
+      "kind": "bar",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Segmented mosaic tiles.",
+      "description_zh": "方块马赛克样式。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/bar-mosaic.jpack"
+    },
+    {
+      "id": "bar-segments",
+      "name": "Segments",
+      "name_en": "Segments",
+      "name_zh": "分段",
+      "kind": "bar",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Discrete segmented bar.",
+      "description_zh": "分段式进度条。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/bar-segments.jpack"
+    },
+    {
+      "id": "bar-glow",
+      "name": "Neon Tube",
+      "name_en": "Neon Tube",
+      "name_zh": "霓虹灯管",
+      "kind": "bar",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Neon glowing tube.",
+      "description_zh": "霓虹发光灯管样式。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/bar-glow.jpack"
+    },
+    {
+      "id": "bar-bubbles",
+      "name": "Bubbles",
+      "name_en": "Bubbles",
+      "name_zh": "气泡",
+      "kind": "bar",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Rising bubbles inside the bar.",
+      "description_zh": "气泡上升样式。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/bar-bubbles.jpack"
+    },
+    {
+      "id": "bar-aurora",
+      "name": "Luminous Flow · Aurora",
+      "name_en": "Luminous Flow · Aurora",
+      "name_zh": "流光溢彩",
+      "kind": "bar",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Aurora light flow bar.",
+      "description_zh": "极光流光样式。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/bar-aurora.jpack"
+    },
+    {
+      "id": "rhythm-bars",
+      "name": "Pitch Spectrum",
+      "name_en": "Pitch Spectrum (Follow / Mirror)",
+      "name_zh": "音阶频谱（跟随 / 镜像）",
+      "kind": "rhythm",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Spectrum bands driven by the real audio spectrum.",
+      "description_zh": "由真实频谱驱动的音阶柱状律动。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/rhythm-bars.jpack"
+    },
+    {
+      "id": "rhythm-wave",
+      "name": "Aurora Ribbon",
+      "name_en": "Aurora Ribbon",
+      "name_zh": "声浪绸带",
+      "kind": "rhythm",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Flowing aurora ribbon spectrum.",
+      "description_zh": "极光绸带式声浪律动。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/rhythm-wave.jpack"
+    },
+    {
+      "id": "rhythm-dots",
+      "name": "Spectrum Beads",
+      "name_en": "Spectrum Beads",
+      "name_zh": "音阶珠链",
+      "kind": "rhythm",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Bead chain spectrum.",
+      "description_zh": "珠链式频谱律动。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/rhythm-dots.jpack"
+    },
+    {
+      "id": "rhythm-pulse",
+      "name": "Pulse Bars",
+      "name_en": "Pulse Bars",
+      "name_zh": "脉冲律动",
+      "kind": "rhythm",
+      "version": "1.0.0",
+      "author": "红尘之音",
+      "description": "Pulsing beat bars.",
+      "description_zh": "随节拍脉冲的律动条。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/rhythm-pulse.jpack"
+    },
+    {
+      "id": "stage-folia",
+      "name": "Stage · Folia Live Show",
+      "name_en": "Stage · Folia Live Show",
+      "name_zh": "舞台 · Folia 演出",
+      "kind": "stage",
+      "version": "1.0.0",
+      "author": "红尘之音 / Folia",
+      "description": "Heavy live stage backdrop and lyric effects (Folia WebView2 runtime).",
+      "description_zh": "重型舞台背景与歌词演出效果（Folia WebView2 运行时）。",
+      "url": "https://github.com/mc2100/jiyin/blob/main/style-packs/stage-folia.jpack"
+    }
+  ]
+}

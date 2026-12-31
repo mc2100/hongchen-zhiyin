@@ -417,10 +417,13 @@ pub fn stations(
             .filter(|url| !url.is_empty())
     };
     let artwork: AnyElement = match cover_url {
-        Some(url) => img(crate::artwork(url, 480))
-            .size(px(232.))
-            .rounded(px(16.))
-            .into_any_element(),
+        Some(url) => crate::lazy::art(
+            "radio-header",
+            url,
+            480,
+            crate::lazy::ArtSize::Square(232.),
+            |src| img(src).size_full().rounded(px(16.)).into_any_element(),
+        ),
         None => div()
             .size(px(232.))
             .flex_shrink_0()
@@ -734,10 +737,13 @@ pub fn show(
         .as_deref()
         .filter(|url| !url.is_empty())
     {
-        Some(url) => img(crate::artwork(url, 480))
-            .size_full()
-            .rounded(px(14.))
-            .into_any_element(),
+        Some(url) => crate::lazy::art(
+            format!("show-header-{}", show.name),
+            url,
+            480,
+            crate::lazy::ArtSize::Full,
+            |src| img(src).size_full().rounded(px(14.)).into_any_element(),
+        ),
         None => div()
             .size_full()
             .rounded(px(14.))
@@ -986,10 +992,13 @@ fn episode_list(
             .filter(|url| !url.is_empty())
             .or_else(|| show.image_url.as_deref().filter(|url| !url.is_empty()));
         let artwork: AnyElement = match cover {
-            Some(url) => img(crate::artwork(url, 96))
-                .size(px(40.))
-                .rounded(px(6.))
-                .into_any_element(),
+            Some(url) => crate::lazy::art(
+                format!("episode-{}-{index}", show.name),
+                url,
+                96,
+                crate::lazy::ArtSize::Square(40.),
+                |src| img(src).size_full().rounded(px(6.)).into_any_element(),
+            ),
             None => div()
                 .size(px(40.))
                 .flex_shrink_0()
@@ -1405,11 +1414,19 @@ fn detail_header(
     theme: &Theme,
 ) -> AnyElement {
     let artwork = match image {
-        Some(url) if !url.is_empty() => img(crate::artwork(url, 480))
-            .size_full()
-            .when(round, |picture| picture.rounded_full())
-            .when(!round, |picture| picture.rounded(px(14.)))
-            .into_any_element(),
+        Some(url) if !url.is_empty() => crate::lazy::art(
+            format!("detail-header-{kind}-{title}"),
+            url,
+            480,
+            crate::lazy::ArtSize::Full,
+            |src| {
+                img(src)
+                    .size_full()
+                    .when(round, |picture| picture.rounded_full())
+                    .when(!round, |picture| picture.rounded(px(14.)))
+                    .into_any_element()
+            },
+        ),
         _ => div()
             .size_full()
             .when(round, |picture| picture.rounded_full())

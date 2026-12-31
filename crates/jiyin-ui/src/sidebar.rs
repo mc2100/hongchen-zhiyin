@@ -78,7 +78,8 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .size_full()
         .min_h_0()
         .gap_1()
-        .px(px(6.))
+        .pl(px(6.))
+        .pr(px(crate::scrollbar::GUTTER))
         .children(items)
         .track_scroll(&view.nav_scroll)
         .overflow_y_scroll();
@@ -300,8 +301,6 @@ fn source_menu(
 fn search_field(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let query = view.search.read(cx).value().trim().to_string();
     let clearable = !query.is_empty() || view.last_search.is_some();
-    let focused = view.search_focused;
-    let accent = theme.primary;
     let entity = cx.entity();
     div()
         .id("search-field")
@@ -311,19 +310,8 @@ fn search_field(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> Any
         .border_1()
         .flex()
         .items_center()
-        .when(focused, |field| {
-            field
-                .bg(theme.background)
-                .border_color(accent.opacity(0.6))
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), accent.opacity(0.25))
-                        .blur_radius(px(0.))
-                        .spread_radius(px(3.)),
-                ])
-        })
-        .when(!focused, |field| {
-            field.bg(theme.muted).border_color(theme.border)
-        })
+        .bg(theme.muted)
+        .border_color(theme.border)
         // The field is where the list under it is anchored.
         .on_prepaint(move |bounds, _, cx| {
             entity.update(cx, |view, _| view.search_bounds = Some(bounds));
@@ -757,11 +745,13 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
 /// A listener's picture, round, or a face's room where there is none.
 fn avatar(url: Option<&str>, size: f32, theme: &Theme) -> AnyElement {
     match url.filter(|url| !url.is_empty()) {
-        Some(url) => img(crate::artwork(url, 96))
-            .size(px(size))
-            .flex_shrink_0()
-            .rounded_full()
-            .into_any_element(),
+        Some(url) => crate::lazy::art(
+            "sidebar-avatar",
+            url,
+            96,
+            crate::lazy::ArtSize::Square(size),
+            |src| img(src).size_full().rounded_full().into_any_element(),
+        ),
         None => div()
             .size(px(size))
             .flex_shrink_0()
@@ -1118,10 +1108,13 @@ fn playlist_list(
             None
         };
         let cover = match image.as_deref().filter(|url| !url.is_empty()) {
-            Some(url) => img(crate::artwork(url, 96))
-                .size(px(22.))
-                .rounded(px(5.))
-                .into_any_element(),
+            Some(url) => crate::lazy::art(
+                format!("sidebar-playlist-{}", playlist.id),
+                url,
+                96,
+                crate::lazy::ArtSize::Square(22.),
+                |src| img(src).size_full().rounded(px(5.)).into_any_element(),
+            ),
             None => div()
                 .size(px(22.))
                 .flex_shrink_0()

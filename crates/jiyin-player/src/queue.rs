@@ -3,6 +3,7 @@
 //! play order with shuffling, where the current track is, and the repeat mode.
 
 use jiyin_core::Track;
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What happens once the queue plays out.
@@ -158,17 +159,18 @@ impl Queue {
 
     /// Adds tracks to the end, but those already queued.
     pub fn append_unique(&mut self, tracks: Vec<Track>) {
-        let mut seen: Vec<(String, String)> = self
+        // Hash set instead of a linear scan over a Vec: deduplicating a large
+        // playlist was O(n²) on every enqueue, now O(n).
+        let mut seen: HashSet<(String, String)> = self
             .tracks
             .iter()
             .map(|t| (t.source.clone().unwrap_or_default(), t.id.clone()))
             .collect();
         for track in tracks {
             let key = (track.source.clone().unwrap_or_default(), track.id.clone());
-            if seen.contains(&key) {
+            if !seen.insert(key) {
                 continue;
             }
-            seen.push(key);
             self.order.push(self.tracks.len());
             self.tracks.push(track);
         }

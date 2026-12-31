@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What a source is looked up by, as the app has them.
 pub type Sources = Arc<dyn Fn(&str) -> Option<Arc<dyn Source>> + Send + Sync>;
@@ -67,6 +67,11 @@ pub struct Snapshot {
     /// The current track has loaded and can play.
     pub ready: bool,
     pub position: Duration,
+    /// When `position` was sampled from the engine; the views use it to
+    /// advance the clock smoothly between the engine's 100 ms ticks instead of
+    /// stepping once every sync and making every progress-driven animation
+    /// stutter.
+    pub sampled_at: Option<Instant>,
     pub duration: Duration,
     pub volume: f32,
     pub shuffle: bool,
@@ -111,6 +116,8 @@ pub struct Player {
     cache: Cache,
     registry: Option<Registry>,
     failures: Arc<Mutex<Vec<PlaybackFailure>>>,
+    /// How many unplayable songs were skipped since the app last looked.
+    skips: Arc<Mutex<u64>>,
 }
 
 impl Player {
@@ -125,6 +132,7 @@ impl Player {
         let (tx, rx) = std::sync::mpsc::channel();
         let cache = Cache::new(cache_dir);
         let failures = Arc::new(Mutex::new(Vec::new()));
+        let skips = Arc::new(Mutex::new(0u64));
         let spectrum = Arc::new(Mutex::new(None));
         let engine = engine::Engine::new(
             shared.clone(),
@@ -132,6 +140,7 @@ impl Player {
             cache.clone(),
             tx.clone(),
             failures.clone(),
+            skips.clone(),
             spectrum.clone(),
         );
         std::thread::Builder::new()
@@ -145,6 +154,7 @@ impl Player {
             cache,
             registry: None,
             failures,
+            skips,
         }
     }
 
@@ -178,9 +188,24 @@ impl Player {
         }
     }
 
-    /// What to draw now.
+    /// What to draw now, with the clock advanced to this instant while playing
+    /// so animations and the progress bar move every frame rather than in
+    /// 100 ms steps between the engine's syncs.
     pub fn snapshot(&self) -> Snapshot {
-        self.shared.read().unwrap().clone()
+        let mut snapshot = self.shared.read().unwrap().clone();
+        if snapshot.playing && snapshot.ready && !snapshot.loading {
+            if let Some(sampled) = snapshot.sampled_at {
+                // A late wakeup (a stalled UI thread or a stopped engine)
+                // must not shoot the clock far ahead of what is audible.
+                let elapsed = sampled.elapsed().min(Duration::from_millis(250));
+                let mut position = snapshot.position.saturating_add(elapsed);
+                if snapshot.duration > Duration::ZERO {
+                    position = position.min(snapshot.duration);
+                }
+                snapshot.position = position;
+            }
+        }
+        snapshot
     }
 
     /// The spectrum of what plays now, as `Levels` in MyGo's player returns
@@ -208,6 +233,15 @@ impl Player {
             .lock()
             .map(|mut failures| std::mem::take(&mut *failures))
             .unwrap_or_default()
+    }
+
+    /// Takes how many unplayable songs were skipped since last taken, so the
+/// app can give a short ding for each one.
+    pub fn take_skips(&self) -> u64 {
+        self.skips
+            .lock()
+            .map(|mut skips| std::mem::take(&mut *skips))
+            .unwrap_or(0)
     }
 
     fn send(&self, command: engine::Command) {
@@ -348,6 +382,34 @@ impl Player {
     /// Whether to even out the loudness of tracks, by their ReplayGain.
     pub fn set_normalize(&self, on: bool) {
         self.send(engine::Command::SetNormalize(on));
+    }
+
+    /// Which neighbouring tracks are fetched ahead into the song cache: the
+    /// next one (on by default) and/or the previous one.
+    pub fn set_preload(&self, next: bool, prev: bool) {
+        self.send(engine::Command::SetPreload { next, prev });
+    }
+
+    /// Whether an unplayable song (VIP-only, region locked or failed fetch)
+/// dings and moves on to the next one; off stops on it and shows why.
+    pub fn set_skip_unplayable(&self, on: bool) {
+        self.send(engine::Command::SetSkipUnplayable(on));
+    }
+
+    /// How many most-played songs the cache keeps, or 0 for no count cap.
+    pub fn set_play_limit(&self, songs: u64) {
+        self.cache.set_play_limit(songs);
+    }
+
+    /// Smart transition: overlap the next song in on a bar line, aligned in
+    /// tempo and key, over `seconds` along `curve` ("smooth", "linear" or
+    /// "quick"); off keeps songs separate with a plain pause-free handover.
+    pub fn set_transition(&self, on: bool, seconds: f32, curve: &str) {
+        self.send(engine::Command::SetTransition {
+            on,
+            seconds,
+            curve: curve.to_string(),
+        });
     }
 
     /// How many megabytes the song cache may take; 0 keeps none, dropping

@@ -23,7 +23,16 @@ pub struct SingleInstance {
 pub fn single_instance() -> Option<SingleInstance> {
     #[cfg(windows)]
     {
-        let name: Vec<u16> = "Local\\jiyin-single-instance\0".encode_utf16().collect();
+        // QA-only override: lets an automated test run a second isolated
+        // instance beside the user's running player. Unset in normal use.
+        let mutex_name = std::env::var("JIYIN_INSTANCE_NAME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Local\\jiyin-single-instance".to_string());
+        let name: Vec<u16> = mutex_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         // The error before the call says nothing about what it finds.
         unsafe { mutex::SetLastError(0) };
         let handle = unsafe { mutex::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
@@ -497,6 +506,65 @@ pub fn data_dir() -> PathBuf {
     }
     PathBuf::from("jiyin-data")
 }
+
+/// Gives the process's unused working-set pages back to Windows, as when the
+/// window is minimized and only playback stays in memory. A hint: Windows may
+/// fault pages back in on demand.
+#[cfg(windows)]
+fn compact_process_heap() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessHeap() -> *mut std::ffi::c_void;
+        fn HeapCompact(heap: *mut std::ffi::c_void, flags: u32) -> usize;
+    }
+    unsafe {
+        let _ = HeapCompact(GetProcessHeap(), 0);
+    }
+}
+
+/// Coalesces the process heap's free blocks and releases their backing pages
+/// to Windows, without paging out anything still in use.
+#[cfg(windows)]
+pub fn compact_heap() {
+    compact_process_heap();
+}
+
+#[cfg(not(windows))]
+pub fn compact_heap() {}
+
+/// A short "ding" for when a song can't be played and the player moves on.
+/// Played on its own thread so the UI and player never wait on the sound.
+pub fn notify_beep() {
+    #[cfg(windows)]
+    {
+        std::thread::Builder::new()
+            .name("jiyin-beep".into())
+            .spawn(|| unsafe {
+                use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+                use windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK;
+                let _ = MessageBeep(MB_ICONASTERISK);
+            })
+            .ok();
+    }
+}
+
+#[cfg(windows)]
+pub fn trim_memory() {
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        // Coalesce free blocks in the process heap first: transient render
+        // strings release their backing pages back to Windows, so the commit
+        // charge shrinks as well as the working set.
+        compact_process_heap();
+        let process = GetCurrentProcess();
+        let _ = SetProcessWorkingSetSize(process, usize::MAX, usize::MAX);
+        let _ = EmptyWorkingSet(process);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn trim_memory() {}
 
 /// Opens an address in whatever the desktop opens addresses with: the
 /// listener's browser for a page, their mail app for `mailto:`, and so on.
@@ -1342,6 +1410,7 @@ pub enum TrayEvent {
     Previous,
     Like,
     Settings,
+    ToggleFloating,
     CheckUpdates,
     Quit,
 }
@@ -1355,6 +1424,7 @@ pub struct TrayLabels {
     pub previous: String,
     pub like: String,
     pub settings: String,
+    pub toggle_floating: String,
     pub check_updates: String,
     pub quit: String,
 }
@@ -1368,6 +1438,7 @@ impl Default for TrayLabels {
             previous: "Previous".into(),
             like: "Like/Unlike".into(),
             settings: "Settings…".into(),
+            toggle_floating: "Floating Lyrics".into(),
             check_updates: "Check for Updates…".into(),
             quit: "Quit".into(),
         }
@@ -1493,6 +1564,7 @@ mod tray {
     const SETTINGS: usize = 6;
     const CHECK_UPDATES: usize = 8;
     const QUIT: usize = 7;
+    const FLOATING_LYRICS: usize = 9;
 
     #[repr(C)]
     #[derive(Default)]
@@ -1549,7 +1621,7 @@ mod tray {
     impl NotifyIconData {
         fn new(window: isize, icon: isize) -> Self {
             let mut tip = [0u16; 128];
-            for (slot, letter) in tip.iter_mut().zip("jiyin".encode_utf16()) {
+            for (slot, letter) in tip.iter_mut().zip("红尘之音".encode_utf16()) {
                 *slot = letter;
             }
             Self {
@@ -1659,6 +1731,7 @@ mod tray {
             previous: String::new(),
             like: String::new(),
             settings: String::new(),
+            toggle_floating: String::new(),
             check_updates: String::new(),
             quit: String::new(),
         });
@@ -1847,6 +1920,7 @@ mod tray {
         let previous = wide(&labels.previous);
         let like = wide(&labels.like);
         let settings = wide(&labels.settings);
+        let toggle_floating = wide(&labels.toggle_floating);
         let check_updates = wide(&labels.check_updates);
         let quit = wide(&labels.quit);
         unsafe {
@@ -1858,6 +1932,7 @@ mod tray {
             AppendMenuW(menu, MF_STRING, LIKE, like.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, SETTINGS, settings.as_ptr());
+            AppendMenuW(menu, MF_STRING, FLOATING_LYRICS, toggle_floating.as_ptr());
             AppendMenuW(menu, MF_STRING, CHECK_UPDATES, check_updates.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, QUIT, quit.as_ptr());
@@ -1889,6 +1964,7 @@ mod tray {
             PREVIOUS => send(TrayEvent::Previous),
             LIKE => send(TrayEvent::Like),
             SETTINGS => send(TrayEvent::Settings),
+            FLOATING_LYRICS => send(TrayEvent::ToggleFloating),
             CHECK_UPDATES => send(TrayEvent::CheckUpdates),
             QUIT => send(TrayEvent::Quit),
             _ => {}
@@ -1984,5 +2060,985 @@ mod tests {
         // nothing touched.
         hide_on_close(0);
         show_window(0);
+    }
+}
+
+// ---- Floating lyrics overlay window helpers (Windows) -------------------
+
+/// Styles a GPUI window as a borderless, transparent, non-activating topmost
+/// overlay. Locked overlays add `WS_EX_TRANSPARENT` so mouse input falls
+/// through to whatever is underneath. Must run on the UI thread.
+#[cfg(windows)]
+pub fn style_floating_window(hwnd: isize, locked: bool, _topmost_level: u8) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if hwnd == 0 {
+        return;
+    }
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let old_style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        let remove = (WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0
+            | WS_MAXIMIZEBOX.0 | WS_POPUPWINDOW.0 | WS_BORDER.0 | WS_DLGFRAME.0) as u32;
+        let style = (old_style & !remove) | WS_POPUP.0 | WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0;
+        SetWindowLongPtrW(h, GWL_STYLE, style as isize);
+
+        let old_ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let remove_ex = (WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0
+            | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0 | WS_EX_TRANSPARENT.0) as u32;
+        let mut ex = old_ex & !remove_ex;
+        ex |= WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0;
+        if locked {
+            // Hit-testing answers HTTRANSPARENT: clicks, wheel and hover go to
+            // the window underneath while the lyrics stay visible.
+            ex |= WS_EX_TRANSPARENT.0;
+        }
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
+
+        let topmost = HWND(-1isize as *mut core::ffi::c_void);
+        let _ = SetWindowPos(
+            h,
+            Some(topmost),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn style_floating_window(_hwnd: isize, _locked: bool, _topmost_level: u8) {}
+
+/// Re-asserts topmost z-order without moving, resizing or taking focus.
+#[cfg(windows)]
+pub fn raise_floating_window(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if hwnd == 0 {
+        return;
+    }
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    let topmost = HWND(-1isize as *mut core::ffi::c_void);
+    unsafe {
+        let _ = SetWindowPos(
+            h,
+            Some(topmost),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn raise_floating_window(_hwnd: isize) {}
+
+/// Makes a regular window ignore mouse input (Folia-style click-through).
+/// Toggled off by the app's global Ctrl+Alt+P chord or when leaving the stage.
+#[cfg(windows)]
+pub fn set_window_click_through(hwnd: isize, on: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if hwnd == 0 {
+        return;
+    }
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let next = if on { old | WS_EX_TRANSPARENT.0 } else { old & !WS_EX_TRANSPARENT.0 };
+        if next != old {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, next as isize);
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_window_click_through(_hwnd: isize, _on: bool) {}
+
+/// True while Ctrl+Alt+P is held anywhere on the desktop.
+#[cfg(windows)]
+pub fn click_through_combo_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
+    unsafe {
+        let ctrl = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+        let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+        let p = (GetAsyncKeyState(0x50) as u16 & 0x8000) != 0;
+        ctrl && alt && p
+    }
+}
+
+#[cfg(not(windows))]
+pub fn click_through_combo_down() -> bool {
+    false
+}
+
+/// Shows or hides a window without activating it. Used for the small unlock
+/// hotzone that only exists while the overlay is locked.
+#[cfg(windows)]
+pub fn show_floating_window(hwnd: isize, show: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindow(
+            HWND(hwnd as *mut core::ffi::c_void),
+            if show { SW_SHOWNOACTIVATE } else { SW_HIDE },
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_floating_window(_hwnd: isize, _show: bool) {}
+
+/// Places the unlock hotzone centred on the hidden toolbar's band inside the
+/// overlay (anchor is in logical overlay coordinates), scaled for the overlay's
+/// DPI. Hidden while the overlay is unlocked.
+#[cfg(windows)]
+pub fn place_floating_hotzone(
+    overlay: isize,
+    hotzone: isize,
+    anchor_x: f32,
+    anchor_y: f32,
+    logical_size: f32,
+    visible: bool,
+) {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if hotzone == 0 {
+        return;
+    }
+    let hot = HWND(hotzone as *mut core::ffi::c_void);
+    if !visible || overlay == 0 {
+        unsafe {
+            let _ = ShowWindow(hot, SW_HIDE);
+        }
+        return;
+    }
+    let ov = HWND(overlay as *mut core::ffi::c_void);
+    let mut rect = RECT::default();
+    unsafe {
+        if GetWindowRect(ov, &mut rect).is_err() {
+            return;
+        }
+        let dpi = GetDpiForWindow(ov).max(96) as f32;
+        let scale = dpi / 96.0;
+        // The unlock icon always sits in the exact centre of the toolbar band,
+        // so its screen position is predictable regardless of overlay size.
+        let size = (logical_size * scale).round().clamp(16.0, 96.0) as i32;
+        let centre_x = rect.left as f32 + anchor_x * scale;
+        let centre_y = rect.top as f32 + anchor_y * scale;
+        let x = (centre_x - size as f32 / 2.0).round() as i32;
+        let y = (centre_y - size as f32 / 2.0).round() as i32;
+        let topmost = HWND(-1isize as *mut core::ffi::c_void);
+        let _ = SetWindowPos(
+            hot,
+            Some(topmost),
+            x,
+            y,
+            size,
+            size,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn place_floating_hotzone(
+    _overlay: isize,
+    _hotzone: isize,
+    _anchor_x: f32,
+    _anchor_y: f32,
+    _logical_size: f32,
+    _visible: bool,
+) {}
+
+/// Resizes and/or moves an overlay in physical screen pixels.
+#[cfg(windows)]
+pub fn move_floating_window(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if hwnd == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn move_floating_window(_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32) {}
+
+/// Whether the primary mouse button is currently held (used by the floating
+/// overlay's gesture poller so drags keep tracking outside the window rect).
+#[cfg(windows)]
+pub fn primary_mouse_button_down() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn primary_mouse_button_down() -> bool {
+    false
+}
+/// While dragging/resizing a frameless overlay, capture the mouse so moves
+/// and the button-up are still delivered after the pointer leaves the window.
+#[cfg(windows)]
+pub fn capture_floating_mouse(hwnd: isize) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetCapture(window: isize) -> isize;
+    }
+    if hwnd != 0 {
+        unsafe {
+            let _ = SetCapture(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn capture_floating_mouse(_hwnd: isize) {}
+
+#[cfg(windows)]
+pub fn release_floating_mouse() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn ReleaseCapture() -> i32;
+    }
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+}
+
+#[cfg(not(windows))]
+pub fn release_floating_mouse() {}
+/// The overlay's outer rect in physical screen pixels.
+#[cfg(windows)]
+pub fn floating_window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    if hwnd == 0 {
+        return None;
+    }
+    let mut rect = RECT::default();
+    unsafe {
+        GetWindowRect(HWND(hwnd as *mut core::ffi::c_void), &mut rect).ok()?;
+    }
+    Some((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+}
+
+#[cfg(not(windows))]
+pub fn floating_window_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+/// Moves/resizes an overlay using logical (DPI-independent) coordinates,
+/// scaling by the window's current DPI. Does nothing when the rect already
+/// matches, so calling it from settings sync cannot fight a live drag.
+#[cfg(windows)]
+pub fn set_floating_bounds_logical(hwnd: isize, x: f32, y: f32, width: f32, height: f32) {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if hwnd == 0 {
+        return;
+    }
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let dpi = GetDpiForWindow(h).max(96) as f32;
+        let scale = dpi / 96.0;
+        let px = (x * scale).round() as i32;
+        let py = (y * scale).round() as i32;
+        let pw = (width.max(48.0) * scale).round() as i32;
+        let ph = (height.max(32.0) * scale).round() as i32;
+        let mut rect = RECT::default();
+        if GetWindowRect(h, &mut rect).is_ok() {
+            let same = (rect.left - px).abs() <= 1
+                && (rect.top - py).abs() <= 1
+                && (rect.right - rect.left - pw).abs() <= 1
+                && (rect.bottom - rect.top - ph).abs() <= 1;
+            if same {
+                return;
+            }
+        }
+        let _ = SetWindowPos(
+            h,
+            None,
+            px,
+            py,
+            pw,
+            ph,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_floating_bounds_logical(_hwnd: isize, _x: f32, _y: f32, _w: f32, _h: f32) {}
+
+/// The pointer's position in physical screen pixels. Drag/resize gestures use
+/// this instead of window-relative coordinates so moving the window cannot
+/// feed back into the delta.
+#[cfg(windows)]
+pub fn cursor_screen_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p).ok()? };
+    Some((p.x, p.y))
+}
+
+#[cfg(not(windows))]
+pub fn cursor_screen_pos() -> Option<(i32, i32)> {
+    None
+}
+
+/// The overlay's rect converted from physical pixels back to logical desktop
+/// units using the window's current DPI (used to persist drag/resize).
+#[cfg(windows)]
+pub fn floating_window_rect_logical(hwnd: isize) -> Option<(f32, f32, f32, f32)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    let (l, t, w, h) = floating_window_rect(hwnd)?;
+    let dpi = unsafe { GetDpiForWindow(HWND(hwnd as *mut core::ffi::c_void)) }.max(96) as f32;
+    let s = 96.0 / dpi;
+    Some((l as f32 * s, t as f32 * s, w as f32 * s, h as f32 * s))
+}
+
+#[cfg(not(windows))]
+pub fn floating_window_rect_logical(_hwnd: isize) -> Option<(f32, f32, f32, f32)> {
+    None
+}
+
+// ---- Heavy Folia stage window integration --------------------------------
+//
+// The untouched Folia WebView2 host is a separate top-level window parked
+// directly below Jiyin's main window. Two Win32 problems come from that
+// arrangement and are solved here on the main window's message path:
+//
+// 1. Windows paints the non-client thick-frame of the GPUI main window white
+//    around the transparent stage ("white border"). While the full-window
+//    Folia canvas is active the main window is switched to a borderless
+//    WS_POPUP (same outer rect, client fills the whole window); edge resizing,
+//    caption dragging and work-area maximization are restored by hand below.
+// 2. A separate host process used to follow the main window from a 10 ms
+//    polling loop, one or more frames behind, which showed up as smearing and
+//    stutter while dragging/resizing. We now mirror the host position from
+//    WM_MOVE / WM_SIZE synchronously inside the same input message, so both
+//    windows move in the same DWM composition frame.
+
+#[cfg(windows)]
+mod stage_window {
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+    const WM_ACTIVATE: u32 = 0x0006;
+    const WM_MOVE: u32 = 0x0003;
+    const WM_SIZE: u32 = 0x0005;
+    const WM_WINDOWPOSCHANGING: u32 = 0x0046;
+    const WM_ENTERSIZEMOVE: u32 = 0x0231;
+    const WM_EXITSIZEMOVE: u32 = 0x0232;
+    const WM_GETMINMAXINFO: u32 = 0x0024;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const WM_NCHITTEST: u32 = 0x0084;
+    const WM_SETICON: u32 = 0x0080;
+    const HWND_TOP: isize = 0;
+
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
+
+    const WS_CAPTION: u32 = 0x00c0_0000;
+    const WS_THICKFRAME: u32 = 0x0004_0000;
+    const WS_POPUP: u32 = 0x8000_0000;
+
+    const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
+    const WS_EX_WINDOWEDGE: u32 = 0x0000_0100;
+    const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+    const WS_EX_STATICEDGE: u32 = 0x0002_0000;
+
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+
+    const HTLEFT: isize = 10;
+    const HTRIGHT: isize = 11;
+    const HTTOP: isize = 12;
+    const HTTOPLEFT: isize = 13;
+    const HTTOPRIGHT: isize = 14;
+    const HTBOTTOM: isize = 15;
+    const HTBOTTOMLEFT: isize = 16;
+    const HTBOTTOMRIGHT: isize = 17;
+
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const SUBCLASS_ID: usize = 2;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DEFAULT: i32 = 0;
+    const DWMWCP_DONOTROUND: i32 = 1;
+    const DWMWCP_ROUND: i32 = 2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct WindowPos {
+        hwnd: isize,
+        insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        monitor: Rect,
+        work: Rect,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    struct MinMaxInfo {
+        reserved_x: i32,
+        reserved_y: i32,
+        max_size_x: i32,
+        max_size_y: i32,
+        max_pos_x: i32,
+        max_pos_y: i32,
+        min_track_x: i32,
+        min_track_y: i32,
+        max_track_x: i32,
+        max_track_y: i32,
+    }
+
+    type SubclassProc =
+        unsafe extern "system" fn(isize, u32, usize, isize, usize, usize) -> isize;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
+        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+        fn ClientToScreen(hwnd: isize, point: *mut Point) -> i32;
+        fn IsWindow(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn SendMessageW(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> isize;
+        fn GetClassLongPtrW(hwnd: isize, index: i32) -> isize;
+        fn GetDpiForWindow(hwnd: isize) -> u32;
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    }
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const i32, size: u32) -> i32;
+    }
+
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn SetWindowSubclass(
+            window: isize,
+            proc: Option<SubclassProc>,
+            id: usize,
+            data: usize,
+        ) -> i32;
+        fn RemoveWindowSubclass(window: isize, proc: Option<SubclassProc>, id: usize) -> i32;
+        fn DefSubclassProc(window: isize, message: u32, w_param: usize, l_param: isize) -> isize;
+    }
+
+    static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
+    static BORDERLESS: AtomicBool = AtomicBool::new(false);
+    static WATCHED: AtomicIsize = AtomicIsize::new(0);
+    static SAVED_STYLE: AtomicIsize = AtomicIsize::new(0);
+    static SAVED_EXSTYLE: AtomicIsize = AtomicIsize::new(0);
+    static ROUND_CORNERS: AtomicBool = AtomicBool::new(true);
+
+    unsafe fn apply_corner(hwnd: isize, preference: i32) {
+        if hwnd == 0 {
+            return;
+        }
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const i32,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+
+    pub(super) fn set_round(hwnd: isize, round: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        ROUND_CORNERS.store(round, Ordering::Release);
+        let preference = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+        unsafe {
+            apply_corner(hwnd, preference);
+            let host = HOST_HWND.load(Ordering::Acquire);
+            if host != 0 && host != hwnd {
+                apply_corner(host, preference);
+            }
+        }
+    }
+
+    pub(super) fn watch(hwnd: isize) {
+        if hwnd == 0 || WATCHED.load(Ordering::Acquire) == hwnd {
+            return;
+        }
+        WATCHED.store(hwnd, Ordering::Release);
+        unsafe {
+            SetWindowSubclass(hwnd, Some(stage_subclass), SUBCLASS_ID, 0);
+        }
+    }
+
+    pub(super) fn set_host(host: isize) {
+        let previous = HOST_HWND.swap(host, Ordering::AcqRel);
+        if host != 0 {
+            let preference = if ROUND_CORNERS.load(Ordering::Acquire) { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+            unsafe { apply_corner(host, preference); }
+        }
+        if previous != host && host != 0 {
+            // Bring the freshly announced host under the main window right
+            // away instead of waiting for the next poll tick. Give it the
+            // same icon as the main window so alt-tab/task eyes see Jiyin.
+            let main = WATCHED.load(Ordering::Acquire);
+            if main != 0 {
+                unsafe {
+                    let mut icon = GetClassLongPtrW(main, -14);
+                    if icon == 0 {
+                        icon = GetClassLongPtrW(main, -34);
+                    }
+                    if icon != 0 {
+                        SendMessageW(host, WM_SETICON, 1, icon);
+                        SendMessageW(host, WM_SETICON, 0, icon);
+                    }
+                    align_host_below(main);
+                    sync_host(main);
+                }
+            }
+        }
+    }
+
+    unsafe fn host_for(main: isize) -> isize {
+        let host = HOST_HWND.load(Ordering::Acquire);
+        if host == 0 || host == main || IsWindow(host) == 0 {
+            0
+        } else {
+            host
+        }
+    }
+
+    /// Put the host window directly below the main window in the z-order.
+    /// Unlike SetWindowPos(host, HWND_TOP) this never lifts it above an
+    /// unrelated foreground window: main is placed first, then host directly
+    /// after main, both inside the same message.
+    unsafe fn align_host_below(main: isize) {
+        let host = host_for(main);
+        if host == 0 {
+            return;
+        }
+        let _ = SetWindowPos(
+            host,
+            main,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+
+    /// Called when the main window is activated. Windows raises the main
+    /// window to the top of its band but knows nothing about our separate
+    /// WebView2 host, which used to stay behind the previously active app and
+    /// then be re-anchored on the next timer tick, covering that app with a
+    /// dark Folia rectangle. Raise both together, main on top.
+    unsafe fn raise_pair(main: isize) {
+        let host = host_for(main);
+        let _ = SetWindowPos(
+            main,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        if host != 0 {
+            let _ = SetWindowPos(
+                host,
+                main,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+
+    /// Move the host to the proposed bounds *before* Windows applies a move
+    /// to the main window (WM_WINDOWPOSCHANGING arrives ahead of WM_MOVE), so
+    /// both windows are submitted to DWM in the same composition frame during
+    /// a drag instead of the host trailing one frame behind with a smeared
+    /// transparent gap.
+    unsafe fn premove_host(main: isize, l_param: isize) {
+        let host = host_for(main);
+        if host == 0 || l_param == 0 || IsIconic(main) != 0 {
+            return;
+        }
+        let wp = &*(l_param as *const WindowPos);
+        if wp.flags & SWP_NOMOVE != 0 && wp.flags & SWP_NOSIZE != 0 {
+            return;
+        }
+        if wp.flags & SWP_NOSIZE == 0 && (wp.cx <= 0 || wp.cy <= 0) {
+            return;
+        }
+        let mut wr = Rect::default();
+        let mut cr = Rect::default();
+        let mut origin = Point::default();
+        if GetWindowRect(main, &mut wr) == 0
+            || GetClientRect(main, &mut cr) == 0
+            || ClientToScreen(main, &mut origin) == 0
+        {
+            return;
+        }
+        let offx = origin.x - wr.left;
+        let offy = origin.y - wr.top;
+        let fx = (wr.right - wr.left) - (cr.right - cr.left);
+        let fy = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+        let mut hr = Rect::default();
+        if GetWindowRect(host, &mut hr) == 0 {
+            return;
+        }
+        let nx = if wp.flags & SWP_NOMOVE != 0 { hr.left } else { wp.x + offx };
+        let ny = if wp.flags & SWP_NOMOVE != 0 { hr.top } else { wp.y + offy };
+        let nw = if wp.flags & SWP_NOSIZE != 0 {
+            (hr.right - hr.left).max(1)
+        } else {
+            (wp.cx - fx).max(1)
+        };
+        let nh = if wp.flags & SWP_NOSIZE != 0 {
+            (hr.bottom - hr.top).max(1)
+        } else {
+            (wp.cy - fy).max(1)
+        };
+        if nx == hr.left && ny == hr.top && nw == hr.right - hr.left && nh == hr.bottom - hr.top {
+            return;
+        }
+        let _ = SetWindowPos(
+            host,
+            0,
+            nx,
+            ny,
+            nw,
+            nh,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+
+    pub(super) fn set_borderless(hwnd: isize, on: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        if on {
+            if BORDERLESS.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            unsafe {
+                let old_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                SAVED_STYLE.store(old_style as isize, Ordering::Release);
+                let style = (old_style & !(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP;
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+
+                let old_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                SAVED_EXSTYLE.store(old_ex as isize, Ordering::Release);
+                let ex = old_ex
+                    & !(WS_EX_WINDOWEDGE
+                        | WS_EX_CLIENTEDGE
+                        | WS_EX_DLGMODALFRAME
+                        | WS_EX_STATICEDGE);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+                let _ = SetWindowPos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                let preference = if ROUND_CORNERS.load(Ordering::Acquire) { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+                apply_corner(hwnd, preference);
+            }
+        } else {
+            if !BORDERLESS.swap(false, Ordering::AcqRel) {
+                return;
+            }
+            unsafe {
+                let style = SAVED_STYLE.swap(0, Ordering::AcqRel);
+                let ex = SAVED_EXSTYLE.swap(0, Ordering::AcqRel);
+                if style != 0 {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+                }
+                if ex != 0 {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+                }
+                let _ = SetWindowPos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                // Hand the ordinary framed window back to the system default.
+                apply_corner(hwnd, DWMWCP_DEFAULT);
+            }
+        }
+    }
+
+    unsafe fn sync_host(main: isize) {
+        let host = HOST_HWND.load(Ordering::Acquire);
+        if host == 0 || host == main || IsWindow(host) == 0 {
+            return;
+        }
+        let mut rc = Rect::default();
+        if GetClientRect(main, &mut rc) == 0 {
+            return;
+        }
+        let mut origin = Point::default();
+        if ClientToScreen(main, &mut origin) == 0 {
+            return;
+        }
+        let w = (rc.right - rc.left).max(1);
+        let h = (rc.bottom - rc.top).max(1);
+        let _ = SetWindowPos(main, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        let _ = SetWindowPos(
+            host,
+            main,
+            origin.x,
+            origin.y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+
+    /// Edge/corner hit test for the borderless stage window. Returns None to
+    /// let GPUI's own hit testing (drag region, buttons, etc.) handle the point.
+    unsafe fn hit_test(hwnd: isize, l_param: isize) -> Option<isize> {
+        if IsZoomed(hwnd) != 0 {
+            return None;
+        }
+        let mut rc = Rect::default();
+        if GetWindowRect(hwnd, &mut rc) == 0 {
+            return None;
+        }
+        let x = (l_param & 0xffff) as i16 as i32;
+        let y = ((l_param >> 16) & 0xffff) as i16 as i32;
+        if x < rc.left || x >= rc.right || y < rc.top || y >= rc.bottom {
+            return None;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let frame = ((dpi as f32 * 8.0 / 96.0).round() as i32).max(4);
+        let left = x < rc.left + frame;
+        let right = x >= rc.right - frame;
+        let top = y < rc.top + frame;
+        let bottom = y >= rc.bottom - frame;
+        match (left, top, right, bottom) {
+            (true, true, _, _) => Some(HTTOPLEFT),
+            (_, true, true, _) => Some(HTTOPRIGHT),
+            (true, _, _, true) => Some(HTBOTTOMLEFT),
+            (_, _, true, true) => Some(HTBOTTOMRIGHT),
+            (true, _, _, _) => Some(HTLEFT),
+            (_, _, true, _) => Some(HTRIGHT),
+            (_, true, _, _) => Some(HTTOP),
+            (_, _, _, true) => Some(HTBOTTOM),
+            _ => None,
+        }
+    }
+
+    unsafe fn clamp_maximize(hwnd: isize, l_param: isize) {
+        if l_param == 0 {
+            return;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor == 0 {
+            return;
+        }
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            monitor: Rect::default(),
+            work: Rect::default(),
+            flags: 0,
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let mmi = l_param as *mut MinMaxInfo;
+        (*mmi).max_pos_x = info.work.left - info.monitor.left;
+        (*mmi).max_pos_y = info.work.top - info.monitor.top;
+        (*mmi).max_size_x = info.work.right - info.work.left;
+        (*mmi).max_size_y = info.work.bottom - info.work.top;
+    }
+
+    unsafe extern "system" fn stage_subclass(
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        _id: usize,
+        _data: usize,
+    ) -> isize {
+        match message {
+            WM_NCDESTROY => {
+                if WATCHED.load(Ordering::Acquire) == hwnd {
+                    WATCHED.store(0, Ordering::Release);
+                }
+                BORDERLESS.store(false, Ordering::Release);
+                HOST_HWND.store(0, Ordering::Release);
+                RemoveWindowSubclass(hwnd, Some(stage_subclass), SUBCLASS_ID);
+            }
+            WM_GETMINMAXINFO if BORDERLESS.load(Ordering::Acquire) => {
+                clamp_maximize(hwnd, l_param);
+            }
+            WM_NCHITTEST if BORDERLESS.load(Ordering::Acquire) => {
+                if let Some(hit) = hit_test(hwnd, l_param) {
+                    return hit;
+                }
+            }
+            WM_MOVE | WM_SIZE => {
+                let result = DefSubclassProc(hwnd, message, w_param, l_param);
+                if HOST_HWND.load(Ordering::Acquire) != 0 {
+                    sync_host(hwnd);
+                }
+                return result;
+            }
+            WM_WINDOWPOSCHANGING => {
+                premove_host(hwnd, l_param);
+                return DefSubclassProc(hwnd, message, w_param, l_param);
+            }
+            WM_ACTIVATE => {
+                let result = DefSubclassProc(hwnd, message, w_param, l_param);
+                let active = (w_param & 0xffff) as u32;
+                if active == 1 || active == 2 {
+                    raise_pair(hwnd);
+                } else if HOST_HWND.load(Ordering::Acquire) != 0 {
+                    align_host_below(hwnd);
+                }
+                return result;
+            }
+            WM_ENTERSIZEMOVE => {
+                if HOST_HWND.load(Ordering::Acquire) != 0 {
+                    align_host_below(hwnd);
+                    sync_host(hwnd);
+                }
+            }
+            WM_EXITSIZEMOVE => {
+                if HOST_HWND.load(Ordering::Acquire) != 0 {
+                    sync_host(hwnd);
+                }
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, message, w_param, l_param)
+    }
+}
+
+/// Installs the heavy-stage window message hook on the main window (once).
+pub fn watch_stage_window(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        stage_window::watch(hwnd);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// Tells the main window which top-level HWND is the current Folia host so
+/// move/resize messages can mirror it synchronously. Pass 0 when unmounted.
+pub fn set_stage_host_window(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        stage_window::set_host(hwnd);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// Switches the main window between the normal framed GPUI window and the
+/// borderless WS_POPUP used while the full-window Folia canvas is visible.
+pub fn set_stage_borderless(hwnd: isize, on: bool) {
+    #[cfg(windows)]
+    {
+        stage_window::set_borderless(hwnd, on);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, on);
+    }
+}
+
+/// Rounds (or squares) the borderless heavy-stage main window and its WebView2
+/// host window together, using DWM's window corner preference.
+pub fn set_stage_round(hwnd: isize, round: bool) {
+    #[cfg(windows)]
+    {
+        stage_window::set_round(hwnd, round);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, round);
     }
 }
