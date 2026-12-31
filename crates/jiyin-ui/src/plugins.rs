@@ -24,232 +24,9 @@ pub(crate) fn render(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    return render_shop(view, window, theme, cx);
-    // As `pluginsPage` in `ui_plugins.go`: the heading, the tab capsule and the
-    // install button on one row, 12 apart and 18 over the list.
-    let seg_width = if view.lang == crate::settings::Language::Chinese {
-        66.
-    } else {
-        94.
-    };
-    let mut children: Vec<AnyElement> = vec![h_flex()
-        .w_full()
-        .items_center()
-        .gap(px(12.))
-        .mb(px(18.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(30.))
-                .font_bold()
-                .text_color(theme.foreground)
-                .child(view.t("Plugins")),
-        )
-        .child(
-            h_flex()
-                .h(px(24.))
-                .p(px(2.))
-                .rounded(px(6.))
-                .bg(if theme.background.l < 0.5 {
-                    crate::sidebar::ink(255, 255, 255, 0.08)
-                } else {
-                    crate::sidebar::ink(0, 0, 0, 0.06)
-                })
-                .child(plugins_tab(view, "Installed", 0, seg_width, theme, cx))
-                .child(plugins_tab(view, "Community", 1, seg_width, theme, cx))
-                .child(plugins_tab(view, "Beautify", 2, seg_width, theme, cx)),
-        )
-        .child(div().ml(px(-8.)).child(install_menu(view, cx)))
-        .into_any_element()];
-    if view.plugins_beautify {
-        children.push(beautify_page(view, theme, cx));
-        return v_flex().children(children).into_any_element();
-    }
-    // As `pageFoot` in `ui_plugins.go` asks for the next page of the
-    // community once it is in view, the list scrolls on into it.
-    if view.plugins_community {
-        view.community_in_view_more(cx);
-        children.push(fold_header(
-            "fold-community",
-            view.t("Community Plugins"),
-            1,
-            view.plugins_community_folded,
-            theme,
-            cx,
-        ));
-        if !view.plugins_community_folded {
-            children.push(community(view, window, theme, cx));
-        }
-        return v_flex().children(children).into_any_element();
-    }
-    let mut cards: Vec<AnyElement> = Vec::new();
-    for index in 0..view.sources.len() {
-        let info = &view.infos[index];
-        let marked = view.plugin_marked.as_deref() == Some(info.id.as_str());
-        if info.id == "local" {
-            cards.push(local_card(view, index, theme, cx));
-        } else {
-            let anchor = if marked {
-                Some(view.plugin_scroll_anchor.clone())
-            } else {
-                None
-            };
-            cards.push(plugin_card(view, index, info, theme, marked, anchor, cx));
-        }
-    }
-    let mut packs = installed_packs(view, theme, false, cx);
-    let mut stage_packs = installed_packs(view, theme, true, cx);
-    if view.plugin_reveal {
-        view.installed_plugins_folded = false;
-    }
-    if view.plugin_reveal
-        && view
-            .plugin_marked
-            .as_ref()
-            .is_some_and(|id| view.infos.iter().any(|info| &info.id == id))
-    {
-        view.plugin_scroll_anchor.scroll_to(window, cx);
-        view.plugin_reveal = false;
-    }
-    // 与设置页一致的折叠组：普通插件一组、美化插件一组，默认都收起，展开后才看到卡片管理。
-    children.push(fold_header(
-        "fold-installed-plugins",
-        view.t("Plugins"),
-        3,
-        view.installed_plugins_folded,
-        theme,
-        cx,
-    ));
-    if !view.installed_plugins_folded {
-        children.push(
-            v_flex()
-                .gap(px(12.))
-                .mb(px(10.))
-                .children(cards)
-                .into_any_element(),
-        );
-    }
-    if !stage_packs.is_empty() {
-        let zh = view.lang == crate::settings::Language::Chinese;
-        children.push(fold_header(
-            "fold-installed-stage",
-            if zh { "舞台" } else { "Stage" },
-            5,
-            view.installed_packs_folded,
-            theme,
-            cx,
-        ));
-        if !view.installed_packs_folded {
-            children.push(
-                v_flex()
-                    .gap(px(12.))
-                    .mt(px(6.))
-                    .children(stage_packs.drain(..))
-                    .into_any_element(),
-            );
-        }
-    }
-    if !packs.is_empty() {
-        let zh = view.lang == crate::settings::Language::Chinese;
-        children.push(fold_header(
-            "fold-installed-packs",
-            if zh { "美化插件" } else { "Beautify Plugins" },
-            4,
-            view.installed_packs_folded,
-            theme,
-            cx,
-        ));
-        if !view.installed_packs_folded {
-            children.push(
-                v_flex()
-                    .gap(px(12.))
-                    .mt(px(6.))
-                    .children(packs.drain(..))
-                    .into_any_element(),
-            );
-        }
-    }
-    v_flex().children(children).into_any_element()
+    render_shop(view, window, theme, cx)
 }
 
-/// One of the Plugins page's tabs, to show it, as `segmented` in
-/// `ui_plugins.go` draws them.
-fn plugins_tab(
-    view: &AppView,
-    label: &'static str,
-    tab: u8,
-    width: f32,
-    theme: &Theme,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    let selected = if tab == 2 {
-        view.plugins_beautify
-    } else if tab == 1 {
-        view.plugins_community && !view.plugins_beautify
-    } else {
-        !view.plugins_community && !view.plugins_beautify
-    };
-    let dark = theme.background.l < 0.5;
-    let capsule = if dark {
-        crate::sidebar::ink(255, 255, 255, 0.24)
-    } else {
-        white()
-    };
-    let divider = if dark {
-        crate::sidebar::ink(255, 255, 255, 0.13)
-    } else {
-        crate::sidebar::ink(0, 0, 0, 0.13)
-    };
-    let id = match tab {
-        2 => "plugins-tab-beautify",
-        1 => "plugins-tab-community",
-        _ => "plugins-tab-installed",
-    };
-    div()
-        .id(id)
-        .w(px(width))
-        .h(px(20.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(5.))
-        .cursor_pointer()
-        .text_color(theme.foreground)
-        .when(selected, |tab| {
-            let tab = tab.bg(capsule);
-            if dark {
-                tab
-            } else {
-                tab.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.5), crate::sidebar::ink(0, 0, 0, 0.2))
-                        .blur_radius(px(1.)),
-                    BoxShadow::new(px(0.), px(1.), crate::sidebar::ink(0, 0, 0, 0.06))
-                        .blur_radius(px(3.)),
-                ])
-            }
-        })
-        .when(!selected, |tab| {
-            let hover = if dark {
-                crate::sidebar::ink(255, 255, 255, 0.06)
-            } else {
-                crate::sidebar::ink(0, 0, 0, 0.04)
-            };
-            tab.hover(move |tab| tab.bg(hover))
-                .active(move |tab| tab.bg(divider))
-        })
-        .on_click(cx.listener(move |view, _, _, cx| view.choose_plugins_tab_mode(tab, cx)))
-        .child(
-            div()
-                .text_size(px(13.))
-                .child(view.t(label)),
-        )
-        .into_any_element()
-}
-
-/// The + by the Plugins page's heading: the ways to install one, as
-/// `installMenu` in `plugin_install.go` draws it.
 fn install_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let lang = view.lang;
     let busy = view.plugin_installing.is_some();
@@ -301,6 +78,7 @@ fn install_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
         .into_any_element()
 }
+
 
 /// The plugins the community publishes on GitHub: what a search finds, or
 /// all of them, as cards to install each, more loading as asked, as
@@ -1381,223 +1159,6 @@ fn plugin_card(
     )
 }
 
-/// A plugin's tile: the first letter of its name, on a color of its own,
-/// which its ID chooses, as `monogram` in `ui_plugins.go` draws it.
-/// 美化插件页：进度条 / 音量条样式、音乐律动、舞台演出的样式包管理。
-/// 只内嵌极简圆角 / 极简方条两条，其余都在这里以插件包（.jpack）安装。
-#[allow(dead_code)]
-fn beautify_page_local(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
-    use crate::style_pack;
-    let zh = view.lang == crate::settings::Language::Chinese;
-    let t = |en: &str, z: &str| if zh { z.to_string() } else { en.to_string() };
-    let entity = cx.entity();
-    let text_main = theme.foreground;
-    let text_dim = theme.muted_foreground;
-    let dark = theme.background.l < 0.5;
-    let card_bg = if dark {
-        crate::sidebar::ink(255, 255, 255, 0.05)
-    } else {
-        crate::sidebar::ink(0, 0, 0, 0.04)
-    };
-    let busy = view.pack_busy.is_some();
-    let mut rows: Vec<AnyElement> = Vec::new();
-    rows.push(
-        div()
-            .text_size(px(13.))
-            .line_height(px(20.))
-            .text_color(text_dim)
-            .child(t(
-                "Only Minimal Rounded and Minimal Square are built in. Every other progress / volume bar style, all rhythm styles and the Folia stage are style-pack plugins: install from the local packs folder, download online, or import a local .jpack file.",
-                "进度条与音量条只内嵌「极简圆角」「极简方条」；其余全部条样式、所有律动样式与 Folia 舞台均为样式包插件：可从本地 packs/style-packs 目录安装、在线下载，或导入本地 .jpack 文件。",
-            ))
-            .into_any_element(),
-    );
-    rows.push(
-        div()
-            .text_size(px(12.))
-            .text_color(text_dim)
-            .child(format!(
-                "{} {}",
-                t("Local packs folder:", "本地插件包目录："),
-                style_pack::local_dir_display()
-            ))
-            .into_any_element(),
-    );
-    rows.push(
-        div()
-            .text_size(px(12.))
-            .text_color(text_dim)
-            .child(format!(
-                "{} {}",
-                t("Download source:", "在线下载地址："),
-                style_pack::effective_source(&view.settings.style_pack_source)
-            ))
-            .into_any_element(),
-    );
-    let e_all = entity.clone();
-    let e_file = entity.clone();
-    rows.push(
-        h_flex()
-            .gap(px(8.))
-            .items_center()
-            .flex_wrap()
-            .child(
-                Button::new("pack-install-all-local")
-                    .label(SharedString::from(t("Install All Local Packs", "一键安装全部本地包")))
-                    .ghost()
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| {
-                        let _ = e_all.update(cx, |v, cx| v.pack_install_all_local(cx));
-                    }),
-            )
-            .child(
-                Button::new("pack-import-file")
-                    .label(SharedString::from(t("Import Local .jpack…", "从本地文件导入…")))
-                    .ghost()
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| {
-                        let _ = e_file.update(cx, |v, cx| v.pack_install_from_file(cx));
-                    }),
-            )
-            .when(!view.pack_status.is_empty(), |h| {
-                h.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(text_dim)
-                        .child(view.pack_status.clone()),
-                )
-            })
-            .into_any_element(),
-    );
-    for (kind, en, z) in [
-        ("bar", "Progress & Volume Bar Styles", "进度条 / 音量条样式"),
-        ("rhythm", "Music Rhythm (all plugin packs)", "音乐律动（全部为插件）"),
-        ("stage", "Stage Show", "舞台演出"),
-    ] {
-        rows.push(
-            div()
-                .pt(px(14.))
-                .pb(px(2.))
-                .text_size(px(15.))
-                .font_bold()
-                .text_color(text_main)
-                .child(t(en, z))
-                .into_any_element(),
-        );
-        for pack in style_pack::CATALOG.iter().filter(|p| p.kind == kind) {
-            let installed = style_pack::is_installed(pack.id);
-            let has_local = style_pack::has_local(pack.id);
-            let is_busy = view.pack_busy.as_deref() == Some(pack.id);
-            let name = t(pack.name_en, pack.name_zh);
-            let desc = t(pack.desc_en, pack.desc_zh);
-            let meta = format!("{} · v{} · {}", pack.id, pack.version, pack.author);
-            let status = if installed {
-                t("Installed", "已安装")
-            } else if has_local {
-                t("Local pack available", "本地有安装包")
-            } else {
-                t("Not installed", "未安装")
-            };
-            let mut actions: Vec<AnyElement> = Vec::new();
-            if installed {
-                let e = entity.clone();
-                let pid = pack.id;
-                actions.push(
-                    Button::new(SharedString::from(format!("pack-remove-{}", pack.id)))
-                        .label(SharedString::from(t("Remove", "卸载")))
-                        .ghost()
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            let _ = e.update(cx, |v, cx| v.pack_remove(pid, cx));
-                        })
-                        .into_any_element(),
-                );
-            } else {
-                let e = entity.clone();
-                let pid = pack.id;
-                actions.push(
-                    Button::new(SharedString::from(format!("pack-dl-{}", pack.id)))
-                        .label(SharedString::from(if is_busy {
-                            t("Downloading…", "下载中…")
-                        } else {
-                            t("Download", "在线下载")
-                        }))
-                        .primary()
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            let _ = e.update(cx, |v, cx| v.pack_download(pid, cx));
-                        })
-                        .into_any_element(),
-                );
-                let e = entity.clone();
-                let pid = pack.id;
-                actions.push(
-                    Button::new(SharedString::from(format!("pack-local-{}", pack.id)))
-                        .label(SharedString::from(if has_local {
-                            t("Install Local", "安装本地包")
-                        } else {
-                            t("No Local Pack", "无本地包")
-                        }))
-                        .ghost()
-                        .disabled(busy || !has_local)
-                        .on_click(move |_, _, cx| {
-                            let _ = e.update(cx, |v, cx| v.pack_install_local(pid, cx));
-                        })
-                        .into_any_element(),
-                );
-            }
-            rows.push(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(10.))
-                    .bg(card_bg)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .text_color(text_main)
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(text_dim)
-                                            .child(status),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(text_dim)
-                                    .child(meta),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(text_dim)
-                                    .child(desc),
-                            ),
-                    )
-                    .child(h_flex().flex_shrink_0().gap(px(6.)).items_center().children(actions))
-                    .into_any_element(),
-            );
-        }
-    }
-    v_flex().gap(px(6.)).children(rows).into_any_element()
-}
 
 /// 折叠条：与设置页折叠分区同一套 UI（Chevron 图标 + 半粗灰标题，默认收起）。
 /// section: 1 社区插件、2 美化在线列表、3 已安装·插件、4 已安装·美化插件。
@@ -1882,443 +1443,6 @@ fn installed_packs(view: &AppView, theme: &Theme, stage_only: bool, cx: &mut Con
         ));
     }
     out
-}
-
-#[allow(dead_code)]
-fn installed_packs_old(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> Vec<AnyElement> {
-    use crate::style_pack;
-    let zh = view.lang == crate::settings::Language::Chinese;
-    let t = |en: &str, z: &str| if zh { z.to_string() } else { en.to_string() };
-    let mut out: Vec<AnyElement> = Vec::new();
-    let installed: Vec<&style_pack::PackInfo> = style_pack::CATALOG
-        .iter()
-        .filter(|p| style_pack::is_installed(p.id))
-        .collect();
-    if installed.is_empty() {
-        return out;
-    }
-    let text_main = theme.foreground;
-    let text_dim = theme.muted_foreground;
-    let dark = theme.background.l < 0.5;
-    let card_bg = if dark {
-        crate::sidebar::ink(255, 255, 255, 0.05)
-    } else {
-        crate::sidebar::ink(0, 0, 0, 0.04)
-    };
-    let busy = view.pack_busy.is_some();
-    let entity = cx.entity();
-    out.push(
-        div()
-            .pt(px(6.))
-            .text_size(px(14.))
-            .font_bold()
-            .text_color(text_main)
-            .child(t("Beautify Plugins", "美化插件"))
-            .into_any_element(),
-    );
-    for pack in installed {
-        let name = t(pack.name_en, pack.name_zh);
-        let desc = t(pack.desc_en, pack.desc_zh);
-        let kind = match pack.kind {
-            "bar" => t("Bar Style", "条样式"),
-            "rhythm" => t("Rhythm", "律动"),
-            _ => t("Stage", "舞台"),
-        };
-        let meta = format!("{} · {} · v{} · {}", pack.id, kind, pack.version, pack.author);
-        let e = entity.clone();
-        let pid = pack.id;
-        out.push(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.))
-                .px(px(14.))
-                .py(px(10.))
-                .rounded(px(10.))
-                .bg(card_bg)
-                .child(monogram(&name, pack.id))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .text_color(text_main)
-                                .child(name),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(text_dim)
-                                .child(meta),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(text_dim)
-                                .child(desc),
-                        ),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("installed-pack-remove-{}", pack.id)))
-                        .label(SharedString::from(t("Uninstall", "卸载")))
-                        .ghost()
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            let _ = e.update(cx, |v, cx| v.pack_remove(pid, cx));
-                        }),
-                )
-                .into_any_element(),
-        );
-    }
-    out
-}
-
-/// 美化插件页：和社区页一样是在线列表（默认地址 / 自定义地址），当前没有内容时显示空白。
-fn beautify_page(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
-    use crate::style_pack;
-    let zh = view.lang == crate::settings::Language::Chinese;
-    let t = |en: &str, z: &str| if zh { z.to_string() } else { en.to_string() };
-    let mut children: Vec<AnyElement> = Vec::new();
-    children.push(fold_header(
-        "fold-beautify",
-        view.t("Beautify Plugins"),
-        2,
-        view.plugins_beautify_folded,
-        theme,
-        cx,
-    ));
-    if view.plugins_beautify_folded {
-        return v_flex().w_full().children(children).into_any_element();
-    }
-    let text_dim = theme.muted_foreground;
-    let text_main = theme.foreground;
-    let dark = theme.background.l < 0.5;
-    let card_bg = if dark {
-        crate::sidebar::ink(255, 255, 255, 0.05)
-    } else {
-        crate::sidebar::ink(0, 0, 0, 0.04)
-    };
-    let entity = cx.entity();
-    let e_refresh = entity.clone();
-    let e_file = entity.clone();
-    children.push(
-        h_flex()
-            .w_full()
-            .gap(px(8.))
-            .items_center()
-            .flex_wrap()
-            .mb(px(14.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .text_color(text_dim)
-                    .truncate()
-                    .child(format!(
-                        "{} {}",
-                        t("Source:", "下载源："),
-                        style_pack::index_url(&view.settings.style_pack_source)
-                    )),
-            )
-            .child(
-                Button::new("beautify-refresh")
-                    .label(SharedString::from(t("Refresh", "刷新")))
-                    .ghost()
-                    .on_click(move |_, _, cx| {
-                        let _ = e_refresh.update(cx, |v, cx| v.load_beautify(cx));
-                    }),
-            )
-            .child(
-                Button::new("beautify-import-file")
-                    .label(SharedString::from(t("Import .jpack…", "本地导入…")))
-                    .ghost()
-                    .on_click(move |_, _, cx| {
-                        let _ = e_file.update(cx, |v, cx| v.pack_install_from_file(cx));
-                    }),
-            )
-            .into_any_element(),
-    );
-    if view.beautify_loading && view.beautify_items.is_empty() {
-        children.push(
-            div()
-                .py(px(40.))
-                .self_center()
-                .text_size(px(13.))
-                .text_color(text_dim)
-                .child(view.t("Loading…"))
-                .into_any_element(),
-        );
-    } else if view.beautify_items.is_empty() {
-        // 在线列表为空（还没发布 / 地址暂时不可达）：只显示空白页提示，不在线下列出全部目录。
-        children.push(
-            div()
-                .py(px(40.))
-                .self_center()
-                .text_size(px(13.))
-                .text_color(text_dim)
-                .child(t("No beautify plugins available yet", "暂无美化插件"))
-                .into_any_element(),
-        );
-    } else {
-        let busy = view.pack_busy.is_some();
-        for pack in &view.beautify_items {
-            let installed = style_pack::is_installed(&pack.id);
-            let is_busy = view.pack_busy.as_deref() == Some(pack.id.as_str());
-            let name = t(&pack.name, &pack.name_zh);
-            let desc = t(&pack.desc, &pack.desc_zh);
-            let kind = match pack.kind.as_str() {
-                "bar" => t("Bar Style", "条样式"),
-                "rhythm" => t("Rhythm", "律动"),
-                _ => t("Stage", "舞台"),
-            };
-            let meta = format!("{} · {} · v{} · {}", pack.id, kind, pack.version, pack.author);
-            let action = if installed {
-                div()
-                    .text_size(px(12.))
-                    .text_color(text_dim)
-                    .child(t("Installed", "已安装"))
-                    .into_any_element()
-            } else {
-                let e = entity.clone();
-                let pid = pack.id.clone();
-                Button::new(SharedString::from(format!("beautify-install-{}", pack.id)))
-                    .label(SharedString::from(if is_busy {
-                        t("Downloading…", "下载中…")
-                    } else {
-                        t("Install", "安装")
-                    }))
-                    .primary()
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| {
-                        let pid = pid.clone();
-                        let _ = e.update(cx, |v, cx| v.pack_download(&pid, cx));
-                    })
-                    .into_any_element()
-            };
-            children.push(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .mb(px(8.))
-                    .rounded(px(10.))
-                    .bg(card_bg)
-                    .child(monogram(&name, &pack.id))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(div().text_size(px(14.)).text_color(text_main).child(name))
-                            .child(div().text_size(px(11.)).text_color(text_dim).child(meta))
-                            .child(div().text_size(px(12.)).text_color(text_dim).child(desc)),
-                    )
-                    .child(h_flex().flex_shrink_0().items_center().child(action))
-                    .into_any_element(),
-            );
-        }
-        if !view.pack_status.is_empty() {
-            children.push(
-                div()
-                    .mt(px(6.))
-                    .text_size(px(12.))
-                    .text_color(text_dim)
-                    .child(view.pack_status.clone())
-                    .into_any_element(),
-            );
-        }
-    }
-    // Folia 社区样式：对接原版 Folia 的模组市场（visualizer 分类），下载解压到
-    // Folia 组件自己的模组目录，由嵌入式 Folia 的原生模组加载器直接运行。
-    let installed_mods = crate::folia_mods::installed_mods();
-    children.push(
-        h_flex()
-            .w_full()
-            .items_center()
-            .gap(px(8.))
-            .mt(px(18.))
-            .mb(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(15.))
-                    .font_bold()
-                    .text_color(text_main)
-                    .child(t(
-                        &format!("Folia Community Styles ({})", view.folia_market_items.len()),
-                        &format!("Folia 社区样式插件（{}）", view.folia_market_items.len()),
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(text_dim)
-                    .child(t(
-                        "Installed into the Folia stage component and run by its native mod loader",
-                        "安装到 Folia 舞台组件，由原版 Folia 模组加载器直接运行",
-                    )),
-            )
-            .into_any_element(),
-    );
-    if view.folia_market_loading && view.folia_market_items.is_empty() {
-        children.push(
-            div()
-                .py(px(24.))
-                .self_center()
-                .text_size(px(13.))
-                .text_color(text_dim)
-                .child(view.t("Loading…"))
-                .into_any_element(),
-        );
-    } else if view.folia_market_items.is_empty() {
-        if !view.folia_market_error.is_empty() {
-            children.push(
-                div()
-                    .py(px(10.))
-                    .text_size(px(12.))
-                    .text_color(text_dim)
-                    .child(view.folia_market_error.clone())
-                    .into_any_element(),
-            );
-        }
-    } else {
-        let mod_busy = view.folia_mod_busy.is_some();
-        for entry in &view.folia_market_items {
-            let installed = installed_mods.iter().find(|m| m.id == entry.id);
-            let enabled = installed.map(|m| m.enabled).unwrap_or(true);
-            let name = entry.name.clone();
-            let author = entry.author.clone();
-            let desc = if !entry.description.is_empty() {
-                entry.description.clone()
-            } else {
-                installed.map(|m| m.description.clone()).unwrap_or_default()
-            };
-            let tile = monogram(&name, &entry.id);
-            let about = vec![
-                h_flex()
-                    .gap(px(6.))
-                    .items_baseline()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(14.5))
-                            .font_semibold()
-                            .text_color(text_main)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.))
-                            .text_color(text_dim.opacity(0.7))
-                            .child(format!("v{}", entry.version)),
-                    )
-                    .into_any_element(),
-                div()
-                    .text_size(px(12.))
-                    .text_color(text_dim)
-                    .child(format!(
-                        "{} · {} · {}",
-                        entry.id,
-                        t("Folia Style", "Folia 样式"),
-                        author
-                    ))
-                    .into_any_element(),
-                expandable_desc(desc, format!("folia-market:{}", entry.id), view, theme, cx),
-            ];
-            let mut controls: Vec<AnyElement> = Vec::new();
-            if let Some(m) = installed {
-                let remove_label = t("Uninstall", "卸载");
-                let weak_remove = cx.entity().downgrade();
-                let remove_id = entry.id.clone();
-                let more = Button::new(SharedString::from(format!("folia-mod-more-{}", entry.id)))
-                    .ghost()
-                    .icon(Icon::new(IconName::Ellipsis).size(px(16.)))
-                    .tooltip(SharedString::from(remove_label.clone()))
-                    .accessibility_label(remove_label.clone())
-                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                        let remove = weak_remove.clone();
-                        let rid = remove_id.clone();
-                        menu = menu.item(PopupMenuItem::new(remove_label.clone()).on_click(move |_, _, cx| {
-                            let rid = rid.clone();
-                            let _ = remove.update(cx, |view, cx| view.folia_mod_remove(rid, cx));
-                        }));
-                        menu
-                    })
-                    .into_any_element();
-                let switch_label = format!("{} {}", t("Enable", "启用"), entry.id);
-                let sw = cx.entity().downgrade();
-                let sw_id = entry.id.clone();
-                let switch = gpui_kit::component::switch::Switch::new(SharedString::from(format!(
-                    "folia-mod-switch-{}",
-                    entry.id
-                )))
-                .checked(enabled)
-                .tooltip(SharedString::from(switch_label.clone()))
-                .accessibility_label(switch_label)
-                .on_click(move |next, _, cx| {
-                    let sw_id = sw_id.clone();
-                    let _ = sw.update(cx, |view, cx| {
-                        view.folia_mod_set_enabled(sw_id, *next, cx)
-                    });
-                })
-                .into_any_element();
-                controls.push(more);
-                controls.push(switch);
-            } else {
-                let busy_this = view.folia_mod_busy.as_deref() == Some(entry.id.as_str());
-                let e = cx.entity().downgrade();
-                let iid = entry.id.clone();
-                controls.push(
-                    Button::new(SharedString::from(format!("folia-mod-install-{}", entry.id)))
-                        .label(SharedString::from(if busy_this {
-                            t("Downloading…", "下载中…")
-                        } else {
-                            t("Install", "安装")
-                        }))
-                        .primary()
-                        .disabled(mod_busy)
-                        .on_click(move |_, _, cx| {
-                            let iid = iid.clone();
-                            let _ = e.update(cx, |view, cx| view.folia_mod_install(iid, cx));
-                        })
-                        .into_any_element(),
-                );
-            }
-            children.push(card(
-                SharedString::from(format!("folia-mod-card-{}", entry.id)),
-                theme,
-                tile,
-                about,
-                controls,
-                Vec::new(),
-                enabled,
-                false,
-                None,
-            ));
-        }
-        if !view.folia_mod_status.is_empty() {
-            children.push(
-                div()
-                    .mt(px(6.))
-                    .text_size(px(12.))
-                    .text_color(text_dim)
-                    .child(view.folia_mod_status.clone())
-                    .into_any_element(),
-            );
-        }
-    }
-    v_flex().w_full().children(children).into_any_element()
 }
 
 fn render_shop(
@@ -2685,7 +1809,7 @@ fn source_manager(
     col.into_any_element()
 }
 
-fn shop_grid(window: &Window) -> (usize, f32) {
+pub(crate) fn shop_grid(window: &Window) -> (usize, f32) {
     let content = crate::content_width(window);
     let inner = (content - 2. * crate::PAGE_PAD).max(0.);
     let cols = crate::columns(content, 260.);
@@ -2800,11 +1924,13 @@ fn beautify_shop_card(
         "stage" => if zh { "舞台" } else { "Stage" },
         _ => if zh { "美化" } else { "Beautify" },
     };
-    let clipped = if full_desc.chars().count() > 72 {
-        format!("{}…", full_desc.chars().take(72).collect::<String>())
-    } else {
-        full_desc.clone()
-    };
+    let description = expandable_desc(
+        full_desc.clone(),
+        format!("beautify:{}", pack.id),
+        view,
+        theme,
+        cx,
+    );
     let mut card = v_flex()
         .w(px(width))
         .flex_shrink_0()
@@ -2881,13 +2007,8 @@ fn beautify_shop_card(
         div()
             .w_full()
             .min_w_0()
-            .min_h(px(35.))
-            .line_clamp(2)
-            .overflow_hidden()
-            .line_height(relative(1.4))
-            .text_size(px(12.5))
-            .text_color(theme.muted_foreground)
-            .child(clipped),
+            .min_h(px(48.))
+            .child(description),
     )
     .child(
         h_flex()
@@ -3002,11 +2123,13 @@ fn stage_shop_card(
     let name = entry.name.clone();
     let author = if entry.author.is_empty() { "—".to_string() } else { entry.author.clone() };
     let full_desc = entry.description.clone();
-    let clipped = if full_desc.chars().count() > 72 {
-        format!("{}…", full_desc.chars().take(72).collect::<String>())
-    } else {
-        full_desc.clone()
-    };
+    let description = expandable_desc(
+        full_desc.clone(),
+        format!("folia-market:{}", entry.id),
+        view,
+        theme,
+        cx,
+    );
     let mut links: Vec<(String, String)> = Vec::new();
     if !entry.download_url.is_empty() {
         links.push((if zh { "下载地址".into() } else { "Download".into() }, entry.download_url.clone()));
@@ -3084,13 +2207,8 @@ fn stage_shop_card(
         div()
             .w_full()
             .min_w_0()
-            .min_h(px(35.))
-            .line_clamp(2)
-            .overflow_hidden()
-            .line_height(relative(1.4))
-            .text_size(px(12.5))
-            .text_color(theme.muted_foreground)
-            .child(clipped),
+            .min_h(px(48.))
+            .child(description),
     )
     .child(
         h_flex()
@@ -3240,6 +2358,16 @@ fn online_stage(view: &mut AppView, window: &mut Window, theme: &Theme, cx: &mut
         let (cols, card_w) = shop_grid(window);
         let dpi = window.scale_factor();
         let total = view.folia_market_items.len();
+        view.stage_shop_cols = cols.max(1);
+        // 首次加载或窗口很高时内容可能还没超出一屏，没有滚动事件可依赖；
+        // 这里补足到出现滚动条为止，保证用户不会卡在“看得见但滚不动”的状态。
+        if total > cols * view.stage_shop_rows.max(2)
+            && f32::from(view.page_scroll.max_offset().y) <= 0.
+            && view.page_scroll.bounds().size.height > px(0.)
+        {
+            view.stage_shop_rows = view.stage_shop_rows.saturating_add(2);
+            cx.notify();
+        }
         let limit = (cols * view.stage_shop_rows.max(2)).min(total);
         let installed_ids: std::collections::HashSet<String> =
             crate::folia_mods::installed_mods()
@@ -3262,19 +2390,17 @@ fn online_stage(view: &mut AppView, window: &mut Window, theme: &Theme, cx: &mut
                 h_flex()
                     .w_full()
                     .justify_center()
-                    .pt(px(4.))
+                    .pt(px(6.))
+                    .pb(px(4.))
                     .child(
-                        Button::new("stage-shop-more")
-                            .label(SharedString::from(if zh {
-                                format!("加载更多（还有 {remaining} 个）")
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(if zh {
+                                format!("继续向下滚动，自动加载更多（还有 {remaining} 个）")
                             } else {
-                                format!("Load more ({remaining} left)")
-                            }))
-                            .ghost()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.stage_shop_rows = view.stage_shop_rows.saturating_add(2);
-                                cx.notify();
-                            })),
+                                format!("Scroll down to load more automatically ({remaining} left)")
+                            }),
                     ),
             );
         }

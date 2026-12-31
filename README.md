@@ -66,6 +66,7 @@
 | [docs/FOLIA_STAGE.md](docs/FOLIA_STAGE.md) | Folia 重型舞台的嵌入架构、组件目录、兼容层、社区样式与已知边界 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 工作区 crate 划分、播放 / 插件 / 样式 / 舞台数据流 |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 构建环境、常用命令、调试变量、发布与打包流程 |
+| [docs/MAINTENANCE.md](docs/MAINTENANCE.md) | 重构 / 性能自检提示词、提交前检查清单与未来模块边界 |
 | [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md) | 上游项目、第三方组件、许可与红尘之音的独立贡献说明 |
 | [docs/CHANGELOG.md](docs/CHANGELOG.md) | 开发里程碑纪事（历史英文记录） |
 | [CONTRIBUTING.md](CONTRIBUTING.md) / [SECURITY.md](SECURITY.md) | 参与贡献与漏洞报告说明 |

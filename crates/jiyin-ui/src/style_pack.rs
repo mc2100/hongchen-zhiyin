@@ -340,6 +340,9 @@ fn extract_component_archive(src: &Path, id: &str) -> Result<PathBuf, String> {
     let result = (|| -> Result<(), String> {
         let file = std::fs::File::open(src).map_err(|e| format!("打开组件包失败: {e}"))?;
         let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("组件包不是有效 zip: {e}"))?;
+        if archive.len() > 6000 {
+            return Err("组件包文件数量异常".into());
+        }
         // Allow the manifest and runtime sitting at archive root or under one
         // top-level directory.
         let mut prefix = String::new();
@@ -350,6 +353,7 @@ fn extract_component_archive(src: &Path, id: &str) -> Result<PathBuf, String> {
                 break;
             }
         }
+        let mut extracted_total: u64 = 0;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let raw_name = entry.name().replace('\\', "/");
@@ -377,7 +381,14 @@ fn extract_component_archive(src: &Path, id: &str) -> Result<PathBuf, String> {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
                 let mut f = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+                const MAX_EXTRACTED: u64 = 512 * 1024 * 1024;
+                let remaining = MAX_EXTRACTED.saturating_sub(extracted_total);
+                let written = std::io::copy(&mut (&mut entry).take(remaining + 1), &mut f)
+                    .map_err(|e| e.to_string())?;
+                if written > remaining {
+                    return Err("组件包解压后过大".into());
+                }
+                extracted_total += written;
                 let _ = f.flush();
             }
         }
@@ -500,8 +511,23 @@ pub fn download_and_install(source: &str, id: &str) -> Result<String, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建插件目录: {e}"))?;
     let tmp = dir.join(format!("{id}.download.tmp"));
     let mut file = std::fs::File::create(&tmp).map_err(|e| format!("写入失败: {e}"))?;
-    std::io::copy(&mut resp.into_reader(), &mut file).map_err(|e| format!("下载写入失败: {e}"))?;
+    const MAX_PACK_DOWNLOAD: u64 = 160 * 1024 * 1024;
+    let copy_result = std::io::copy(
+        &mut resp.into_reader().take(MAX_PACK_DOWNLOAD + 1),
+        &mut file,
+    );
     drop(file);
+    let written = match copy_result {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("下载写入失败: {e}"));
+        }
+    };
+    if written > MAX_PACK_DOWNLOAD {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("插件包体积异常（超过 160 MB 上限）".into());
+    }
     let real = match read_pack_id(&tmp) {
         Ok(real) => real,
         Err(e) => {

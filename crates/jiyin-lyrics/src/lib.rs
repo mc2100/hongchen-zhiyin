@@ -2,6 +2,7 @@
 //! with nothing sung. This is a translation of MyGo Music's
 //! `internal/lyrics`, including its quirks, so the stage animates the same.
 
+pub mod enrich;
 use jiyin_core::{LyricLine, Lyrics};
 use std::time::Duration;
 

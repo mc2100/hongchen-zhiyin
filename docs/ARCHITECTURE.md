@@ -8,9 +8,9 @@
 | --- | --- |
 | `jiyin-core` | 音乐领域模型（`Track`、`Playlist`、`AlbumPage`、`Lyrics`、`Stream` 等）、`Source` trait、设置项与权限类型 |
 | `jiyin-plugin` | 音源插件：`plugin.json` 清单解析、QuickJS 运行时、TypeScript 类型剥离、`.jplug` 原生解释器、GitHub / zip 安装与社区索引 |
-| `jiyin-player` | 播放队列、解码输出、缓存、淡入淡出、真实音频频谱采样与遥测 |
+| `jiyin-player` | 播放队列、解码输出、缓存、淡入淡出、真实音频频谱采样与遥测；`AudioEffect` / `EffectChain` 音效扩展点 |
 | `jiyin-local` | 本地文件音源（标签、封面、同名 LRC） |
-| `jiyin-lyrics` | LRC 解析、逐行与逐字时间轴 |
+| `jiyin-lyrics` | LRC 解析、逐行与逐字时间轴；`enrich` 模块预留翻译（`Translator`）与注音（`Phoneticizer`）provider 接口 |
 | `jiyin-speech` | 播客字幕接口（预留 / 本地转写能力） |
 | `jiyin-platform` | Windows 平台层：无边框窗口、托盘、媒体键、单实例、协议注册、WebView2 宿主与子窗口 Z 序 |
 | `jiyin-ui` | GPUI 界面与状态：主视图、Now Playing、设置、插件管理、悬浮歌词、主题、轻量 / 重型舞台、样式包、Folia 兼容层 |
@@ -86,3 +86,19 @@ jiyin-app/main.rs
 - 频谱与播放遥测按变化或低频下发，不逐帧序列化完整状态。
 - 滚动区域固定外层圆角，内层独立滚动，全局预留滚动条槽避免遮挡内容。
 - 资源路径解析与下载缓存集中管理；WebView2 缓存可删除重建。
+- 舞台社区等长卡片列表按行增量渲染，滚动接近底部自动追加，不一次性布局全部卡片。
+- 高频路径避免磁盘与网络等待：舞台自定义背景元数据短 TTL 缓存，安装的 Folia 样式列表缓存并在安装/卸载/启停时失效。
+- 插件下载限制体积、解压校验文件数与总展开大小，失败清理临时文件，避免磁盘泄漏与异常包拖垮主进程。
+
+## 7. 未来模块的扩展边界
+
+项目当前不实现翻译注音、音效与可替换播放内核，但边界已经固定，后续模块不需要改动界面状态机：
+
+| 未来能力 | 预留接口 | 接入位置 |
+| --- | --- | --- |
+| 翻译 | `jiyin_lyrics::enrich::Translator` | 在 `jiyin_lyrics::enrich::apply_translation` 中按行写入 `Line::translation`，只改文本，不改时间轴；悬浮歌词 / 舞台的译文几何与颜色管线保持不变 |
+| 注音 | `jiyin_lyrics::enrich::Phoneticizer` + `PhoneticToken` | 返回与原文对齐的 `text/reading` 片段，供悬浮歌词逐字 ruby 和整行注音共用同一套逐字几何算法 |
+| 音效 | `jiyin_player::AudioEffect` / `EffectChain` | 解码器之后、输出之前的有序采样处理链；实时路径不得阻塞；切换歌曲时调用 `reset()` |
+| 播放内核 / 解码器替换 | `jiyin_player::Player` + `Snapshot` 对外 API，`jiyin_core::Source` 音源接口 | UI、插件与 MCP 只依赖公开 API；`engine.rs` 是唯一直接依赖 rodio 解码/输出的模块，替换内核时保持 `Player` 命令语义、错误与跳曲行为不变 |
+
+内置实现保持轻量、离线优先：翻译与注音 provider、音效处理器和重型舞台组件一样按需启用，未挂载时不加载词典、不占用 CPU、不增加常驻内存。

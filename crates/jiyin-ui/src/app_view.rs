@@ -526,8 +526,12 @@ pub struct AppView {
     pub(crate) folia_market_loading: bool,
     pub(crate) folia_market_error: String,
     /// Number of card rows the stage market renders at once; grows two rows
-    /// per "Load more" so a scroll never lays out hundreds of off-screen cards.
+    /// as the page nears its bottom so a scroll never lays out hundreds of
+    /// off-screen cards.
     pub(crate) stage_shop_rows: usize,
+    /// Columns currently used by the stage market grid (updated at draw time)
+    /// so auto-loading can tell how many items are already rendered.
+    pub(crate) stage_shop_cols: usize,
     pub(crate) folia_mod_busy: Option<String>,
     pub(crate) folia_mod_status: String,
     /// 描述文字默认两行收拢；这里记录当前展开的卡片 key。
@@ -1163,6 +1167,7 @@ impl AppView {
                         view.scroll_edges = edges;
                         cx.notify();
                     }
+                    view.maybe_load_more_stage(cx);
                     view.animate_edges(cx);
                     let bars_active = view.row_bars.active() || view.daily_bars.active();
                     let now_playing = view.now_playing;
@@ -1668,6 +1673,7 @@ impl AppView {
             folia_market_loading: false,
             folia_market_error: String::new(),
             stage_shop_rows: 2,
+            stage_shop_cols: 4,
             folia_mod_busy: None,
             folia_mod_status: String::new(),
             desc_expanded: None,
@@ -5923,6 +5929,37 @@ impl AppView {
         } else {
             cx.notify();
         }
+    }
+
+    /// 舞台社区列表接近底部时自动追加两排卡片，避免一次性布局全部卡片造成
+    /// 卡顿，也无需用户手动点“加载更多”。滚动事件和低频 ticker 都会调用，
+    /// 因此鼠标滚轮、滚动条拖动以及窗口缩放都能触发。
+    pub(crate) fn maybe_load_more_stage(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.route != Route::Plugins || self.plugins_tab != 3 {
+            return false;
+        }
+        let total = self.folia_market_items.len();
+        if total == 0 {
+            return false;
+        }
+        let cols = self.stage_shop_cols.max(1);
+        let limit = (cols * self.stage_shop_rows.max(2)).min(total);
+        if limit >= total {
+            return false;
+        }
+        let offset = -f32::from(self.page_scroll.offset().y);
+        let max = f32::from(self.page_scroll.max_offset().y);
+        // 内容尚未超出一屏时没有滚动条，直接补两排，直到出现滚动或加载完。
+        if max <= 0. || max - offset <= 320. {
+            self.stage_shop_rows = self.stage_shop_rows.saturating_add(2);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn on_page_scrolled(&mut self, _window: &Window, cx: &mut Context<Self>) {
+        self.maybe_load_more_stage(cx);
     }
 
     /// 插件页页签：0 已安装、1 音源、2 美化、3 舞台、4 音效（暂未开放）。

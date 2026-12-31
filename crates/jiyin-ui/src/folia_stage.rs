@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 pub enum FoliaAction {
@@ -942,6 +942,26 @@ fn percent_decode(input: &str) -> String {
 /// Cheap change key: rebuilding config (with all lyric lines and words) only
 /// happens when the track, lyric set, rendering settings, language or hue
 /// actually changes. The clock/audio stream runs independently at ~60 ms.
+/// Cached size of the listener's custom stage background. `config_key` runs on
+/// every ticker frame; hitting the filesystem each frame is wasteful, while a
+/// short TTL still notices a picture being replaced.
+fn cached_custom_bg_len(path: &str) -> u64 {
+    if path.is_empty() {
+        return 0;
+    }
+    static CACHE: std::sync::OnceLock<Mutex<Option<(String, u64, Instant)>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_path, len, checked)) = guard.as_ref() {
+        if cached_path == path && checked.elapsed() < Duration::from_secs(2) {
+            return *len;
+        }
+    }
+    let len = std::fs::metadata(path).ok().map(|m| m.len()).unwrap_or(0);
+    *guard = Some((path.to_string(), len, Instant::now()));
+    len
+}
+
 pub fn config_key(
     snapshot: &jiyin_player::Snapshot,
     settings: &crate::settings::Settings,
@@ -953,10 +973,7 @@ pub fn config_key(
     let lyrics_ptr = snapshot.lyrics.as_ref().map(|l| std::sync::Arc::as_ptr(l) as usize).unwrap_or(0);
     let cover = snapshot.track.as_ref().and_then(|t| t.album.image_url.as_deref()).unwrap_or("");
     let hue = (accent_hue.rem_euclid(360.0) * 10.0).round() as i32;
-    let bg_meta = std::fs::metadata(f.heavy_stage_bg_custom.trim())
-        .ok()
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let bg_meta = cached_custom_bg_len(f.heavy_stage_bg_custom.trim());
     format!(
         "{track}|{lyrics_ptr}|{cover}|{hue}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}",
         zh as u8,

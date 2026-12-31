@@ -10,12 +10,14 @@
 
 mod ahead;
 mod download;
+mod effect;
 mod engine;
 mod fade;
 mod queue;
 mod spectrum;
 
 pub use download::{download_song, Cache};
+pub use effect::{AudioEffect, EffectChain};
 pub use queue::Repeat;
 pub use spectrum::BANDS;
 

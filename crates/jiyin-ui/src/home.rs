@@ -335,7 +335,7 @@ pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>
         None => {}
     }
     let (pad_x, bottom_pad) = page_insets(&view.route);
-    scroll_page(children, &view.page_scroll, pad_x, bottom_pad)
+    scroll_page(children, &view.page_scroll, pad_x, bottom_pad, cx)
 }
 
 /// The horizontal padding and the room left under the content, as the page
@@ -356,6 +356,7 @@ fn scroll_page(
     handle: &ScrollHandle,
     pad_x: f32,
     bottom_pad: f32,
+    cx: &mut Context<AppView>,
 ) -> AnyElement {
     let scroller = v_flex()
         .id("page-scroll")
@@ -370,6 +371,9 @@ fn scroll_page(
         .pb(px(bottom_pad))
         .children(children)
         .track_scroll(handle)
+        .on_scroll(cx.listener(|view, _: &ScrollEvent, window, cx| {
+            view.on_page_scrolled(window, cx)
+        }))
         .overflow_y_scroll();
     div()
         .relative()
