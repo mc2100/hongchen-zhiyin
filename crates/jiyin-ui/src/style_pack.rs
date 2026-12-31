@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 
 /// 默认在线索引地址：随项目仓库发布的 `style-packs/` 目录（含 `index.json`
 /// 与各 `.jpack` 文件）。可在设置里改成本地镜像或自建社区地址。
-pub const DEFAULT_SOURCE: &str = "https://cdn.jsdelivr.net/gh/mc2100/hongchen-zhiyin@main/style-packs";
+pub const DEFAULT_SOURCE: &str = "https://gcore.jsdelivr.net/gh/mc2100/hongchen-zhiyin@main/style-packs";
 
 #[derive(Clone, Copy, Debug)]
 pub struct PackInfo {

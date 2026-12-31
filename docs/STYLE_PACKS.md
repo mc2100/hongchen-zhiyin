@@ -110,7 +110,7 @@ style-packs/
 默认下载源：
 
 ```text
-https://cdn.jsdelivr.net/gh/mc2100/hongchen-zhiyin@main/style-packs
+https://gcore.jsdelivr.net/gh/mc2100/hongchen-zhiyin@main/style-packs
 ```
 
 应用会依次尝试：
