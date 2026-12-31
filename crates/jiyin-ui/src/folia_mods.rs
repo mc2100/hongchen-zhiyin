@@ -8,9 +8,10 @@
 //! client entry and registers the visualizer modes with the real renderer.
 
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const MARKET_ORIGIN: &str = "https://folium-compound.cielaniska.top";
 
@@ -100,26 +101,32 @@ fn valid_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
+fn write_cache_atomic(path: &std::path::Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    if std::fs::write(&tmp, content).is_ok() {
+        let _ = std::fs::remove_file(path);
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// Fetches the live Folium market catalog, falling back to the last cached
 /// copy when offline. Only community style (visualizer) mods are returned.
 pub fn fetch_catalog() -> Result<Vec<MarketEntry>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(20))
-        .build();
     let url = format!("{MARKET_ORIGIN}/catalog.json");
-    match agent.get(&url).call() {
-        Ok(resp) => {
-            let text = resp.into_string().map_err(|e| format!("读取插件市场目录失败: {e}"))?;
-            parse_catalog(&text).map(|items| {
-                if let Some(parent) = cache_file().parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                if let Ok(saved) = serde_json::to_string(&items) {
-                    let _ = std::fs::write(cache_file(), saved);
-                }
-                items
-            })
-        }
+    match jiyin_net::get_text(&url, std::time::Duration::from_secs(20), 8 * 1024 * 1024) {
+        Ok(text) => parse_catalog(&text).map(|items| {
+            if let Ok(saved) = serde_json::to_string(&items) {
+                write_cache_atomic(&cache_file(), &saved);
+            }
+            items
+        }),
         Err(err) => {
             if let Ok(saved) = std::fs::read_to_string(cache_file()) {
                 if let Ok(items) = serde_json::from_str::<Vec<MarketEntry>>(&saved) {
@@ -162,22 +169,43 @@ fn github_raw_catalog(source: &str) -> Option<String> {
     Some(format!("https://raw.githubusercontent.com/{owner}/{repo}/HEAD/catalog.json"))
 }
 
+fn custom_catalog_cache(url: &str) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    crate::style_pack::install_dir().join(format!("folia-mods-catalog-{:016x}.json", hasher.finish()))
+}
+
 fn fetch_catalog_url(url: &str) -> Result<Vec<MarketEntry>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(20))
-        .build();
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|err| format!("{url}: {err}"))?;
-    let text = resp
-        .into_string()
-        .map_err(|e| format!("{url}: 读取失败 {e}"))?;
-    parse_catalog_with_base(&text, &source_base(url))
+    let timeout = std::time::Duration::from_secs(20);
+    let max = 8 * 1024 * 1024;
+    let fetched = if url.contains("github.com/") || url.contains("githubusercontent.com/") {
+        jiyin_net::get_github_text(url, timeout, max).map_err(|err| format!("{url}: {err}"))
+    } else {
+        jiyin_net::get_text(url, timeout, max).map_err(|err| format!("{url}: {err}"))
+    };
+    match fetched {
+        Ok(text) => {
+            let items = parse_catalog_with_base(&text, &source_base(url))?;
+            if let Ok(saved) = serde_json::to_string(&items) {
+                write_cache_atomic(&custom_catalog_cache(url), &saved);
+            }
+            Ok(items)
+        }
+        Err(err) => {
+            if let Ok(saved) = std::fs::read_to_string(custom_catalog_cache(url)) {
+                if let Ok(items) = serde_json::from_str::<Vec<MarketEntry>>(&saved) {
+                    return Ok(items);
+                }
+            }
+            Err(err)
+        }
+    }
 }
 
 /// Fetches the built-in Folia catalog plus every custom stage community link.
-/// Returns merged entries and human-readable warnings for failed sources.
+/// Custom sources are fetched in parallel and cached per URL so one slow or
+/// offline community never blocks the others or loses its last known list.
 pub fn fetch_catalog_sources(custom: &[String]) -> (Vec<MarketEntry>, Vec<String>) {
     let mut items = Vec::new();
     let mut warnings = Vec::new();
@@ -185,20 +213,35 @@ pub fn fetch_catalog_sources(custom: &[String]) -> (Vec<MarketEntry>, Vec<String
         Ok(list) => items.extend(list),
         Err(err) => warnings.push(err),
     }
+    let mut unique: Vec<String> = Vec::new();
     for source in custom {
         let source = source.trim();
-        if source.is_empty() {
-            continue;
+        if !source.is_empty() && !unique.iter().any(|s| s == source) {
+            unique.push(source.to_string());
         }
-        let url = if source.contains("github.com/") {
-            match github_raw_catalog(source) {
-                Some(raw) => raw,
-                None => source.to_string(),
-            }
-        } else {
-            source.to_string()
-        };
-        match fetch_catalog_url(&url) {
+    }
+    let fetched: Vec<(String, Result<Vec<MarketEntry>, String>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = unique
+            .into_iter()
+            .map(|source| {
+                scope.spawn(move || {
+                    let url = if source.contains("github.com/") {
+                        github_raw_catalog(&source).unwrap_or_else(|| source.clone())
+                    } else {
+                        source.clone()
+                    };
+                    let result = fetch_catalog_url(&url);
+                    (source, result)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
+    for (source, result) in fetched {
+        match result {
             Ok(list) => {
                 for entry in list {
                     if !items.iter().any(|m| m.id == entry.id) {
@@ -281,10 +324,24 @@ fn absolute_url_with_base(path: &str, base: &str) -> String {
     }
 }
 
-fn disabled_ids() -> std::collections::HashSet<String> {
-    std::fs::read_to_string(disabled_file())
+fn disabled_cache() -> &'static Mutex<Option<HashSet<String>>> {
+    static CACHE: OnceLock<Mutex<Option<HashSet<String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn disabled_ids() -> HashSet<String> {
+    {
+        let guard = disabled_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(set) = guard.as_ref() {
+            return set.clone();
+        }
+    }
+    let set: HashSet<String> = std::fs::read_to_string(disabled_file())
         .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let mut guard = disabled_cache().lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(set.clone());
+    set
 }
 
 pub fn is_enabled(id: &str) -> bool {
@@ -299,10 +356,12 @@ pub fn set_enabled(id: &str, enabled: bool) {
     } else {
         set.insert(id.to_string());
     }
-    let mut lines: Vec<String> = set.into_iter().collect();
+    let mut lines: Vec<&String> = set.iter().collect();
     lines.sort();
-    let _ = std::fs::write(disabled_file(), lines.join("\n"));
-    invalidate_installed_cache();
+    let text = lines.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n");
+    write_cache_atomic(&disabled_file(), &text);
+    *disabled_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
+    *installed_mods_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Installed mod ids (fast directory scan, no JSON parsing).
@@ -330,9 +389,25 @@ pub fn is_installed(id: &str) -> bool {
     valid_id(id) && mods_dir().join(id).join("mod.json").is_file()
 }
 
-fn manifest_value(id: &str) -> Option<serde_json::Value> {
+fn manifest_cache() -> &'static Mutex<HashMap<String, Arc<serde_json::Value>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<serde_json::Value>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn manifest_value(id: &str) -> Option<Arc<serde_json::Value>> {
+    {
+        let guard = manifest_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(value) = guard.get(id) {
+            return Some(value.clone());
+        }
+    }
     let text = std::fs::read_to_string(mods_dir().join(id).join("mod.json")).ok()?;
-    serde_json::from_str(&text).ok()
+    let value = Arc::new(serde_json::from_str::<serde_json::Value>(&text).ok()?);
+    let mut guard = manifest_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() < 256 {
+        guard.insert(id.to_string(), value.clone());
+    }
+    Some(value)
 }
 
 fn installed_mods_cache() -> &'static Mutex<Option<Vec<InstalledMod>>> {
@@ -343,9 +418,8 @@ fn installed_mods_cache() -> &'static Mutex<Option<Vec<InstalledMod>>> {
 /// Drops the cached installed-mod list so the next read rescans disk. Called
 /// after every install / uninstall / enable change.
 pub fn invalidate_installed_cache() {
-    if let Ok(mut guard) = installed_mods_cache().lock() {
-        *guard = None;
-    }
+    *installed_mods_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    manifest_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 fn installed_mods_uncached() -> Vec<InstalledMod> {
@@ -389,18 +463,15 @@ pub fn install(entry: &MarketEntry) -> Result<String, String> {
     if !valid_id(&entry.id) {
         return Err("无效的插件 ID".into());
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(180))
-        .build();
-    let resp = agent
-        .get(&entry.download_url)
-        .call()
-        .map_err(|e| format!("下载失败: {e}"))?;
-    let mut bytes = Vec::new();
-    resp.into_reader()
-        .take(160 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("读取下载内容失败: {e}"))?;
+    let bytes = jiyin_net::get_github_bytes(
+        &entry.download_url,
+        std::time::Duration::from_secs(180),
+        160 * 1024 * 1024,
+    )
+    .map_err(|e| format!("下载失败: {e}"))?;
+    if bytes.is_empty() {
+        return Err("下载失败: 插件包为空".into());
+    }
     if entry.size > 0 && bytes.len() as u64 != entry.size {
         return Err(format!("插件包大小不匹配（{} != {}）", bytes.len(), entry.size));
     }
@@ -441,6 +512,7 @@ pub fn install(entry: &MarketEntry) -> Result<String, String> {
     if had_target {
         let _ = std::fs::remove_dir_all(&backup);
     }
+    invalidate_installed_cache();
     set_enabled(&entry.id, true);
     Ok(entry.id.clone())
 }

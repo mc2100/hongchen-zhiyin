@@ -4,68 +4,9 @@
 use serde::Deserialize;
 use std::time::Duration;
 
-/// Where GitHub downloads go, as the listener chose in the settings: empty
-/// tries built-in mirrors first and falls back to GitHub, `direct` uses GitHub
-/// only, and anything else is a mirror prefix put in front of the address.
-static GITHUB_MIRROR: std::sync::OnceLock<std::sync::RwLock<String>> =
-    std::sync::OnceLock::new();
-
-/// Sets the GitHub download channel.
-pub fn set_github_mirror(mode: String) {
-    let lock = GITHUB_MIRROR.get_or_init(|| std::sync::RwLock::new(String::new()));
-    if let Ok(mut current) = lock.write() {
-        *current = mode.trim().to_string();
-    }
-}
-
-/// The channel in force.
-pub fn github_mirror() -> String {
-    GITHUB_MIRROR
-        .get()
-        .and_then(|lock| lock.read().ok().map(|value| value.clone()))
-        .unwrap_or_default()
-}
-
-/// Mirrors tried before GitHub itself when the channel is automatic. They
-/// proxy GitHub's own addresses, so no credentials are ever sent to them.
-/// Ordered by measured download speed on a mainland connection; the old
-/// ghfast.top no longer resolves and is left out.
-const BUILTIN_MIRRORS: [&str; 3] = [
-    "https://gh-proxy.org/",
-    "https://gh-proxy.com/",
-    "https://ghproxy.net/",
-];
-
-/// The addresses to try for a GitHub download at `url`, in order: the
-/// listener's mirror or the built-in ones first, then GitHub itself, as the
-/// channel chooses. A URL that is not GitHub's is returned unchanged.
-pub fn github_download_urls(url: &str) -> Vec<String> {
-    if !url.contains("github.com/") && !url.contains("githubusercontent.com/") {
-        return vec![url.to_string()];
-    }
-    let mode = github_mirror();
-    let mut urls: Vec<String> = Vec::new();
-    let mut push = |candidate: String| {
-        if !urls.contains(&candidate) {
-            urls.push(candidate);
-        }
-    };
-    match mode.as_str() {
-        "direct" => push(url.to_string()),
-        "" => {
-            for mirror in BUILTIN_MIRRORS {
-                push(format!("{mirror}{url}"));
-            }
-            push(url.to_string());
-        }
-        prefix => {
-            let prefix = prefix.trim_end_matches('/');
-            push(format!("{prefix}/{url}"));
-            push(url.to_string());
-        }
-    }
-    urls
-}
+// All GitHub channels (mirror list, user setting, shared keep-alive agent)
+// live in `jiyin-net`; keep re-exports so existing plugin API callers work.
+pub use jiyin_net::{github_download_urls, github_mirror, set_github_mirror};
 
 /// The topic on GitHub that the README asks plugins to have.
 pub const TOPIC: &str = "mygo-music-plugin";
@@ -100,7 +41,8 @@ pub struct CommunityPage {
 /// Lists the plugins on GitHub that `query` finds, by their names and what they
 /// say of themselves, or all of them without one: the most starred first, as
 /// the website does.
-pub fn community(query: &str, page: i64) -> Result<CommunityPage, String> {
+/// Shared GitHub Search path for typed community search and user links.
+fn search_github(raw_query: &str, page: i64) -> Result<CommunityPage, String> {
     #[derive(Deserialize)]
     struct Answer {
         #[serde(default)]
@@ -127,12 +69,9 @@ pub fn community(query: &str, page: i64) -> Result<CommunityPage, String> {
     }
 
     let page = page.max(1);
-    let q = format!("{} topic:{} archived:false", query.trim(), TOPIC)
-        .trim()
-        .to_string();
     let url = format!(
         "https://api.github.com/search/repositories?q={}&sort=stars&per_page={COMMUNITY_PER_PAGE}&page={page}",
-        urlencode(&q)
+        urlencode(raw_query.trim())
     );
     let answer: Answer = github_json(&url)?;
     let listings: Vec<Listing> = answer
@@ -152,60 +91,21 @@ pub fn community(query: &str, page: i64) -> Result<CommunityPage, String> {
     let more = listings.len() == COMMUNITY_PER_PAGE
         && seen < answer.total_count.min(COMMUNITY_LIMIT as i64) as usize;
     Ok(CommunityPage { listings, more })
+}
+
+/// Lists the plugins on GitHub that `query` finds, by their names and what they
+/// say of themselves, or all of them without one: the most starred first, as
+/// the website does.
+pub fn community(query: &str, page: i64) -> Result<CommunityPage, String> {
+    let q = format!("{} topic:{} archived:false", query.trim(), TOPIC);
+    search_github(&q, page)
 }
 
 /// Runs a raw GitHub repository search query (`topic:x`, `owner`, keywords…).
 pub fn search_listings(search_query: &str, page: i64) -> Result<CommunityPage, String> {
-    #[derive(Deserialize)]
-    struct Answer {
-        #[serde(default)]
-        total_count: i64,
-        #[serde(default)]
-        items: Vec<Item>,
-    }
-    #[derive(Deserialize)]
-    struct Item {
-        full_name: String,
-        name: String,
-        #[serde(default)]
-        description: Option<String>,
-        html_url: String,
-        #[serde(default)]
-        stargazers_count: i64,
-        owner: Owner,
-    }
-    #[derive(Deserialize)]
-    struct Owner {
-        login: String,
-        #[serde(default)]
-        avatar_url: String,
-    }
-    let page = page.max(1);
-    let url = format!(
-        "https://api.github.com/search/repositories?q={}&sort=stars&per_page={COMMUNITY_PER_PAGE}&page={page}",
-        urlencode(search_query.trim())
-    );
-    let answer: Answer = github_json(&url)?;
-    let listings: Vec<Listing> = answer
-        .items
-        .into_iter()
-        .map(|r| Listing {
-            repo: r.full_name,
-            name: short_name(&r.name),
-            owner: r.owner.login,
-            avatar: r.owner.avatar_url,
-            description: r.description.unwrap_or_default(),
-            url: r.html_url,
-            stars: r.stargazers_count,
-        })
-        .collect();
-    let seen = page as usize * COMMUNITY_PER_PAGE;
-    let more = listings.len() == COMMUNITY_PER_PAGE
-        && seen < answer.total_count.min(COMMUNITY_LIMIT as i64) as usize;
-    Ok(CommunityPage { listings, more })
+    search_github(search_query, page)
 }
 
-/// One public GitHub repository as a community listing.
 pub fn repo_listing(repo: &str) -> Result<Listing, String> {
     #[derive(Deserialize)]
     struct Repo {
@@ -368,13 +268,8 @@ fn github_source_listing(source: &str) -> Option<Result<CommunityPage, String>> 
 }
 
 fn generic_source_listing(source: &str) -> Result<CommunityPage, String> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).user_agent("jiyin").build();
-    let text = agent
-        .get(source)
-        .call()
-        .map_err(|e| format!("访问失败: {e}"))?
-        .into_string()
-        .map_err(|e| format!("读取失败: {e}"))?;
+    let text = jiyin_net::get_text(source, Duration::from_secs(20), 4 * 1024 * 1024)
+        .map_err(|e| format!("访问失败: {e}"))?;
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("不是有效的 JSON: {e}"))?;
     let array = value
         .get("plugins")
@@ -438,53 +333,31 @@ pub fn short_name(name: &str) -> String {
 }
 
 fn urlencode(text: &str) -> String {
-    let mut out = String::new();
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len() * 2);
     for byte in text.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(byte as char)
             }
-            _ => out.push_str(&format!("%{byte:02X}")),
+            _ => {
+                out.push('%');
+                out.push(HEX[(byte >> 4) as usize] as char);
+                out.push(HEX[(byte & 0x0f) as usize] as char);
+            }
         }
     }
     out
 }
 
 fn github_json<T: for<'de> Deserialize<'de>>(url: &str) -> Result<T, String> {
-    let mut request = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(60))
-        .user_agent("jiyin")
-        .build()
-        .get(url)
-        .set("Accept", "application/vnd.github+json");
-    if let Some(token) = github_token() {
-        request = request.set("Authorization", &format!("Bearer {token}"));
-    }
-    let response = request.call();
-    let response = match response {
-        Ok(r) => r,
-        Err(ureq::Error::Status(status, r)) => {
-            return Err(format!("GitHub answered {status}: {}", r.status_text()))
-        }
-        Err(err) => return Err(format!("GitHub is unreachable: {err}")),
-    };
-    response
-        .into_json()
-        .map_err(|err| format!("GitHub's answer isn't what it should be: {err}"))
+    jiyin_net::github_api_json(url, Duration::from_secs(60)).map_err(|err| err.to_string())
 }
 
 /// The listener's own token for GitHub, if they have one, which allows more
 /// requests an hour.
 pub fn github_token() -> Option<String> {
-    let token = std::env::var("GITHUB_TOKEN")
-        .or_else(|_| std::env::var("GH_TOKEN"))
-        .unwrap_or_default();
-    let token = token.trim();
-    if token.is_empty() {
-        None
-    } else {
-        Some(token.to_string())
-    }
+    jiyin_net::github_token()
 }
 
 #[cfg(test)]

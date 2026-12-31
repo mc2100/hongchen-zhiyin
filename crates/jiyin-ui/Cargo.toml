@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 gpui-kit = { path = "../../vendor/gpui-kit/crates/kit", default-features = false, features = ["gpui-fast", "component", "assets"] }
 jiyin-core.workspace = true
+jiyin-net.workspace = true
 raw-window-handle = "0.6"
 jiyin-player.workspace = true
 jiyin-platform.workspace = true

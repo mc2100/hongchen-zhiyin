@@ -5,6 +5,7 @@ exclude = ["vendor/gpui-kit", "gpui-kit-main", "cpui-dev", "mygo-music-main"]
 default-members = [
     "crates/jiyin-core",
     "crates/jiyin-lyrics",
+    "crates/jiyin-net",
     "crates/jiyin-plugin",
     "crates/jiyin-player",
     "crates/jiyin-local",
@@ -14,6 +15,7 @@ default-members = [
 members = [
     "crates/jiyin-core",
     "crates/jiyin-lyrics",
+    "crates/jiyin-net",
     "crates/jiyin-plugin",
     "crates/jiyin-player",
     "crates/jiyin-local",
@@ -34,6 +36,7 @@ publish = false
 [workspace.dependencies]
 jiyin-core = { path = "crates/jiyin-core" }
 jiyin-lyrics = { path = "crates/jiyin-lyrics" }
+jiyin-net = { path = "crates/jiyin-net" }
 jiyin-plugin = { path = "crates/jiyin-plugin" }
 jiyin-player = { path = "crates/jiyin-player" }
 jiyin-local = { path = "crates/jiyin-local" }

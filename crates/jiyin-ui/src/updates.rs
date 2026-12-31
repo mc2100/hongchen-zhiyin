@@ -42,18 +42,9 @@ struct ApiAsset {
 /// Looks for a newer version than `current`, answering it when there is one.
 /// No newer release answers none; what went wrong says why.
 pub(crate) fn check(current: &str) -> Result<Option<Release>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(20))
-        .user_agent("jiyin")
-        .build();
-    let response = agent
-        .get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|error| format!("GitHub: {error}"))?;
-    let release: ApiRelease = response
-        .into_json()
-        .map_err(|error| format!("GitHub: {error}"))?;
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let release: ApiRelease =
+        jiyin_net::github_api_json(&url, Duration::from_secs(20)).map_err(|e| format!("GitHub: {e}"))?;
     let version = release
         .tag_name
         .trim()
@@ -115,14 +106,13 @@ pub(crate) fn download(release: &Release, dir: &Path) -> Result<PathBuf, String>
         .collect();
     let part = dir.join(format!("{name}.part"));
     let target = dir.join(&name);
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout(Duration::from_secs(600))
-        .user_agent("jiyin")
-        .build();
     let mut failure = String::new();
     for candidate in jiyin_plugin::github_download_urls(url) {
-        let response = match agent.get(&candidate).call() {
+        let response = match jiyin_net::agent()
+            .get(&candidate)
+            .timeout(Duration::from_secs(600))
+            .call()
+        {
             Ok(response) => response,
             Err(ureq::Error::Status(status, _)) => {
                 failure = format!("the download failed: GitHub answered {status}");
@@ -147,9 +137,15 @@ pub(crate) fn download(release: &Release, dir: &Path) -> Result<PathBuf, String>
             Ok(_) => {
                 let flush = std::fs::OpenOptions::new().write(true).open(&part).and_then(|mut f| f.flush());
                 if let Err(error) = flush {
+                    let _ = std::fs::remove_file(&part);
                     return Err(error.to_string());
                 }
-                return std::fs::rename(&part, &target).map(|_| target).map_err(|error| error.to_string());
+                // Windows rename cannot overwrite a previous installer.
+                let _ = std::fs::remove_file(&target);
+                return std::fs::rename(&part, &target).map(|_| target).map_err(|error| {
+                    let _ = std::fs::remove_file(&part);
+                    error.to_string()
+                });
             }
             Err(error) => {
                 failure = format!("the download failed: {error}");

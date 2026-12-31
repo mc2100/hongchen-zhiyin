@@ -3819,6 +3819,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiyin-net"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "jiyin-platform"
 version = "0.1.0"
 dependencies = [
@@ -3848,6 +3857,7 @@ dependencies = [
  "aes 0.8.4",
  "hex",
  "jiyin-core",
+ "jiyin-net",
  "md-5 0.10.6",
  "regex",
  "rquickjs",
@@ -3886,6 +3896,7 @@ dependencies = [
  "image",
  "jiyin-core",
  "jiyin-lyrics",
+ "jiyin-net",
  "jiyin-platform",
  "jiyin-player",
  "jiyin-plugin",

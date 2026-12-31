@@ -259,51 +259,25 @@ pub fn install_zip(zip: &Path, plugins_dir: &Path) -> Result<Installed, InstallE
 /// default branch when it has no release, as `install_repo` would install it.
 pub fn latest_version(repo: &str) -> Result<String, InstallError> {
     let repo = parse_repo(repo)?;
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(20))
-        .user_agent("jiyin")
-        .build();
-    let token = crate::community::github_token();
-    let mut request = agent
-        .get(&format!("https://api.github.com/repos/{repo}/releases/latest"))
-        .set("Accept", "application/vnd.github+json");
-    if let Some(token) = &token {
-        request = request.set("Authorization", &format!("Bearer {token}"));
-    }
-    match request.call() {
-        Ok(release) => {
-            #[derive(Deserialize)]
-            struct Release {
-                tag_name: String,
-            }
-            let release: Release = release
-                .into_json()
-                .map_err(|e| InstallError::Message(format!("GitHub's answer: {e}")))?;
-            Ok(release.tag_name)
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    match jiyin_net::github_api_json::<serde_json::Value>(&url, Duration::from_secs(20)) {
+        Ok(release) => release
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| InstallError::Message("GitHub's answer: missing tag_name".into())),
+        Err(err) if err.is_not_found() => {
+            let body = jiyin_net::github_api_json::<serde_json::Value>(
+                &format!("https://api.github.com/repos/{repo}"),
+                Duration::from_secs(20),
+            )
+            .map_err(|_| InstallError::Message("no such public repository on GitHub".into()))?;
+            body.get("default_branch")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| InstallError::Message("GitHub's answer: missing default_branch".into()))
         }
-        Err(ureq::Error::Status(404, _)) => {
-            let mut request = agent
-                .get(&format!("https://api.github.com/repos/{repo}"))
-                .set("Accept", "application/vnd.github+json");
-            if let Some(token) = &token {
-                request = request.set("Authorization", &format!("Bearer {token}"));
-            }
-            let body = request
-                .call()
-                .map_err(|_| InstallError::Message("no such public repository on GitHub".into()))?;
-            #[derive(Deserialize)]
-            struct Repo {
-                default_branch: String,
-            }
-            let repo_info: Repo = body
-                .into_json()
-                .map_err(|e| InstallError::Message(format!("GitHub's answer: {e}")))?;
-            Ok(repo_info.default_branch)
-        }
-        Err(ureq::Error::Status(status, _)) => {
-            Err(InstallError::Message(format!("GitHub answered {status}")))
-        }
-        Err(err) => Err(InstallError::Message(format!("GitHub is unreachable: {err}"))),
+        Err(err) => Err(InstallError::Message(err.to_string())),
     }
 }
 
@@ -460,87 +434,42 @@ fn temp_dir(base: &Path) -> PathBuf {
 /// Downloads a repository's newest archive and answers it with the version
 /// it is for: the latest release's tag, or the default branch's name.
 fn download_repo(repo: &str) -> Result<(Vec<u8>, String), InstallError> {
-    let agent = ureq::AgentBuilder::new()
-        // Per candidate: a mirror that accepts the connection then stalls
-        // must not hold the next, faster one back for ten minutes.
-        .timeout(Duration::from_secs(90))
-        .user_agent("jiyin")
-        .build();
-    let token = crate::community::github_token();
-    let mut request = agent
-        .get(&format!("https://api.github.com/repos/{repo}/releases/latest"))
-        .set("Accept", "application/vnd.github+json");
-    if let Some(token) = &token {
-        request = request.set("Authorization", &format!("Bearer {token}"));
-    }
-    let (version, kind) = match request.call() {
+    let release_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let (version, kind) = match jiyin_net::github_api_json::<serde_json::Value>(
+        &release_url,
+        Duration::from_secs(30),
+    ) {
         Ok(release) => {
-            #[derive(Deserialize)]
-            struct Release {
-                tag_name: String,
-            }
-            let release: Release = release
-                .into_json()
-                .map_err(|e| InstallError::Message(format!("GitHub's answer: {e}")))?;
-            (release.tag_name, "tags")
+            let tag = release
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| InstallError::Message("GitHub's answer: missing tag_name".into()))?;
+            (tag.to_string(), "tags")
         }
-        Err(ureq::Error::Status(404, _)) => {
+        Err(err) if err.is_not_found() => {
             // No release: the latest commit of the default branch.
-            let mut request = agent
-                .get(&format!("https://api.github.com/repos/{repo}"))
-                .set("Accept", "application/vnd.github+json");
-            if let Some(token) = &token {
-                request = request.set("Authorization", &format!("Bearer {token}"));
-            }
-            let body = request
-                .call()
-                .map_err(|_| InstallError::Message("no such public repository on GitHub".into()))?;
-            #[derive(Deserialize)]
-            struct Repo {
-                default_branch: String,
-            }
-            let repo_info: Repo = body
-                .into_json()
-                .map_err(|e| InstallError::Message(format!("GitHub's answer: {e}")))?;
-            (repo_info.default_branch, "heads")
+            let body = jiyin_net::github_api_json::<serde_json::Value>(
+                &format!("https://api.github.com/repos/{repo}"),
+                Duration::from_secs(30),
+            )
+            .map_err(|_| InstallError::Message("no such public repository on GitHub".into()))?;
+            let branch = body
+                .get("default_branch")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| InstallError::Message("GitHub's answer: missing default_branch".into()))?;
+            (branch.to_string(), "heads")
         }
-        Err(ureq::Error::Status(status, _)) => {
-            return Err(InstallError::Message(format!("GitHub answered {status}")))
-        }
-        Err(err) => return Err(InstallError::Message(format!("GitHub is unreachable: {err}"))),
+        Err(err) => return Err(InstallError::Message(err.to_string())),
     };
-    // GitHub's own archive address, which mirrors can proxy as well as GitHub
-    // can serve; each address in the chosen channel is tried in turn, so a
-    // slow or unreachable mirror falls through to the next and then GitHub.
+    // One shared channel policy (custom mirror / automatic race / direct) for
+    // every GitHub archive instead of each caller looping mirrors itself.
     let archive_url = format!("https://github.com/{repo}/archive/refs/{kind}/{version}.zip");
-    let candidates = crate::community::github_download_urls(&archive_url);
-    let mut last_error = String::new();
-    for candidate in candidates {
-        let response = match agent.get(&candidate).call() {
-            Ok(response) => response,
-            Err(ureq::Error::Status(status, response)) => {
-                last_error = format!("GitHub answered {status}");
-                let _ = status;
-                let _ = response;
-                continue;
-            }
-            Err(err) => {
-                last_error = format!("the download failed: {err}");
-                continue;
-            }
-        };
-        let mut out = Vec::new();
-        match response.into_reader().take(MAX_ARCHIVE).read_to_end(&mut out) {
-            Ok(_) if !out.is_empty() => return Ok((out, version)),
-            Ok(_) => last_error = "the download was empty".to_string(),
-            Err(err) => last_error = format!("the download failed: {err}"),
-        }
+    let out = jiyin_net::get_github_bytes(&archive_url, Duration::from_secs(90), MAX_ARCHIVE)
+        .map_err(|err| InstallError::Message(err.to_string()))?;
+    if out.is_empty() {
+        return Err(InstallError::Message("the download was empty".into()));
     }
-    Err(InstallError::Message(if last_error.is_empty() {
-        "the download failed".into()
-    } else {
-        last_error
-    }))
+    Ok((out, version))
 }
 
 #[cfg(test)]
