@@ -8,7 +8,8 @@
 
 use serde::de::DeserializeOwned;
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::{mpsc, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -82,6 +83,26 @@ const BUILTIN_MIRRORS: [&str; 3] = [
 
 pub fn is_github_url(url: &str) -> bool {
     url.contains("github.com/") || url.contains("githubusercontent.com/")
+}
+
+/// Percent-encodes a query/form component using a pre-sized buffer and a hex
+/// lookup table instead of allocating a `format!` string per byte.
+pub fn urlencode(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len() + text.len() / 4);
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => {
+                out.push('%');
+                out.push(HEX[(byte >> 4) as usize] as char);
+                out.push(HEX[(byte & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
 }
 
 /// Candidate URLs for a GitHub-hosted resource, in preference order.
@@ -224,6 +245,107 @@ pub fn get_github_text(
     String::from_utf8(bytes).map_err(|err| NetError::new(None, format!("invalid UTF-8: {err}")))
 }
 
+/// Streams a download to `dest` through the shared GitHub channel (or direct
+/// for non-GitHub URLs), reusing one keep-alive agent and enforcing a hard byte
+/// limit without ever holding the whole file in memory. Writes a sibling
+/// `.part` file and atomically replaces `dest` only after a complete download,
+/// so an interrupted update never corrupts an existing installer/archive.
+pub fn download_to_file(
+    url: &str,
+    dest: &Path,
+    timeout: Duration,
+    max_bytes: u64,
+) -> Result<u64, NetError> {
+    let candidates = github_download_urls(url);
+    let mut last_error = None;
+    for candidate in candidates {
+        match download_candidate_to_file(&candidate, dest, timeout, max_bytes) {
+            Ok(size) => return Ok(size),
+            Err(err) => {
+                if err.is_not_found() {
+                    return Err(err);
+                }
+                last_error = Some(err);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| NetError::new(None, "all GitHub channels failed")))
+}
+
+fn download_candidate_to_file(
+    url: &str,
+    dest: &Path,
+    timeout: Duration,
+    max_bytes: u64,
+) -> Result<u64, NetError> {
+    let response = match agent()
+        .get(url)
+        .timeout(timeout.min(Duration::from_secs(180)))
+        .call()
+    {
+        Ok(response) => response,
+        Err(ureq::Error::Status(status, response)) => {
+            return Err(NetError::new(
+                Some(status),
+                format!("HTTP {status}: {}", response.status_text()),
+            ));
+        }
+        Err(err) => return Err(NetError::new(None, err.to_string())),
+    };
+    if let Some(length) = response
+        .header("Content-Length")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        if length > max_bytes {
+            return Err(NetError::new(
+                None,
+                format!("response is too large ({length} > {max_bytes} bytes)"),
+            ));
+        }
+    }
+    let mut part_name = dest.as_os_str().to_os_string();
+    part_name.push(".part");
+    let part = std::path::PathBuf::from(part_name);
+    let mut file = std::fs::File::create(&part)
+        .map_err(|err| NetError::new(None, format!("writing {}: {err}", part.display())))?;
+    let copied = std::io::copy(
+        &mut response.into_reader().take(max_bytes.saturating_add(1)),
+        &mut file,
+    );
+    let flushed = file.flush();
+    drop(file);
+    let written = match copied {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(NetError::new(None, format!("read failed: {err}")));
+        }
+    };
+    if let Err(err) = flushed {
+        let _ = std::fs::remove_file(&part);
+        return Err(NetError::new(None, format!("write failed: {err}")));
+    }
+    if written == 0 {
+        let _ = std::fs::remove_file(&part);
+        return Err(NetError::new(None, "the download was empty"));
+    }
+    if written > max_bytes {
+        let _ = std::fs::remove_file(&part);
+        return Err(NetError::new(
+            None,
+            format!("response exceeded the {max_bytes} byte limit"),
+        ));
+    }
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    if let Err(err) = std::fs::rename(&part, dest) {
+        let _ = std::fs::remove_file(&part);
+        return Err(NetError::new(None, format!("writing {}: {err}", dest.display())));
+    }
+    Ok(written)
+}
+
 pub fn github_token() -> Option<String> {
     let token = std::env::var("GITHUB_TOKEN")
         .or_else(|_| std::env::var("GH_TOKEN"))
@@ -295,5 +417,11 @@ mod tests {
         assert_eq!(auto.len(), BUILTIN_MIRRORS.len() + 1);
         assert_eq!(auto.last().map(String::as_str), Some(url));
         assert!(github_download_urls("https://example.com/a").len() == 1);
+    }
+
+    #[test]
+    fn urlencode_matches_standard_component_encoding() {
+        assert_eq!(urlencode("林俊杰 江南&a=b"), "%E6%9E%97%E4%BF%8A%E6%9D%B0%20%E6%B1%9F%E5%8D%97%26a%3Db");
+        assert_eq!(urlencode("A-z_0.~"), "A-z_0.~");
     }
 }

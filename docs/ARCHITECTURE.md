@@ -7,7 +7,7 @@
 | Crate | 职责 |
 | --- | --- |
 | `jiyin-core` | 音乐领域模型（`Track`、`Playlist`、`AlbumPage`、`Lyrics`、`Stream` 等）、`Source` trait、设置项与权限类型 |
-| `jiyin-net` | 统一网络传输层：全局复用的 keep-alive `ureq::Agent`、GitHub API JSON、统一的 GitHub 镜像 / 加速通道与自动候选竞速、下载体积上限与超时约束、镜像来源设置 |
+| `jiyin-net` | 统一网络传输层：全局复用的 keep-alive `ureq::Agent`、GitHub API JSON、统一的 GitHub 镜像 / 加速通道与自动候选竞速、流式落盘下载 `download_to_file`（.part 原子替换与体积上限）、URL 编码与镜像来源设置 |
 | `jiyin-plugin` | 音源插件：`plugin.json` 清单解析、QuickJS 运行时、TypeScript 类型剥离、`.jplug` 原生解释器、GitHub / zip 安装与社区索引 |
 | `jiyin-player` | 播放队列、解码输出、缓存、淡入淡出、真实音频频谱采样与遥测；`AudioEffect` / `EffectChain` 音效扩展点 |
 | `jiyin-local` | 本地文件音源（标签、封面、同名 LRC） |

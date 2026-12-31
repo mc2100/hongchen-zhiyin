@@ -22,6 +22,7 @@ serde_json.workspace = true
 qrcode = { version = "0.14", default-features = false }
 ureq.workspace = true
 zip.workspace = true
+sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 # Embedded heavy-stage host (Folia's WebView2 renderer runs on a thread of
 # jiyin.exe so Task Manager keeps it inside the app's own process group).

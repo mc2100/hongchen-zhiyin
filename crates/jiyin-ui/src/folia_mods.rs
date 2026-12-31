@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const MARKET_ORIGIN: &str = "https://folium-compound.cielaniska.top";
@@ -116,6 +116,15 @@ fn write_cache_atomic(path: &std::path::Path, content: &str) {
     }
 }
 
+/// Writes a cache file only when its contents actually changed, avoiding a
+/// rewrite of the same catalog JSON on every market refresh.
+fn write_cache_if_changed(path: &std::path::Path, content: &str) {
+    if std::fs::read_to_string(path).map(|old| old == content).unwrap_or(false) {
+        return;
+    }
+    write_cache_atomic(path, content);
+}
+
 /// Fetches the live Folium market catalog, falling back to the last cached
 /// copy when offline. Only community style (visualizer) mods are returned.
 pub fn fetch_catalog() -> Result<Vec<MarketEntry>, String> {
@@ -123,7 +132,7 @@ pub fn fetch_catalog() -> Result<Vec<MarketEntry>, String> {
     match jiyin_net::get_text(&url, std::time::Duration::from_secs(20), 8 * 1024 * 1024) {
         Ok(text) => parse_catalog(&text).map(|items| {
             if let Ok(saved) = serde_json::to_string(&items) {
-                write_cache_atomic(&cache_file(), &saved);
+                write_cache_if_changed(&cache_file(), &saved);
             }
             items
         }),
@@ -179,7 +188,7 @@ fn custom_catalog_cache(url: &str) -> PathBuf {
 fn fetch_catalog_url(url: &str) -> Result<Vec<MarketEntry>, String> {
     let timeout = std::time::Duration::from_secs(20);
     let max = 8 * 1024 * 1024;
-    let fetched = if url.contains("github.com/") || url.contains("githubusercontent.com/") {
+    let fetched = if jiyin_net::is_github_url(url) {
         jiyin_net::get_github_text(url, timeout, max).map_err(|err| format!("{url}: {err}"))
     } else {
         jiyin_net::get_text(url, timeout, max).map_err(|err| format!("{url}: {err}"))
@@ -188,7 +197,7 @@ fn fetch_catalog_url(url: &str) -> Result<Vec<MarketEntry>, String> {
         Ok(text) => {
             let items = parse_catalog_with_base(&text, &source_base(url))?;
             if let Ok(saved) = serde_json::to_string(&items) {
-                write_cache_atomic(&custom_catalog_cache(url), &saved);
+                write_cache_if_changed(&custom_catalog_cache(url), &saved);
             }
             Ok(items)
         }
@@ -207,12 +216,6 @@ fn fetch_catalog_url(url: &str) -> Result<Vec<MarketEntry>, String> {
 /// Custom sources are fetched in parallel and cached per URL so one slow or
 /// offline community never blocks the others or loses its last known list.
 pub fn fetch_catalog_sources(custom: &[String]) -> (Vec<MarketEntry>, Vec<String>) {
-    let mut items = Vec::new();
-    let mut warnings = Vec::new();
-    match fetch_catalog() {
-        Ok(list) => items.extend(list),
-        Err(err) => warnings.push(err),
-    }
     let mut unique: Vec<String> = Vec::new();
     for source in custom {
         let source = source.trim();
@@ -220,12 +223,16 @@ pub fn fetch_catalog_sources(custom: &[String]) -> (Vec<MarketEntry>, Vec<String
             unique.push(source.to_string());
         }
     }
-    let fetched: Vec<(String, Result<Vec<MarketEntry>, String>)> = std::thread::scope(|scope| {
+    let (builtin, fetched): (
+        Result<Vec<MarketEntry>, String>,
+        Vec<(String, Result<Vec<MarketEntry>, String>)>,
+    ) = std::thread::scope(|scope| {
+        let builtin_handle = scope.spawn(fetch_catalog);
         let handles: Vec<_> = unique
             .into_iter()
             .map(|source| {
                 scope.spawn(move || {
-                    let url = if source.contains("github.com/") {
+                    let url = if jiyin_net::is_github_url(&source) {
                         github_raw_catalog(&source).unwrap_or_else(|| source.clone())
                     } else {
                         source.clone()
@@ -235,16 +242,30 @@ pub fn fetch_catalog_sources(custom: &[String]) -> (Vec<MarketEntry>, Vec<String
                 })
             })
             .collect();
-        handles
-            .into_iter()
-            .filter_map(|handle| handle.join().ok())
-            .collect()
+        let fetched = handles.into_iter().filter_map(|handle| handle.join().ok()).collect();
+        let builtin = builtin_handle
+            .join()
+            .unwrap_or_else(|_| Err("Folia 插件市场加载线程异常退出".into()));
+        (builtin, fetched)
     });
+    let mut items = Vec::new();
+    let mut warnings = Vec::new();
+    let mut seen = HashSet::new();
+    match builtin {
+        Ok(list) => {
+            for entry in list {
+                if seen.insert(entry.id.clone()) {
+                    items.push(entry);
+                }
+            }
+        }
+        Err(err) => warnings.push(err),
+    }
     for (source, result) in fetched {
         match result {
             Ok(list) => {
                 for entry in list {
-                    if !items.iter().any(|m| m.id == entry.id) {
+                    if seen.insert(entry.id.clone()) {
                         items.push(entry);
                     }
                 }
@@ -363,6 +384,8 @@ pub fn set_enabled(id: &str, enabled: bool) {
     *disabled_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
     *installed_mods_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
     *style_modes_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    tuning_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    mod_params_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Installed mod ids (fast directory scan, no JSON parsing).
@@ -422,6 +445,8 @@ pub fn invalidate_installed_cache() {
     *installed_mods_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
     *style_modes_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
     manifest_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    tuning_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    mod_params_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 fn installed_mods_uncached() -> Vec<InstalledMod> {
@@ -465,63 +490,69 @@ pub fn install(entry: &MarketEntry) -> Result<String, String> {
     if !valid_id(&entry.id) {
         return Err("无效的插件 ID".into());
     }
-    let bytes = jiyin_net::get_github_bytes(
-        &entry.download_url,
-        std::time::Duration::from_secs(180),
-        160 * 1024 * 1024,
-    )
-    .map_err(|e| format!("下载失败: {e}"))?;
-    if bytes.is_empty() {
-        return Err("下载失败: 插件包为空".into());
-    }
-    if entry.size > 0 && bytes.len() as u64 != entry.size {
-        return Err(format!("插件包大小不匹配（{} != {}）", bytes.len(), entry.size));
-    }
-    let digest = sha256_hex(&bytes);
-    if !entry.sha256.is_empty() && !digest.eq_ignore_ascii_case(&entry.sha256) {
-        return Err("插件包校验失败（SHA-256 不匹配）".into());
-    }
     let dir = mods_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let staging = dir.join(format!(".staging-{}", entry.id));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| format!("创建安装目录失败: {e}"))?;
-    let result = extract_zip(&bytes, &staging, &entry.id);
-    if let Err(err) = result {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(err);
-    }
-    let target = dir.join(&entry.id);
-    let backup = dir.join(format!(".backup-{}", entry.id));
-    if backup.exists() && !target.exists() {
-        let _ = std::fs::rename(&backup, &target);
-    }
-    let _ = std::fs::remove_dir_all(&backup);
-    let had_target = target.exists();
-    if had_target {
-        if let Err(e) = std::fs::rename(&target, &backup) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(format!("无法替换旧插件: {e}"));
+    // Stream to a temporary file and verify its SHA-256 as a file stream:
+    // large style packages never occupy a matching Vec in RAM.
+    let tmp = dir.join(format!(".download-{}.zip", entry.id));
+    let result = (|| {
+        let size = jiyin_net::download_to_file(
+            &entry.download_url,
+            &tmp,
+            std::time::Duration::from_secs(180),
+            160 * 1024 * 1024,
+        )
+        .map_err(|e| format!("下载失败: {e}"))?;
+        if entry.size > 0 && size != entry.size {
+            return Err(format!("插件包大小不匹配（{size} != {}）", entry.size));
         }
-    }
-    if let Err(e) = std::fs::rename(&staging, &target) {
+        if !entry.sha256.is_empty() {
+            let digest = sha256_file(&tmp).map_err(|e| format!("校验插件包失败: {e}"))?;
+            if !digest.eq_ignore_ascii_case(&entry.sha256) {
+                return Err("插件包校验失败（SHA-256 不匹配）".into());
+            }
+        }
+        let staging = dir.join(format!(".staging-{}", entry.id));
         let _ = std::fs::remove_dir_all(&staging);
-        if had_target {
+        std::fs::create_dir_all(&staging).map_err(|e| format!("创建安装目录失败: {e}"))?;
+        if let Err(err) = extract_zip(&tmp, &staging, &entry.id) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+        let target = dir.join(&entry.id);
+        let backup = dir.join(format!(".backup-{}", entry.id));
+        if backup.exists() && !target.exists() {
             let _ = std::fs::rename(&backup, &target);
         }
-        return Err(format!("安装插件失败: {e}"));
-    }
-    if had_target {
         let _ = std::fs::remove_dir_all(&backup);
-    }
-    invalidate_installed_cache();
-    set_enabled(&entry.id, true);
-    Ok(entry.id.clone())
+        let had_target = target.exists();
+        if had_target {
+            if let Err(e) = std::fs::rename(&target, &backup) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!("无法替换旧插件: {e}"));
+            }
+        }
+        if let Err(e) = std::fs::rename(&staging, &target) {
+            let _ = std::fs::remove_dir_all(&staging);
+            if had_target {
+                let _ = std::fs::rename(&backup, &target);
+            }
+            return Err(format!("安装插件失败: {e}"));
+        }
+        if had_target {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        invalidate_installed_cache();
+        set_enabled(&entry.id, true);
+        Ok(entry.id.clone())
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
-fn extract_zip(bytes: &[u8], staging: &PathBuf, expect_id: &str) -> Result<(), String> {
-    let cursor = std::io::Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("无效的插件包: {e}"))?;
+fn extract_zip(zip_path: &Path, staging: &PathBuf, expect_id: &str) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("打开插件包失败: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("无效的插件包: {e}"))?;
     if archive.len() > 3000 {
         return Err("插件包文件数量异常".into());
     }
@@ -542,6 +573,7 @@ fn extract_zip(bytes: &[u8], staging: &PathBuf, expect_id: &str) -> Result<(), S
         Some((p, _)) => format!("{p}/"),
         None => String::new(),
     };
+    const MAX_UNPACKED: u64 = 200 * 1024 * 1024;
     let mut total: u64 = 0;
     for i in 0..archive.len() {
         let mut f = archive.by_index(i).map_err(|e| format!("读取插件包失败: {e}"))?;
@@ -562,13 +594,14 @@ fn extract_zip(bytes: &[u8], staging: &PathBuf, expect_id: &str) -> Result<(), S
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("解压失败: {e}"))?;
         }
-        let mut buf = Vec::new();
-        f.read_to_end(&mut buf).map_err(|e| format!("解压失败: {e}"))?;
-        total += buf.len() as u64;
-        if total > 200 * 1024 * 1024 {
+        let mut outfile = std::fs::File::create(&out).map_err(|e| format!("写入插件文件失败: {e}"))?;
+        let remaining = MAX_UNPACKED.saturating_sub(total);
+        let written = std::io::copy(&mut f.by_ref().take(remaining + 1), &mut outfile)
+            .map_err(|e| format!("解压失败: {e}"))?;
+        total = total.saturating_add(written);
+        if total > MAX_UNPACKED {
             return Err("插件包解压后过大".into());
         }
-        std::fs::write(&out, &buf).map_err(|e| format!("写入插件文件失败: {e}"))?;
     }
     let manifest: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(staging.join("mod.json")).map_err(|e| format!("读取 mod.json 失败: {e}"))?,
@@ -690,6 +723,16 @@ pub fn runtime_mods_for_style(style: &str) -> Vec<serde_json::Value> {
 fn style_modes_cache() -> &'static Mutex<Option<Vec<ModStyle>>> {
     static CACHE: OnceLock<Mutex<Option<Vec<ModStyle>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn tuning_cache() -> &'static Mutex<HashMap<String, Vec<(String, Vec<ModParam>)>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<(String, Vec<ModParam>)>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn mod_params_cache() -> &'static Mutex<HashMap<String, Vec<ModParam>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<ModParam>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Visualizer modes contributed by installed + enabled community style mods.
@@ -974,56 +1017,24 @@ pub fn bridge_script() -> &'static str {
 })();"#
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
     }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) = (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            hh = g; g = f; f = e; e = d.wrapping_add(temp1);
-            d = c; c = b; b = a; a = temp1.wrapping_add(temp2);
-        }
-        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b); h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f); h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
-    }
+    let digest = hasher.finalize();
     let mut out = String::with_capacity(64);
-    for v in h {
-        out.push_str(&format!("{v:08x}"));
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
     }
-    out
+    Ok(out)
 }
 #[derive(Clone, Debug)]
 pub struct ModParam {
@@ -1046,6 +1057,19 @@ pub struct ModParam {
 /// back inside `visualizerTunings[modeId]`, so the mod's renderer reads them
 /// through Folia's normal tuning pipeline.
 pub fn mod_params(mode_id: &str) -> Vec<ModParam> {
+    if let Ok(cache) = mod_params_cache().lock() {
+        if let Some(hit) = cache.get(mode_id) {
+            return hit.clone();
+        }
+    }
+    let parsed = mod_params_uncached(mode_id);
+    if let Ok(mut cache) = mod_params_cache().lock() {
+        cache.insert(mode_id.to_string(), parsed.clone());
+    }
+    parsed
+}
+
+fn mod_params_uncached(mode_id: &str) -> Vec<ModParam> {
     let Some(rest) = mode_id.strip_prefix("mod:") else { return Vec::new() };
     let mut parts = rest.splitn(2, ':');
     let mod_id = parts.next().unwrap_or("");
@@ -1808,6 +1832,19 @@ fn tuning_id_for_style(text: &str, style: &str) -> String {
 }
 
 pub fn tuning_mods_for_style(style: &str) -> Vec<(String, Vec<ModParam>)> {
+    if let Ok(cache) = tuning_cache().lock() {
+        if let Some(hit) = cache.get(style) {
+            return hit.clone();
+        }
+    }
+    let parsed = tuning_mods_for_style_uncached(style);
+    if let Ok(mut cache) = tuning_cache().lock() {
+        cache.insert(style.to_string(), parsed.clone());
+    }
+    parsed
+}
+
+fn tuning_mods_for_style_uncached(style: &str) -> Vec<(String, Vec<ModParam>)> {
     let mut out = Vec::new();
     for m in installed_mods() {
         if !m.enabled { continue; }

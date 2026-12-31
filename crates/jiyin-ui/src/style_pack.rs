@@ -533,53 +533,24 @@ pub fn download_url(source: &str, id: &str) -> String {
     format!("{clean}/{id}.jpack")
 }
 
-/// 在线下载并安装（阻塞调用，请放在后台线程）。source 为空用默认地址，也可以是直接的 .jpack 地址。
+/// Online download and install (blocking; call from a background thread).
+/// `source` empty uses the default CDN, with a GitHub raw + mirror fallback so
+/// one stale/unreachable CDN never blocks pack installation.
 pub fn download_and_install(source: &str, id: &str) -> Result<String, String> {
     let url = download_url(source, id);
     let dir = install_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建插件目录: {e}"))?;
     let tmp = dir.join(format!("{id}.download.tmp"));
     const MAX_PACK_DOWNLOAD: u64 = 160 * 1024 * 1024;
-    let written = if jiyin_net::is_github_url(&url) {
-        // GitHub sources use the shared channel (custom mirror / automatic
-        // mirror race / direct) instead of hitting raw.githubusercontent directly.
-        let bytes = jiyin_net::get_github_bytes(
-            &url,
-            std::time::Duration::from_secs(120),
-            MAX_PACK_DOWNLOAD,
-        )
-        .map_err(|e| format!("下载失败（{url}）: {e}"))?;
-        std::fs::write(&tmp, &bytes).map_err(|e| format!("写入失败: {e}"))?;
-        bytes.len() as u64
-    } else {
-        let resp = jiyin_net::agent()
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(20))
-            .call()
-            .map_err(|e| format!("下载失败（{url}）: {e}"))?;
-        let mut file = std::fs::File::create(&tmp).map_err(|e| format!("写入失败: {e}"))?;
-        let copy_result = std::io::copy(
-            &mut resp.into_reader().take(MAX_PACK_DOWNLOAD + 1),
-            &mut file,
+    let timeout = std::time::Duration::from_secs(120);
+    let mut result = jiyin_net::download_to_file(&url, &tmp, timeout, MAX_PACK_DOWNLOAD);
+    if result.is_err() && uses_default_source(source) {
+        let fallback = format!(
+            "https://raw.githubusercontent.com/mc2100/hongchen-zhiyin/HEAD/style-packs/{id}.jpack"
         );
-        drop(file);
-        let written = match copy_result {
-            Ok(n) => n,
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(format!("下载写入失败: {e}"));
-            }
-        };
-        if written > MAX_PACK_DOWNLOAD {
-            let _ = std::fs::remove_file(&tmp);
-            return Err("插件包体积异常（超过 160 MB 上限）".into());
-        }
-        written
-    };
-    if written == 0 {
-        let _ = std::fs::remove_file(&tmp);
-        return Err("下载失败: 插件包为空".into());
+        result = jiyin_net::download_to_file(&fallback, &tmp, timeout, MAX_PACK_DOWNLOAD);
     }
+    result.map_err(|e| format!("下载失败（{url}）: {e}"))?;
     let real = match read_pack_id(&tmp) {
         Ok(real) => real,
         Err(e) => {
@@ -662,6 +633,19 @@ pub fn effective_source(custom: &str) -> String {
     } else {
         custom.trim().to_string()
     }
+}
+
+/// True when the caller did not configure a custom source, i.e. the built-in
+/// jsDelivr catalog is in use and the GitHub raw mirror is a valid fallback.
+fn uses_default_source(source: &str) -> bool {
+    let trimmed = source.trim().trim_end_matches('/');
+    trimmed.is_empty() || trimmed == DEFAULT_SOURCE.trim_end_matches('/')
+}
+
+/// GitHub raw fallback for the built-in beautify catalog, served through the
+/// shared mirror channel.
+fn default_github_index_url() -> String {
+    "https://raw.githubusercontent.com/mc2100/hongchen-zhiyin/HEAD/style-packs/index.json".to_string()
 }
 
 /// 美化插件索引（在线列表）里的一项。
@@ -759,12 +743,18 @@ pub fn fetch_indices(sources: &[String]) -> (Vec<(RemotePack, String)>, Vec<Stri
 pub fn fetch_index(source: &str) -> Result<Vec<RemotePack>, String> {
     let url = index_url(source);
     let timeout = std::time::Duration::from_secs(15);
-    let body = if jiyin_net::is_github_url(&url) {
-        jiyin_net::get_github_text(&url, timeout, 4 << 20)
-    } else {
-        jiyin_net::get_text(&url, timeout, 4 << 20)
+    let fetch = |target: &str| {
+        if jiyin_net::is_github_url(target) {
+            jiyin_net::get_github_text(target, timeout, 4 << 20)
+        } else {
+            jiyin_net::get_text(target, timeout, 4 << 20)
+        }
+    };
+    let mut fetched = fetch(&url);
+    if fetched.is_err() && uses_default_source(source) {
+        fetched = fetch(&default_github_index_url());
     }
-    .map_err(|e| format!("无法访问 {url}: {e}"))?;
+    let body = fetched.map_err(|e| format!("无法访问 {url}: {e}"))?;
     let value: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("索引格式无效: {e}"))?;
     let items = value
         .get("packs")

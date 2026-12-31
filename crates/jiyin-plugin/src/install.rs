@@ -196,14 +196,15 @@ pub fn inspect(path: &Path) -> Result<Pending, InstallError> {
 /// download away.
 pub fn fetch_repo(repo: &str, plugins_dir: &Path) -> Result<Pending, InstallError> {
     let repo = parse_repo(repo)?;
-    let (archive, version) = download_repo(&repo)?;
     // Every download unpacks into a folder of its own: one left behind by an
     // earlier one would sit beside the new plugin and hide its root.
     let tmp = temp_dir(plugins_dir);
     let result = (|| {
         fs::create_dir_all(&tmp)?;
         let zip_path = tmp.join("plugin.zip");
-        fs::write(&zip_path, &archive)?;
+        // Stream the archive straight to disk; a large plugin repository no
+        // longer has to be held in memory as one Vec before unpacking.
+        let version = download_repo_to(&repo, &zip_path)?;
         // GitHub hands the repository over as a zip archive: unpack it before
         // looking for plugin.json, as Go's Fetch does (`unzip(archive, unpacked)`).
         extract_zip(&zip_path, &tmp)?;
@@ -431,9 +432,9 @@ fn temp_dir(base: &Path) -> PathBuf {
     base.join(format!(".jiyin-install-{}-{n}", std::process::id()))
 }
 
-/// Downloads a repository's newest archive and answers it with the version
-/// it is for: the latest release's tag, or the default branch's name.
-fn download_repo(repo: &str) -> Result<(Vec<u8>, String), InstallError> {
+/// Downloads a repository's newest archive straight to `zip_path` and answers
+/// the matching version: the latest release's tag, or the default branch name.
+fn download_repo_to(repo: &str, zip_path: &Path) -> Result<String, InstallError> {
     let release_url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let (version, kind) = match jiyin_net::github_api_json::<serde_json::Value>(
         &release_url,
@@ -464,12 +465,9 @@ fn download_repo(repo: &str) -> Result<(Vec<u8>, String), InstallError> {
     // One shared channel policy (custom mirror / automatic race / direct) for
     // every GitHub archive instead of each caller looping mirrors itself.
     let archive_url = format!("https://github.com/{repo}/archive/refs/{kind}/{version}.zip");
-    let out = jiyin_net::get_github_bytes(&archive_url, Duration::from_secs(90), MAX_ARCHIVE)
+    jiyin_net::download_to_file(&archive_url, zip_path, Duration::from_secs(300), MAX_ARCHIVE)
         .map_err(|err| InstallError::Message(err.to_string()))?;
-    if out.is_empty() {
-        return Err(InstallError::Message("the download was empty".into()));
-    }
-    Ok((out, version))
+    Ok(version)
 }
 
 #[cfg(test)]

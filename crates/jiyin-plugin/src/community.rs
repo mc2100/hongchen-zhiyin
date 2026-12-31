@@ -360,21 +360,7 @@ pub fn short_name(name: &str) -> String {
 }
 
 fn urlencode(text: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(text.len() * 2);
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => {
-                out.push('%');
-                out.push(HEX[(byte >> 4) as usize] as char);
-                out.push(HEX[(byte & 0x0f) as usize] as char);
-            }
-        }
-    }
-    out
+    jiyin_net::urlencode(text)
 }
 
 fn github_json<T: for<'de> Deserialize<'de>>(url: &str) -> Result<T, String> {

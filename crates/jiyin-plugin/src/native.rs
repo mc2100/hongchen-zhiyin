@@ -810,16 +810,7 @@ fn get_path(value: &Value, path: &str, fallback: &Value) -> Value {
 }
 
 fn urlencode(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        let c = byte as char;
-        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
-            out.push(c);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    jiyin_net::urlencode(text)
 }
 
 fn base64_encode(input: &[u8]) -> String {
