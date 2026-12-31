@@ -736,6 +736,9 @@ pub struct FloatingSettings {
     /// Locked overlay is click-through and shows only the small unlock corner.
     pub locked: bool,
     pub orientation: FloatingOrientation,
+    /// 仅竖排生效：把标点/符号顺时针旋转 90°，正文字形与阴影/描边识别仍按未旋转方向计算。
+    #[serde(default)]
+    pub rotate_symbols: bool,
     /// 另一排列方向（横排 / 竖排）的独立参数集：横排与竖排是两套互不共享的预设，
     /// 切换方向时整套参数互换，切回来时恢复该方向上次的设置。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1213,6 +1216,7 @@ impl Default for FloatingSettings {
             enabled: false,
             locked: false,
             orientation: FloatingOrientation::Horizontal,
+            rotate_symbols: false,
             alt_profile: None,
             lines: 2,
             slot_offsets: Vec::new(),

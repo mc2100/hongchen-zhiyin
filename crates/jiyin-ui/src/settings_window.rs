@@ -969,7 +969,7 @@ impl SettingsWindow {
                 "lang",
                 "barparams", "barcolors", "barmode", "bartrack",
                 "rhythmparams", "rhythmcolors",
-                "slotOffset", "calibration", "spacing", "colorflow", "tuning",
+                "slotOffset", "calibration", "spacing", "colorflow", "tuning", "windowBar",
             ]
             .into_iter()
             .collect(),
@@ -2351,10 +2351,25 @@ impl SettingsWindow {
         cx.notify();
     }
     fn refresh_floating_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let f = self.app.read(cx).settings.floating.clone();
-        for (key, input) in self.floating_inputs.iter() {
-            let value = floating_value_for(&f, key);
-            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        // 只借读设置并算出每个输入框应有的文本，避免每次点击都把整份
+        // FloatingSettings（配色方案、参数表、字符串）完整 clone 一遍。
+        let values: Vec<(&'static str, String)> = {
+            let app = self.app.read(cx);
+            let f = &app.settings.floating;
+            self.floating_inputs
+                .keys()
+                .map(|key| (*key, floating_value_for(f, key)))
+                .collect()
+        };
+        for (key, value) in values {
+            let Some(input) = self.floating_inputs.get(key) else {
+                continue;
+            };
+            // 只写真正变化的输入框：按钮/开关刷新时不再把几十个未变的
+            // InputState 全部重新 set_value 触发订阅与重绘。
+            if input.read(cx).value().as_ref() != value.as_str() {
+                input.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
         }
     }
     /// A compact settings button that edits FloatingSettings through the same
@@ -2370,6 +2385,7 @@ impl SettingsWindow {
         let app = self.app.clone();
         Button::new(id.into())
             .label(label)
+            .compact()
             .when(selected, |b| b.primary())
             .when(!selected, |b| b.ghost())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2777,6 +2793,9 @@ impl SettingsWindow {
 
         // ---- Display ----
         let mut display_rows: Vec<AnyElement> = Vec::new();
+        // 窗口、工具条、锁定与置顶类设置集中成一个分组，避免与歌词排版/逐字
+        // 行为交错混排；分组仍留在“显示与行为”卡片内，不增加顶层大类。
+        let mut window_rows: Vec<AnyElement> = Vec::new();
         display_rows.push(row(
             &t("Enable Floating Lyrics", "启用悬浮歌词"),
             &t(
@@ -2786,7 +2805,7 @@ impl SettingsWindow {
             self.floating_switch("enabled", f.enabled, theme, |s, next| s.enabled = next),
             theme,
         ));
-        display_rows.push(row(
+        window_rows.push(row(
             &t("Orientation", "排列方向"),
             &t(
                 "Switches the whole window and layout, not just the text direction. The lyric box stays fixed; drag any corner like a normal window to resize freely or use Reset Window below.",
@@ -2815,6 +2834,19 @@ impl SettingsWindow {
                 .into_any_element(),
             theme,
         ));
+        if f.orientation == FloatingOrientation::Vertical {
+            window_rows.push(row(
+                &t("Rotate Symbols 90° (Vertical)", "竖排符号右旋 90°"),
+                &t(
+                    "Vertical layout only: punctuation and symbols turn 90° clockwise so they read naturally in a column; letters, digits and CJK characters stay upright. Shadows, outline, karaoke fill and spacing still use the original unrotated geometry, so every other effect behaves exactly as before.",
+                    "仅竖排生效：标点与符号顺时针旋转 90°，在竖列中更直观；文字、字母和数字保持正向不旋转。阴影角度/距离、描边、逐字填充与字格尺寸仍按未旋转时的原始几何计算，其他功能完全不受影响。",
+                ),
+                self.floating_switch("rotateSymbols", f.rotate_symbols, theme, |s, next| {
+                    s.rotate_symbols = next
+                }),
+                theme,
+            ));
+        }
         display_rows.push(row(
             &t("Lyric Overflow (fixed box)", "歌词自适应方式（歌词框固定）"),
             &t(
@@ -2841,7 +2873,7 @@ impl SettingsWindow {
             theme,
         ));
         let vertical_now = f.orientation == FloatingOrientation::Vertical;
-        display_rows.push(row(
+        window_rows.push(row(
             &t("Toolbar Position", "工具条位置"),
             &t(
                 "The toolbar is its own block beside the lyrics. Both bars (progress + volume) sit on the outer side of the toolbar: above/below it in horizontal, left/right of it in vertical. Bars are visible only while the toolbar is visible.",
@@ -2886,7 +2918,7 @@ impl SettingsWindow {
             },
             theme,
         ));
-        display_rows.push(row(
+        window_rows.push(row(
             &t("Toolbar Hide Delay", "工具条隐藏延迟"),
             &t("After the pointer leaves, the toolbar, both bars and the interactive background stay for this many milliseconds before hiding.", "鼠标移出后，工具条、两条滑块与交互态背景继续保留这么多毫秒再一起隐藏。"),
             slider_num("hoverHide", f.hover_hide_delay_ms as f32, 0.0, 3000.0, "ms", cx),
@@ -2905,8 +2937,7 @@ impl SettingsWindow {
                 "进度条：当前字按时间比例平滑填充，像进度条一样推进；逐字：按字依次点亮；逐行：整行一起点亮。",
             ),
             h_flex()
-                .flex_wrap()
-                .gap(px(6.))
+                .gap(px(4.))
                 .child(self.floating_action("fl-kar-progress", t("Progress Fill", "进度条"), f.karaoke == FloatingKaraoke::Progress, |s| s.karaoke = FloatingKaraoke::Progress, cx))
                 .child(self.floating_action("fl-kar-even", t("Per Character", "逐字"), f.karaoke == FloatingKaraoke::Even, |s| s.karaoke = FloatingKaraoke::Even, cx))
                 .child(self.floating_action("fl-kar-line", t("Per Line", "逐行"), f.karaoke == FloatingKaraoke::Line, |s| s.karaoke = FloatingKaraoke::Line, cx))
@@ -2985,7 +3016,7 @@ impl SettingsWindow {
             self.floating_switch("pageTurn", f.lyric_page_turn, theme, |s, next| s.lyric_page_turn = next),
             theme,
         ));
-        display_rows.push(row(
+        window_rows.push(row(
             &t("Locked (Click-through)", "锁定（鼠标穿透）"),
             &t(
                 "Locked ignores the mouse and cannot be dragged or resized. Move the pointer to the exact centre of the toolbar band (the same slot the toolbar uses when visible) and a small square-backed lock icon appears — click it to unlock; move away and it hides. Unlock position and size are fixed.",
@@ -2994,7 +3025,7 @@ impl SettingsWindow {
             self.floating_switch("locked", f.locked, theme, |s, next| s.locked = next),
             theme,
         ));
-        display_rows.push(row(
+        window_rows.push(row(
             &t("Auto Relock", "自动重新锁定"),
             &t("Switch on, then set the idle seconds with the − / + buttons or the centered box. After you unlock and leave it untouched for that long, it locks itself (click-through) again. Switch off disables auto-relock.", "打开开关后，用左右两边的 − / + 或中间输入框设置空闲秒数。解锁后若鼠标离开且 N 秒内没有拖动、缩放或操作工具条，会自动重新锁定为鼠标穿透；关闭开关即不自动锁定。"),
             {
@@ -3057,7 +3088,7 @@ impl SettingsWindow {
             },
             theme,
         ));
-        display_rows.push(row(
+        window_rows.push(row(
             &t("Always-on-top Level", "置顶级别"),
             &t("Force re-asserts z-order often; Windows secure desktop and UAC cannot be overridden by any app.", "强制最高级会高频重申置顶；Windows 安全桌面和 UAC 界面任何应用都无法覆盖。"),
             h_flex()
@@ -3068,7 +3099,7 @@ impl SettingsWindow {
                 .into_any_element(),
             theme,
         ));
-        display_rows.push(row(
+        window_rows.push(row(
             &t("Reset Window", "重置窗口"),
             &t("Reset Size makes the window hug the current lyric box again; Reset Position moves it back onto the current screen. Neither changes your saved lyric style.", "重置大小：让窗口重新适配当前歌词框；重置位置：把窗口移回当前屏幕。两者都不会改动你的歌词样式设置。"),
             h_flex()
@@ -4804,6 +4835,17 @@ let mut colorflow_rows: Vec<AnyElement> = Vec::new();
         ));
 
         // Inner subgroups folded into their top-level sections.
+        display_rows.insert(
+            1,
+            floating_subsection(
+                "windowBar",
+                t("Window, Toolbar & Lock", "窗口、工具条与锁定"),
+                window_rows,
+                self.floating_collapsed.contains("windowBar"),
+                theme,
+                cx,
+            ),
+        );
         display_rows.push(floating_subsection(
             "calibration",
             t("Lyrics Calibration", "歌词校准"),

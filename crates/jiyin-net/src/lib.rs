@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -17,6 +18,8 @@ pub const USER_AGENT: &str = "HongchenZhiyin/0.1";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static PROXY_AGENT: OnceLock<Option<ureq::Agent>> = OnceLock::new();
+static IMAGE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 static GITHUB_MIRROR: OnceLock<RwLock<String>> = OnceLock::new();
 
 /// Shared keep-alive agent used by every bounded request helper.
@@ -24,6 +27,50 @@ pub fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
             .timeout_connect(CONNECT_TIMEOUT)
+            .user_agent(USER_AGENT)
+            .build()
+    })
+}
+
+/// Shared keep-alive agent for media/audio streams: honours the standard
+/// `HTTPS_PROXY`/`HTTP_PROXY` environment for remote hosts while never
+/// proxying loopback addresses, and is built once instead of per song.
+pub fn agent_for_url(url: &str) -> &'static ureq::Agent {
+    let local = url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1"));
+    if local {
+        return agent();
+    }
+    let proxy = std::env::var("HTTPS_PROXY")
+        .or_else(|_| std::env::var("https_proxy"))
+        .or_else(|_| std::env::var("HTTP_PROXY"))
+        .or_else(|_| std::env::var("http_proxy"));
+    PROXY_AGENT
+        .get_or_init(|| {
+            let proxy = proxy.ok()?;
+            let proxy = ureq::Proxy::new(&proxy).ok()?;
+            Some(
+                ureq::AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(20))
+                    .user_agent(USER_AGENT)
+                    .proxy(proxy)
+                    .build(),
+            )
+        })
+        .as_ref()
+        .unwrap_or_else(|| agent())
+}
+
+/// Shared agent for cover art: redirects are handled by the caller so
+/// credentials never cross hosts, with short connect/overall timeouts.
+pub fn image_agent() -> &'static ureq::Agent {
+    IMAGE_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
             .user_agent(USER_AGENT)
             .build()
     })
@@ -143,6 +190,17 @@ pub fn get_bytes(
     accept: Option<&str>,
     bearer: Option<&str>,
 ) -> Result<Vec<u8>, NetError> {
+    get_bytes_inner(url, timeout, max_bytes, accept, bearer, None)
+}
+
+fn get_bytes_inner(
+    url: &str,
+    timeout: Duration,
+    max_bytes: u64,
+    accept: Option<&str>,
+    bearer: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>, NetError> {
     let mut request = agent().get(url).timeout(timeout);
     if let Some(accept) = accept {
         request = request.set("Accept", accept);
@@ -171,17 +229,26 @@ pub fn get_bytes(
             ));
         }
     }
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|err| NetError::new(None, format!("read failed: {err}")))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(NetError::new(
-            None,
-            format!("response exceeded the {max_bytes} byte limit"),
-        ));
+    let mut reader = response.into_reader().take(max_bytes.saturating_add(1));
+    let mut bytes = Vec::with_capacity(16 * 1024);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(NetError::new(None, "request cancelled"));
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() as u64 > max_bytes {
+                    return Err(NetError::new(
+                        None,
+                        format!("response exceeded the {max_bytes} byte limit"),
+                    ));
+                }
+            }
+            Err(err) => return Err(NetError::new(None, format!("read failed: {err}"))),
+        }
     }
     Ok(bytes)
 }
@@ -208,20 +275,34 @@ pub fn get_github_bytes(
     }
     if max_bytes <= 4 * 1024 * 1024 {
         let (tx, rx) = mpsc::channel();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let total_candidates = candidates.len();
         for candidate in candidates {
             let tx = tx.clone();
+            let cancel = cancel.clone();
             let per_try = timeout.min(Duration::from_secs(7));
             std::thread::spawn(move || {
-                let result = get_bytes(&candidate, per_try, max_bytes, None, None);
+                let result =
+                    get_bytes_inner(&candidate, per_try, max_bytes, None, None, Some(&cancel));
+                if result.is_ok() {
+                    // 一个通道已拿到完整内容，立即通知仍在读的镜像线程收手，
+                    // 不再把剩余数据读完占据连接和带宽。
+                    cancel.store(true, Ordering::Relaxed);
+                }
                 let _ = tx.send(result);
             });
         }
         drop(tx);
         let mut last_error = None;
+        let mut received = 0usize;
         while let Ok(result) = rx.recv() {
+            received += 1;
             match result {
                 Ok(bytes) => return Ok(bytes),
                 Err(err) => last_error = Some(err),
+            }
+            if received >= total_candidates {
+                break;
             }
         }
         return Err(last_error.unwrap_or_else(|| NetError::new(None, "all mirrors failed")));
@@ -308,19 +389,34 @@ fn download_candidate_to_file(
     let part = std::path::PathBuf::from(part_name);
     let mut file = std::fs::File::create(&part)
         .map_err(|err| NetError::new(None, format!("writing {}: {err}", part.display())))?;
-    let copied = std::io::copy(
-        &mut response.into_reader().take(max_bytes.saturating_add(1)),
-        &mut file,
-    );
-    let flushed = file.flush();
-    drop(file);
-    let written = match copied {
-        Ok(n) => n,
-        Err(err) => {
-            let _ = std::fs::remove_file(&part);
-            return Err(NetError::new(None, format!("read failed: {err}")));
+    // 64 KiB 分块复制（std::io::copy 默认 8 KiB），仍严格受 max_bytes 限制。
+    let mut reader = response.into_reader().take(max_bytes.saturating_add(1));
+    let mut buf = [0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    let copied: Result<(), NetError> = loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break Ok(()),
+            Ok(n) => {
+                written += n as u64;
+                if written > max_bytes {
+                    break Err(NetError::new(
+                        None,
+                        format!("response exceeded the {max_bytes} byte limit"),
+                    ));
+                }
+                if let Err(err) = file.write_all(&buf[..n]) {
+                    break Err(NetError::new(None, format!("write failed: {err}")));
+                }
+            }
+            Err(err) => break Err(NetError::new(None, format!("read failed: {err}"))),
         }
     };
+    let flushed = file.flush();
+    drop(file);
+    if let Err(err) = copied {
+        let _ = std::fs::remove_file(&part);
+        return Err(err);
+    }
     if let Err(err) = flushed {
         let _ = std::fs::remove_file(&part);
         return Err(NetError::new(None, format!("write failed: {err}")));
@@ -329,16 +425,8 @@ fn download_candidate_to_file(
         let _ = std::fs::remove_file(&part);
         return Err(NetError::new(None, "the download was empty"));
     }
-    if written > max_bytes {
-        let _ = std::fs::remove_file(&part);
-        return Err(NetError::new(
-            None,
-            format!("response exceeded the {max_bytes} byte limit"),
-        ));
-    }
-    if dest.exists() {
-        let _ = std::fs::remove_file(dest);
-    }
+    // Windows 的 rename 本身会原子替换已存在目标；不再先删旧文件，避免
+    // 中途失败时旧安装包/压缩包被提前删掉留下空窗。
     if let Err(err) = std::fs::rename(&part, dest) {
         let _ = std::fs::remove_file(&part);
         return Err(NetError::new(None, format!("writing {}: {err}", dest.display())));

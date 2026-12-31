@@ -308,6 +308,128 @@ fn styled_glyph_text(text: &str, fg: Hsla, settings: &FloatingSettings, size: f3
         .child(text.to_string())
 }
 
+/// 标点/符号判定：仅用于竖排「符号右旋 90°」开关。字母、数字、汉字与空白
+/// 永不旋转；其余 ASCII 标点、CJK 标点、全角标点与常见音乐/装饰符号视为符号。
+fn is_vertical_rotatable_symbol(c: char) -> bool {
+    if c.is_alphanumeric() || c.is_whitespace() || c.is_control() {
+        return false;
+    }
+    if c.is_ascii_punctuation() {
+        return true;
+    }
+    matches!(
+        c as u32,
+        0x00A1..=0x00BF
+            | 0x2010..=0x2027
+            | 0x2030..=0x205E
+            | 0x3001..=0x303F
+            | 0xFF01..=0xFF0F
+            | 0xFF1A..=0xFF20
+            | 0xFF3B..=0xFF40
+            | 0xFF5B..=0xFF65
+    ) || matches!(
+        c,
+        '♪' | '♫' | '♩' | '♬' | '★' | '☆' | '→' | '←' | '↑' | '↓' | '…' | '—' | '·' | '～'
+    )
+}
+
+/// 该 Glyph 是否应按竖排符号开关顺时针旋转 90°。只对单个符号字符生效。
+fn glyph_rotated(glyph: &Glyph, vertical: bool, settings: &FloatingSettings) -> bool {
+    if !vertical || !settings.rotate_symbols {
+        return false;
+    }
+    let mut chars = glyph.text.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if is_vertical_rotatable_symbol(c))
+}
+
+/// 用 GPUI 的字形变换把单个字符绕字格中心顺时针旋转 90°。布局仍由外层
+/// 固定字格（未旋转时的实测字宽/行高）决定，因此阴影偏移、描边、进度裁剪
+/// 与窗口尺寸全部继续按未旋转的原始几何识别。
+fn rotated_glyph_layer(
+    text: &str,
+    fg: Hsla,
+    settings: &FloatingSettings,
+    size: f32,
+    w: f32,
+    h: f32,
+) -> AnyElement {
+    let text = text.to_string();
+    let family = font_family(settings);
+    let weight = settings.font_weight;
+    canvas(
+        move |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let mut font = Font::default();
+            if !family.is_empty() {
+                font.family = family.clone();
+            }
+            font.weight = FontWeight(weight as f32);
+            let run = TextRun {
+                len: text.len(),
+                font,
+                color: fg,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(text.into(), px(size), &[run], None);
+            let line_h = px(size * 1.12);
+            let adv = shaped.width();
+            let ox = bounds.origin.x + (bounds.size.width - adv) * 0.5;
+            let oy = bounds.origin.y + (bounds.size.height - line_h) * 0.5;
+            let sf = window.scale_factor();
+            let center = bounds.center();
+            let pivot = point(
+                ScaledPixels(f32::from(center.x) * sf),
+                ScaledPixels(f32::from(center.y) * sf),
+            );
+            let back = point(
+                ScaledPixels(-f32::from(center.x) * sf),
+                ScaledPixels(-f32::from(center.y) * sf),
+            );
+            let transform = TransformationMatrix::unit()
+                .translate(pivot)
+                .rotate(Radians(std::f32::consts::FRAC_PI_2))
+                .translate(back);
+            let _ = shaped.paint_transformed(
+                point(ox, oy),
+                line_h,
+                TextAlign::Left,
+                None,
+                transform,
+                window,
+                cx,
+            );
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .w(px(w))
+    .h(px(h))
+    .into_any_element()
+}
+
+/// 主文字 / 阴影 / 描边共用的单字形绘制：普通字符走原文本节点，竖排符号
+/// 走旋转画布。`w`/`h` 始终是未旋转几何下的盒子尺寸。
+fn glyph_layer(
+    text: &str,
+    fg: Hsla,
+    settings: &FloatingSettings,
+    size: f32,
+    w: f32,
+    h: f32,
+    rotated: bool,
+) -> AnyElement {
+    if rotated {
+        rotated_glyph_layer(text, fg, settings, size, w, h)
+    } else {
+        styled_glyph_text(text, fg, settings, size).into_any_element()
+    }
+}
+
 /// 实际测量一行歌词在当前字体/字号下的渲染宽度（含字间距），用于滚动兜底。
 /// 之前用「每字 1em / 半角 0.56em」估算，真实字体更宽时会误判为不溢出，
 /// 结果既没有滚动、又按居中对齐把首字/末字裁掉。这里按真实 shaping 宽度计算，
@@ -458,6 +580,7 @@ fn text_row(
             } else {
                 (glyph.adv.max(1.0), line_h)
             };
+            let rotated = glyph_rotated(glyph, vertical, settings);
             div()
                 .relative()
                 .flex_shrink_0()
@@ -466,7 +589,7 @@ fn text_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(styled_glyph_text(&glyph.text, fg, settings, size))
+                .child(glyph_layer(&glyph.text, fg, settings, size, cw, ch, rotated))
                 .into_any_element()
         })
         .collect();
@@ -500,7 +623,8 @@ fn main_text_row(
             } else {
                 (glyph.adv.max(1.0), line_h)
             };
-            let base = styled_glyph_text(&glyph.text, unplayed, settings, size);
+            let rotated = glyph_rotated(glyph, vertical, settings);
+            let base = glyph_layer(&glyph.text, unplayed, settings, size, cw, ch, rotated);
             let base_cell = div()
                 .relative()
                 .flex_shrink_0()
@@ -522,11 +646,11 @@ fn main_text_row(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(styled_glyph_text(&glyph.text, played, settings, size))
+                    .child(glyph_layer(&glyph.text, played, settings, size, cw, ch, rotated))
                     .into_any_element();
             }
             let adv = glyph.adv.max(1.0);
-            let over = styled_glyph_text(&glyph.text, played, settings, size);
+            let over = glyph_layer(&glyph.text, played, settings, size, cw, ch, rotated);
             // 进行中的卡拉OK覆盖层必须与底层共用同一个「整格 + 居中」几何：
             // 覆盖层只在左上角限宽/限高裁剪，内部仍是完整的 cw×ch 居中字格。
             // 之前把 over 直接绝对定位到 (cw-adv)/2 左上角，小字号下实测字宽
@@ -541,7 +665,7 @@ fn main_text_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(styled_glyph_text(&glyph.text, unplayed, settings, size))
+                .child(glyph_layer(&glyph.text, unplayed, settings, size, cw, ch, rotated))
                 .child(
                     div()
                         .absolute()
@@ -584,7 +708,6 @@ fn shadow_row(
     let line_h = size * 1.12;
     let ratio = if size > 0.01 { sh_size / size } else { 1.0 };
     let cell = |glyph: &Glyph, cw: f32, ch: f32| -> AnyElement {
-        let inner = styled_glyph_text(&glyph.text, solid, settings, sh_size);
         // 阴影字形围绕「与主文字完全相同的字格中心」缩放：
         // 主文字自然宽度（glyph.adv）× 缩放比例 得到阴影自然宽度，
         // 再用 (格宽 - 阴影宽)/2 绝对居中；横竖排、正文/译文/注音共用。
@@ -596,6 +719,7 @@ fn shadow_row(
         let inner_h = sh_size * 1.12;
         let left = (cw - inner_w) * 0.5;
         let top = (ch - inner_h) * 0.5;
+        let rotated = glyph_rotated(glyph, vertical, settings);
         div()
             .relative()
             .flex_shrink_0()
@@ -606,7 +730,17 @@ fn shadow_row(
                     .absolute()
                     .left(px(left))
                     .top(px(top))
-                    .child(inner),
+                    .w(px(inner_w.max(1.0)))
+                    .h(px(inner_h))
+                    .child(glyph_layer(
+                        &glyph.text,
+                        solid,
+                        settings,
+                        sh_size,
+                        inner_w.max(1.0),
+                        inner_h,
+                        rotated,
+                    )),
             )
             .into_any_element()
     };

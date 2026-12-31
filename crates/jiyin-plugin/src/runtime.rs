@@ -653,10 +653,10 @@ fn arch() -> &'static str {
 }
 
 fn aes_ecb(key: &[u8], text: &[u8]) -> Result<Vec<u8>, String> {
-    let mut padded = text.to_vec();
-    let pad = 16 - padded.len() % 16;
-    padded.extend(std::iter::repeat_n(pad as u8, pad));
-    let mut out = padded.clone();
+    let pad = 16 - text.len() % 16;
+    let mut out = Vec::with_capacity(text.len() + pad);
+    out.extend_from_slice(text);
+    out.extend(std::iter::repeat_n(pad as u8, pad));
     match key.len() {
         16 => encrypt_blocks::<aes::Aes128>(key, &mut out),
         24 => encrypt_blocks::<aes::Aes192>(key, &mut out),
@@ -1065,11 +1065,20 @@ fn native_fetch(
             out_headers.push((name.clone(), value.to_string()));
         }
     }
+    // 插件 HTTP 答复必须有硬上限：此前直接 read_to_end 无上限，恶意或异常
+    // 插件源返回超大响应会把宿主内存直接吃满。32 MiB 足够普通 API 使用。
+    const MAX_PLUGIN_FETCH_BYTES: u64 = 32 * 1024 * 1024;
     let mut bytes = Vec::new();
     response
         .into_reader()
+        .take(MAX_PLUGIN_FETCH_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| format!("reading the answer failed: {e}"))?;
+    if bytes.len() as u64 > MAX_PLUGIN_FETCH_BYTES {
+        return Err(format!(
+            "the answer exceeded the {MAX_PLUGIN_FETCH_BYTES} byte limit"
+        ));
+    }
     let body = String::from_utf8_lossy(&bytes).into_owned();
     Ok(FetchResponse {
         status,

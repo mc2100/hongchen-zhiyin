@@ -6,7 +6,7 @@
 use gpui_kit::{App, Image, ImageFormat, ImageSource};
 use jiyin_core::Source;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -1206,14 +1206,7 @@ fn schedule_retry_wake() {
 /// once rather than per picture. Redirects are followed by hand in `fetch`,
 /// which decides which headers may cross hosts.
 fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout_connect(Duration::from_secs(3))
-            .timeout(Duration::from_secs(5))
-            .build()
-    })
+    jiyin_net::image_agent()
 }
 
 /// The hosts to try for a cover: the one its URL names, and for NetEase's
@@ -1333,24 +1326,63 @@ fn fetch(url: &str, headers: Option<&HashMap<String, String>>, target: &Path) ->
         if !(200..300).contains(&status) {
             return Err(format!("status {status}"));
         }
-        let mut bytes = Vec::new();
-        response
-            .into_reader()
-            .take(MAX_FETCH)
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        if bytes.is_empty() {
+        let part = target.with_extension("part");
+        {
+            let mut file = std::fs::File::create(&part).map_err(|error| error.to_string())?;
+            let mut reader = response.into_reader().take(MAX_FETCH.saturating_add(1));
+            let mut buf = [0u8; 64 * 1024];
+            let mut written: u64 = 0;
+            let result: Result<(), String> = loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => {
+                        written += n as u64;
+                        if written > MAX_FETCH {
+                            break Err("the cover is too large".to_string());
+                        }
+                        if let Err(error) = file.write_all(&buf[..n]) {
+                            break Err(error.to_string());
+                        }
+                    }
+                    Err(error) => break Err(error.to_string()),
+                }
+            };
+            if let Err(error) = result {
+                drop(file);
+                let _ = std::fs::remove_file(&part);
+                return Err(error);
+            }
+            let _ = file.flush();
+        }
+        if std::fs::metadata(&part).map(|m| m.len() == 0).unwrap_or(true) {
+            let _ = std::fs::remove_file(&part);
             return Err("the cover was empty".to_string());
         }
-        let part = target.with_extension("part");
-        std::fs::write(&part, &bytes).map_err(|error| error.to_string())?;
         std::fs::rename(&part, target).map_err(|error| error.to_string())?;
         if let Some(dir) = target.parent() {
-            prune(dir, MAX_CACHE);
+            prune_throttled(dir, MAX_CACHE);
         }
         return Ok(());
     }
     Err("too many redirects".to_string())
+}
+
+/// 滚动封面时每取一张都全目录扫描 + 排序是明显的磁盘浪费；限制为每
+/// 15 秒最多回收一次，封面仍持续写入，只是把清理合并成低频操作。
+fn prune_throttled(dir: &Path, max_bytes: u64) {
+    static GATE: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+    let now = std::time::Instant::now();
+    let Ok(mut last) = GATE.get_or_init(|| Mutex::new(None)).lock() else {
+        return;
+    };
+    if let Some(previous) = *last {
+        if now.duration_since(previous) < Duration::from_secs(15) {
+            return;
+        }
+    }
+    *last = Some(now);
+    drop(last);
+    prune(dir, max_bytes);
 }
 
 /// Drops the covers asked for longest ago once those kept take more than

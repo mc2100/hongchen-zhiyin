@@ -225,7 +225,7 @@ impl Seek for Download {
 }
 
 fn request(url: &str, headers: &HashMap<String, String>) -> Result<ureq::Response, String> {
-    let mut request = agent(url).get(url);
+    let mut request = jiyin_net::agent_for_url(url).get(url);
     for (key, value) in headers {
         request = request.set(key, value);
     }
@@ -234,28 +234,6 @@ fn request(url: &str, headers: &HashMap<String, String>) -> Result<ureq::Respons
         Ok(response) => Err(format!("HTTP {}", response.status())),
         Err(error) => Err(error.to_string()),
     }
-}
-
-fn agent(url: &str) -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20));
-    // The sandbox, and more than a few listeners, reach the world through a
-    // proxy; what plays from this machine does not.
-    let local = url::Url::parse(url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(|host| matches!(host, "127.0.0.1" | "localhost" | "::1")))
-        .unwrap_or(false);
-    let proxy = std::env::var("HTTPS_PROXY")
-        .or_else(|_| std::env::var("https_proxy"))
-        .or_else(|_| std::env::var("HTTP_PROXY"))
-        .or_else(|_| std::env::var("http_proxy"));
-    if !local {
-        if let Ok(url) = proxy {
-            if let Ok(proxy) = ureq::Proxy::new(&url) {
-                builder = builder.proxy(proxy);
-            }
-        }
-    }
-    builder.build()
 }
 
 fn fetch(
