@@ -68,6 +68,34 @@ pub fn init(default_dir: PathBuf, custom_root: &str) {
     refresh();
 }
 
+/// 将旧插件目录里的已安装内容（样式包、舞台组件、Folia 社区样式、禁用列表）
+/// 复制到新的集中目录；WebView2 运行缓存不复制，交由下次启动重建。
+pub fn copy_installed_to(from: &Path, to: &Path) -> std::io::Result<()> {
+    fn walk(src: &Path, dst: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == ".stage-folia-webview2" {
+                continue;
+            }
+            let s = entry.path();
+            let d = dst.join(&name);
+            if s.is_dir() {
+                walk(&s, &d)?;
+            } else if !d.exists() {
+                std::fs::copy(&s, &d)?;
+            }
+        }
+        Ok(())
+    }
+    if from == to || !from.is_dir() {
+        return Ok(());
+    }
+    walk(from, to)
+}
+
 fn dir_slot() -> &'static std::sync::RwLock<Option<PathBuf>> {
     static D: OnceLock<std::sync::RwLock<Option<PathBuf>>> = OnceLock::new();
     D.get_or_init(|| std::sync::RwLock::new(None))

@@ -6090,9 +6090,21 @@ impl AppView {
             return;
         }
         self.release_folia_component();
+        let old_dir = crate::style_pack::install_dir();
+        let new_default = self.data_dir.join("style-packs");
+        let new_dir = if dir.trim().is_empty() {
+            new_default.clone()
+        } else {
+            std::path::PathBuf::from(dir.trim()).join("style-packs")
+        };
+        if old_dir != new_dir {
+            let _ = crate::style_pack::copy_installed_to(&old_dir, &new_dir);
+        }
         self.settings.plugin_storage_dir = dir.clone();
         self.settings.save();
-        crate::style_pack::init(self.data_dir.join("style-packs"), &dir);
+        crate::style_pack::init(new_default, &dir);
+        // 新目录若没有本地随附样式包，按首次启动规则补齐（不会覆盖已有项）。
+        crate::style_pack::auto_install_local();
         self.pack_status.clear();
         self.reload_folia_mods(cx);
         cx.notify();
