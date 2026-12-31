@@ -143,6 +143,69 @@ mod imp {
         Ok(())
     }
 
+    const SNAPSHOT_JS: &str = r#"
+(function(){
+  var KEY = 'jiyin_reload_snapshot_v1';
+  function reveal() {
+    var ov = window.__jiyinReloadOverlay;
+    if (!ov) return;
+    window.__jiyinReloadOverlay = null;
+    try {
+      ov.style.transition = 'opacity .26s ease';
+      ov.style.opacity = '0';
+      setTimeout(function(){ try { ov.remove(); } catch(e){} }, 300);
+    } catch(e) { try { ov.remove(); } catch(e2){} }
+  }
+  window.__jiyinRevealNewPage = reveal;
+  // Restore the frozen frame of the previous page while the new style boots.
+  try {
+    var saved = sessionStorage.getItem(KEY);
+    if (saved) {
+      sessionStorage.removeItem(KEY);
+      var ov = document.createElement('iframe');
+      ov.id = 'jiyin-reload-snapshot';
+      ov.setAttribute('sandbox', '');
+      ov.setAttribute('aria-hidden', 'true');
+      ov.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;border:0;z-index:2147483647;pointer-events:none;background:#08080e;opacity:1;';
+      ov.srcdoc = saved;
+      (document.documentElement || document).appendChild(ov);
+      window.__jiyinReloadOverlay = ov;
+      // Safety: never trap the view behind the snapshot if boot is slow.
+      setTimeout(reveal, 5000);
+    }
+  } catch(e) {}
+  window.__jiyinCaptureSnapshot = function() {
+    try {
+      var clone = document.documentElement.cloneNode(true);
+      var live = document.querySelectorAll('canvas');
+      var copy = clone.querySelectorAll('canvas');
+      for (var i = 0; i < live.length && i < copy.length; i++) {
+        try {
+          var w = live[i].width || 0, h = live[i].height || 0;
+          if (w < 2 || h < 2) continue;
+          var url = live[i].toDataURL('image/png');
+          if (!url || url.length < 64 || url.length > 2500000) continue;
+          var img = document.createElement('img');
+          img.src = url;
+          var cs = live[i].style;
+          img.style.cssText = 'left:' + (cs.left || '0') + ';top:' + (cs.top || '0') + ';' +
+            'width:' + (cs.width || '100%') + ';height:' + (cs.height || '100%') + ';' +
+            'position:' + (cs.position && cs.position !== 'static' ? cs.position : 'absolute') + ';' +
+            'object-fit:' + (cs.objectFit || 'fill') + ';display:block;';
+          if (live[i].className) img.className = live[i].className;
+          copy[i].parentNode.replaceChild(img, copy[i]);
+        } catch(e) {}
+      }
+      var drop = clone.querySelectorAll('script,iframe#jiyin-reload-snapshot');
+      for (var j = 0; j < drop.length; j++) drop[j].remove();
+      var html = '<!doctype html>' + clone.outerHTML;
+      if (html.length > 4200000) return;
+      sessionStorage.setItem(KEY, html);
+    } catch(e) {}
+  };
+})();
+"#;
+
     fn page_init_script(fps: u32) -> String {
         // Runs before Folia's own bundle. It:
         // 1. applies Jiyin's render resolution / antialias choice through
@@ -281,6 +344,7 @@ mod imp {
     }} catch (e) {{ window.__jiyinApplyChrome(false); }}
     window.__jiyinSetQuality = function(s, aa) {{
       try {{
+        try {{ if (window.__jiyinCaptureSnapshot) window.__jiyinCaptureSnapshot(); }} catch (e) {{}}
         var u = new URL(window.location.href);
         u.searchParams.set('scale', String(s));
         u.searchParams.set('aa', String(aa || 'auto'));
@@ -342,6 +406,7 @@ mod imp {
         if (done) return;
         done = true;
         sendReady();
+        try {{ if (window.__jiyinRevealNewPage) window.__jiyinRevealNewPage(); }} catch (e) {{}}
         setTimeout(function() {{
           try {{ if (window.__jiyinPingFrames) window.__jiyinPingFrames(); }} catch (e) {{}}
         }}, 80);
@@ -390,8 +455,10 @@ mod imp {
     if (document.readyState !== 'loading') check();
     setTimeout(function() {{ clearInterval(timer); post(); }}, 4500);
   }} catch (e) {{}}
+  try {{ {snapshot_js} }} catch (e) {{}}
 }})();"#,
-            mods_bridge = crate::folia_mods::bridge_script()
+            mods_bridge = crate::folia_mods::bridge_script(),
+            snapshot_js = SNAPSHOT_JS
         )
     }
 
@@ -723,8 +790,12 @@ mod imp {
                 Event::UserEvent(HostEvent::ReloadPage) => {
                     // Reload in place after a style switch needs a different
                     // community mod list. Keep `shown` true so the dark host
-                    // stays revealed and never flashes white.
-                    let _ = webview.evaluate_script("window.location.reload()");
+                    // stays revealed and never flashes white, and freeze the
+                    // current rendered frame as an overlay the fresh page
+                    // fades out once it has painted its first real frame.
+                    let _ = webview.evaluate_script(
+                        "try{if(window.__jiyinCaptureSnapshot)window.__jiyinCaptureSnapshot();}catch(e){};setTimeout(function(){window.location.reload();},60);",
+                    );
                 }
                 Event::UserEvent(HostEvent::SetChromeHidden(hidden)) => {
                     // Self-contained script (does not depend on any helper

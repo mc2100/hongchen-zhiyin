@@ -29,12 +29,15 @@ cargo build --release -p jiyin-app
 cargo test -p jiyin-core -p jiyin-plugin -p jiyin-player -p jiyin-ui
 ```
 
-> 如果项目路径包含中文导致 MSVC 链接器找不到文件，建议在纯 ASCII 路径下操作，或使用 MSYS2 bash 设置 `PATH=/mingw64/bin:$PATH` 与纯 ASCII 的 `CARGO_TARGET_DIR`（例如 `C:\jy-target\cargo-target`）后调用 `cargo.exe build --release -p jiyin-app`。
+> 本机统一约定：所有本地构建/打包/归档内容都放在仓库内被 `.gitignore` 忽略的 `.local\` 目录，不再散落于 `C:\jy-target`、`C:\jybuild-target` 或桌面。由于 MSVC `windres` 对中文路径支持不佳，本机额外建立两个零占用的 ASCII 目录联接：`C:\hc-src` → 仓库根目录、`C:\hc-build` → `<仓库>\.local\build-env`；实际文件仍全部存放在仓库 `.local\` 内。推荐用 MSYS2 bash 执行 `export PATH=/mingw64/bin:$PATH; export CARGO_TARGET_DIR=/c/hc-build/cargo-target; export GPUI_SHADERS_DIR=C:/hc-build/cargo-target/release/build/gpui-fast-d3d11/11a34cd5905e2f06/out; cd /c/hc-src && cargo build --release -p jiyin-app`。`scripts/build-release.ps1` 默认从 `.local\build-env\cargo-target\release\jiyin-app.exe` 取产物，并输出安装包 / 便携版 / `SHA256SUMS.txt` 到 `.local\dist\`。
 
 ## 3. 目录与数据
 
 | 路径 | 用途 |
 | --- | --- |
+| `<仓库>\.local\build-env\` | 本机 Cargo 构建环境与 `cargo-target` 缓存（不进 Git、不上传；`C:\hc-build` 为其 ASCII 入口） |
+| `<仓库>\.local\dist\` | 打包输出的安装版 / 便携版 / `SHA256SUMS.txt` |
+| `<仓库>\.local\legacy\` | 历史旧版源码、旧备份项目与日志归档（只保留在本机，不进 Git） |
 | `%APPDATA%\jiyin\` | 默认应用数据：`settings.json`、`plugins/`、`style-packs/`、`updates/` 等 |
 | `%APPDATA%\jiyin\plugins\` | 音源 / 脚本插件安装目录 |
 | `%APPDATA%\jiyin\style-packs\` | 默认样式包 / 舞台组件 / Folia 社区样式目录（可在设置中修改集中存储根目录） |

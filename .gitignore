@@ -2,6 +2,7 @@
 /target
 /dist
 /.tmp
+/.local/
 /jiyin.exe
 **/*.rs.bk
 *.log

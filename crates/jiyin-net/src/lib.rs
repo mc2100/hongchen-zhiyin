@@ -239,15 +239,38 @@ pub fn github_token() -> Option<String> {
 /// Calls a GitHub REST API URL with the standard headers and optional token.
 pub fn github_api_json<T: DeserializeOwned>(url: &str, timeout: Duration) -> Result<T, NetError> {
     let token = github_token();
-    let bytes = get_bytes(
-        url,
-        timeout,
-        8 * 1024 * 1024,
-        Some("application/vnd.github+json"),
-        token.as_deref(),
-    )?;
-    serde_json::from_slice(&bytes)
-        .map_err(|err| NetError::new(None, format!("GitHub's answer isn't what it should be: {err}")))
+    let mut candidates = vec![(url.to_string(), token.clone())];
+    for candidate in github_download_urls(url) {
+        if candidate != url {
+            candidates.push((candidate, None));
+        }
+    }
+    let mut first_error = None;
+    for (candidate, bearer) in candidates {
+        let result = get_bytes(
+            &candidate,
+            timeout,
+            8 * 1024 * 1024,
+            Some("application/vnd.github+json"),
+            bearer.as_deref(),
+        )
+        .and_then(|bytes| {
+            serde_json::from_slice(&bytes)
+                .map_err(|err| NetError::new(None, format!("GitHub's answer isn't what it should be: {err}")))
+        });
+        match result {
+            Ok(value) => return Ok(value),
+            Err(err) => {
+                if err.is_not_found() {
+                    return Err(err);
+                }
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| NetError::new(None, "all GitHub channels failed")))
 }
 
 #[cfg(test)]
