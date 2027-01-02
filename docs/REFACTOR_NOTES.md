@@ -1042,3 +1042,4 @@
 - 主项目 cargo test --workspace --lib 332 passed；cargo check --release -p jiyin-app 通过；强制 release 构建 32,360,960 字节 SHA-256 BC3E83F4F95C6848D6B8BAFF054A08C1B6985729AF4B00A5A8AE5A35A3FF26BB，写入 ackups\\红尘之音.exe。
 - scripts/build-release.ps1 -Version 0.2.0 生成 dist/HongChenZhiYin-v0.2.0-win-x64-portable.zip、Setup.exe、SHA256SUMS.txt。
 - hczy-refactor 目录保留作为回退存档；原项目 .git 历史保留。
+- GitHub 云端结算：main 已推送至 068468；tag 0.2.0 已推送；Release https://github.com/mc2100/hongchen-zhiyin/releases/tag/v0.2.0 已创建并上传 HongChenZhiYin-v0.2.0-win-x64-Setup.exe、HongChenZhiYin-v0.2.0-win-x64-portable.zip、SHA256SUMS.txt。
