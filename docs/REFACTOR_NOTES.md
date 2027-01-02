@@ -1034,3 +1034,11 @@
    Copy-Item -LiteralPath "$main\backups\红尘之音.pre-promote.bak.exe" -Destination "$main\backups\红尘之音.exe" -Force
    ```
    若已推送：`git revert <promote-commit>` 并重新上传旧版 Release 资产（需授权）。
+
+### 7.13 重构分支晋升主项目（v0.2.0，2027-01-02）
+
+- 原项目 dc850dc 打本地 tag pre-refactor-v0.1.4；原交付 ackups\\jiyin.exe 备份为 ackups\\jiyin.r107.bak.exe。
+- hczy-refactor HEAD 414430b 同步至主项目，提交 c193801（重构合入）；版本递增  .2.0 提交 099f83。
+- 主项目 cargo test --workspace --lib 332 passed；cargo check --release -p jiyin-app 通过；强制 release 构建 32,360,960 字节 SHA-256 BC3E83F4F95C6848D6B8BAFF054A08C1B6985729AF4B00A5A8AE5A35A3FF26BB，写入 ackups\\红尘之音.exe。
+- scripts/build-release.ps1 -Version 0.2.0 生成 dist/HongChenZhiYin-v0.2.0-win-x64-portable.zip、Setup.exe、SHA256SUMS.txt。
+- hczy-refactor 目录保留作为回退存档；原项目 .git 历史保留。
