@@ -84,11 +84,11 @@ impl Local {
     }
 
     pub fn folders(&self) -> Vec<String> {
-        self.lib.lock().unwrap().folders.clone()
+        self.lib.lock().unwrap_or_else(|e| e.into_inner()).folders.clone()
     }
 
     pub fn track_count(&self) -> usize {
-        self.catalog.read().unwrap().len()
+        self.catalog.read().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn scanning(&self) -> bool {
@@ -97,11 +97,11 @@ impl Local {
 
     /// Sets what is called after what is listed changes.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
-        *self.on_change.lock().unwrap() = Some(Arc::new(callback));
+        *self.on_change.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(callback));
     }
 
     fn notify(&self) {
-        let callback = self.on_change.lock().unwrap().clone();
+        let callback = self.on_change.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(callback) = callback {
             callback();
         }
@@ -110,7 +110,7 @@ impl Local {
     /// Keeps the folders and scans them.
     pub fn add_folders(&self, paths: &[String]) {
         {
-            let mut library = self.lib.lock().unwrap();
+            let mut library = self.lib.lock().unwrap_or_else(|e| e.into_inner());
             for path in paths {
                 if path.is_empty() {
                     continue;
@@ -129,7 +129,7 @@ impl Local {
     /// Keeps the folders and scans them off the caller's thread.
     pub fn add_folders_async(self: &Arc<Self>, paths: &[String]) {
         {
-            let mut library = self.lib.lock().unwrap();
+            let mut library = self.lib.lock().unwrap_or_else(|e| e.into_inner());
             for path in paths {
                 if path.is_empty() {
                     continue;
@@ -149,7 +149,7 @@ impl Local {
     pub fn remove_folder(&self, path: &str) {
         let abs = clean_path(path);
         {
-            let mut library = self.lib.lock().unwrap();
+            let mut library = self.lib.lock().unwrap_or_else(|e| e.into_inner());
             library.folders.retain(|folder| folder != &abs);
             let _ = library::save(&self.dir, &library);
         }
@@ -181,7 +181,7 @@ impl Local {
 
     fn scan_inner(&self) {
         let folders = self.folders();
-        let previous = self.catalog.read().unwrap().clone();
+        let previous = self.catalog.read().unwrap_or_else(|e| e.into_inner()).clone();
         let files = scan::walk(&folders);
         let mut current: HashMap<String, Entry> = HashMap::with_capacity(files.len());
         for found in &files {
@@ -198,12 +198,12 @@ impl Local {
         }
         scan::save_index(&self.dir, &current);
         let catalog = catalog::build(current.into_values().collect());
-        *self.catalog.write().unwrap() = Arc::new(catalog);
+        *self.catalog.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(catalog);
         self.notify();
     }
 
     fn catalog(&self) -> Arc<Catalog> {
-        self.catalog.read().unwrap().clone()
+        self.catalog.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn change(
@@ -211,7 +211,7 @@ impl Local {
         apply: impl FnOnce(&mut Library) -> SourceResult<()>,
         notify: bool,
     ) -> SourceResult<()> {
-        let mut library = self.lib.lock().unwrap();
+        let mut library = self.lib.lock().unwrap_or_else(|e| e.into_inner());
         apply(&mut library)?;
         let saved = library::save(&self.dir, &library).map_err(SourceError::message);
         drop(library);
@@ -424,7 +424,7 @@ impl Source for Local {
 
     fn playlists(&self) -> SourceResult<Vec<Playlist>> {
         let catalog = self.catalog();
-        let library = self.lib.lock().unwrap();
+        let library = self.lib.lock().unwrap_or_else(|e| e.into_inner());
         Ok(library
             .playlists
             .iter()
@@ -434,7 +434,7 @@ impl Source for Local {
 
     fn playlist(&self, id: &str) -> SourceResult<Playlist> {
         let catalog = self.catalog();
-        let library = self.lib.lock().unwrap();
+        let library = self.lib.lock().unwrap_or_else(|e| e.into_inner());
         let playlist = library.playlist(id).ok_or_else(|| no_playlist(id))?;
         let mut out = self.public_playlist(playlist, &catalog);
         out.tracks = catalog.resolve(&playlist.tracks);
@@ -471,14 +471,14 @@ impl Source for Local {
 
     fn liked(&self, offset: i64) -> SourceResult<Page> {
         let catalog = self.catalog();
-        let likes = self.lib.lock().unwrap().likes.clone();
+        let likes = self.lib.lock().unwrap_or_else(|e| e.into_inner()).likes.clone();
         let (tracks, more) = page_of(&catalog.resolve(&likes), offset);
         Ok(Page { tracks, more })
     }
 
     fn recent(&self) -> SourceResult<Vec<Track>> {
         let catalog = self.catalog();
-        let ids = self.lib.lock().unwrap().recent.clone();
+        let ids = self.lib.lock().unwrap_or_else(|e| e.into_inner()).recent.clone();
         let mut tracks = catalog.resolve(&ids);
         tracks.truncate(SHOW_RECENT);
         Ok(tracks)
@@ -570,7 +570,7 @@ impl Source for Local {
     }
 
     fn is_liked(&self, ids: &[String]) -> SourceResult<HashMap<String, bool>> {
-        let likes: HashSet<String> = self.lib.lock().unwrap().likes.iter().cloned().collect();
+        let likes: HashSet<String> = self.lib.lock().unwrap_or_else(|e| e.into_inner()).likes.iter().cloned().collect();
         Ok(ids
             .iter()
             .map(|id| (id.clone(), likes.contains(id)))
@@ -857,5 +857,71 @@ mod tests {
         assert_eq!(local.liked(0).unwrap().tracks.len(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_reads_and_writes_do_not_panic() {
+        let dir = std::env::temp_dir().join(format!("jiyin-local-concurrent-{}", std::process::id()));
+        let local = Arc::new(Local::new(&dir));
+        let mut joins = Vec::new();
+        for i in 0..6 {
+            let local = local.clone();
+            joins.push(std::thread::spawn(move || {
+                for round in 0..10 {
+                    let _ = local.track_count();
+                    let _ = local.playlists();
+                    let _ = local.liked(0);
+                    let _ = local.recent();
+                    if (i + round) % 2 == 0 {
+                        let _ = local.like(&format!("track-{i}-{round}"), true);
+                    } else {
+                        let _ = local.create_playlist(&format!("pl-{i}-{round}"));
+                    }
+                }
+            }));
+        }
+        for join in joins {
+            join.join().expect("worker thread must not panic");
+        }
+        // Synthetic ids are not in the catalog, so `liked` resolves them away;
+        // check the library state directly instead.
+        let liked = local
+            .is_liked(&["track-0-0".to_string()])
+            .unwrap();
+        assert_eq!(liked.get("track-0-0"), Some(&true));
+        assert!(!local.playlists().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poisoned_mutex_recovers_through_into_inner() {
+        use std::sync::Mutex;
+        let mutex = Arc::new(Mutex::new(vec![1, 2, 3]));
+        let panicker = mutex.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard = panicker.lock().unwrap();
+            panic!("intentional: poison the mutex");
+        });
+        let _ = handle.join();
+        let guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(*guard, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn poisoned_rwlock_recovers_both_read_and_write() {
+        use std::sync::RwLock;
+        let lock = Arc::new(RwLock::new(vec![1, 2, 3]));
+        let panicker = lock.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard = panicker.write().unwrap();
+            panic!("intentional: poison the rwlock");
+        });
+        let _ = handle.join();
+        let read = lock.read().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(*read, vec![1, 2, 3]);
+        drop(read);
+        let mut write = lock.write().unwrap_or_else(|e| e.into_inner());
+        write.push(4);
+        assert_eq!(*write, vec![1, 2, 3, 4]);
     }
 }

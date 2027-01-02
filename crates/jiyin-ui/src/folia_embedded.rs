@@ -41,15 +41,6 @@ impl Default for Desired {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct RectF {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-}
-
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -71,6 +62,8 @@ mod imp {
         SetQuality { scale: f32, antialias: String },
         SetChromeHidden(bool),
         ReloadPage,
+        /// The freshly navigated document reported `jiyin-ready`.
+        PageReady,
         FrameTimeout,
     }
 
@@ -151,27 +144,65 @@ mod imp {
     if (!ov) return;
     window.__jiyinReloadOverlay = null;
     try {
-      ov.style.transition = 'opacity .26s ease';
-      ov.style.opacity = '0';
-      setTimeout(function(){ try { ov.remove(); } catch(e){} }, 300);
-    } catch(e) { try { ov.remove(); } catch(e2){} }
+      ov.remove();
+    } catch(e) { try { if (ov.parentNode) ov.parentNode.removeChild(ov); } catch(e2){} }
   }
   window.__jiyinRevealNewPage = reveal;
   // Restore the frozen frame of the previous page while the new style boots.
   try {
     var saved = sessionStorage.getItem(KEY);
-    if (saved) {
+    if (saved && saved.length > 64) {
       sessionStorage.removeItem(KEY);
       var ov = document.createElement('iframe');
       ov.id = 'jiyin-reload-snapshot';
+      // Static snapshot: no scripts, no same-origin privileges.
       ov.setAttribute('sandbox', '');
       ov.setAttribute('aria-hidden', 'true');
       ov.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;border:0;z-index:2147483647;pointer-events:none;background:#08080e;opacity:1;';
-      ov.srcdoc = saved;
-      (document.documentElement || document).appendChild(ov);
+      // CRITICAL: the init script runs at document-start, before the HTML
+      // parser has created <html>/<body>. Appending an element directly to
+      // `document` (the old fallback) makes the parser abort and leaves the
+      // new document with no root, so Folia/React never mounts and every
+      // switched style stays black/white. Keep the iframe detached until the
+      // parser has created a real element host, then attach it under <body>
+      // (never under Document itself).
+      var attachTimer = null;
+      var attachObs = null;
+      function attach() {
+        if (window.__jiyinReloadOverlay !== ov) {
+          if (attachTimer !== null) { clearInterval(attachTimer); attachTimer = null; }
+          if (attachObs) { try { attachObs.disconnect(); } catch(e) {} attachObs = null; }
+          try { document.removeEventListener('DOMContentLoaded', attach); } catch(e) {}
+          return true;
+        }
+        var host = document.body || document.documentElement;
+        if (!host || host.nodeType !== 1) return false;
+        try {
+          if (ov.parentNode !== host) host.appendChild(ov);
+        } catch(e) { return false; }
+        if (attachTimer !== null) { clearInterval(attachTimer); attachTimer = null; }
+        if (attachObs) { try { attachObs.disconnect(); } catch(e) {} attachObs = null; }
+        try { document.removeEventListener('DOMContentLoaded', attach); } catch(e) {}
+        return true;
+      }
       window.__jiyinReloadOverlay = ov;
+      ov.srcdoc = saved;
+      if (!attach()) {
+        try {
+          attachObs = new MutationObserver(function() { attach(); });
+          attachObs.observe(document, { childList: true, subtree: true });
+        } catch(e) { attachObs = null; }
+        attachTimer = setInterval(attach, 16);
+        document.addEventListener('DOMContentLoaded', attach);
+      }
       // Safety: never trap the view behind the snapshot if boot is slow.
       setTimeout(reveal, 5000);
+      // Second watchdog: if the overlay somehow survived the new page's
+      // ready marker, remove it once more so it can never permanently cover
+      // the stage.
+      setTimeout(function() { try { reveal(); } catch(e) {} }, 8000);
+    } else if (saved) {
+      sessionStorage.removeItem(KEY);
     }
   } catch(e) {}
   window.__jiyinCaptureSnapshot = function() {
@@ -179,12 +210,34 @@ mod imp {
       var clone = document.documentElement.cloneNode(true);
       var live = document.querySelectorAll('canvas');
       var copy = clone.querySelectorAll('canvas');
+      function canvasFallback(canvasCopy, liveCanvas) {
+        try {
+          var cs = liveCanvas.style;
+          var box = document.createElement('div');
+          box.setAttribute('data-jiyin-snapshot-canvas-fallback', '1');
+          box.style.cssText = 'left:' + (cs.left || '0') + ';top:' + (cs.top || '0') + ';' +
+            'width:' + (cs.width || '100%') + ';height:' + (cs.height || '100%') + ';' +
+            'position:' + (cs.position && cs.position !== 'static' ? cs.position : 'absolute') + ';' +
+            'background:linear-gradient(160deg,#13131c,#08080e 70%);pointer-events:none;';
+          if (liveCanvas.className) box.className = liveCanvas.className;
+          if (canvasCopy.parentNode) canvasCopy.parentNode.replaceChild(box, canvasCopy);
+        } catch(e) {
+          try { if (canvasCopy.parentNode) canvasCopy.parentNode.removeChild(canvasCopy); } catch(e2) {}
+        }
+      }
       for (var i = 0; i < live.length && i < copy.length; i++) {
         try {
           var w = live[i].width || 0, h = live[i].height || 0;
-          if (w < 2 || h < 2) continue;
-          var url = live[i].toDataURL('image/png');
-          if (!url || url.length < 64 || url.length > 2500000) continue;
+          if (w < 2 || h < 2) {
+            canvasFallback(copy[i], live[i]);
+            continue;
+          }
+          var url = '';
+          try { url = live[i].toDataURL('image/png'); } catch (drawErr) { url = ''; }
+          if (!url || url.length < 64 || url.length > 2500000) {
+            canvasFallback(copy[i], live[i]);
+            continue;
+          }
           var img = document.createElement('img');
           img.src = url;
           var cs = live[i].style;
@@ -194,10 +247,31 @@ mod imp {
             'object-fit:' + (cs.objectFit || 'fill') + ';display:block;';
           if (live[i].className) img.className = live[i].className;
           copy[i].parentNode.replaceChild(img, copy[i]);
-        } catch(e) {}
+        } catch(e) {
+          canvasFallback(copy[i], live[i]);
+        }
       }
-      var drop = clone.querySelectorAll('script,iframe#jiyin-reload-snapshot');
-      for (var j = 0; j < drop.length; j++) drop[j].remove();
+      // Strip everything executable from the frozen copy: script elements,
+      // nested frames, event-handler attributes and javascript: URLs. The
+      // overlay iframe is sandboxed without allow-scripts, so any leftover
+      // executable markup only produces console errors (and could otherwise
+      // run if the sandbox attribute were ever dropped).
+      var drop = clone.querySelectorAll('script,noscript,iframe,frame,frameset,object,embed,meta[http-equiv="refresh" i]');
+      for (var j = 0; j < drop.length; j++) {
+        try { drop[j].remove(); } catch(e) { try { drop[j].parentNode.removeChild(drop[j]); } catch(e2) {} }
+      }
+      var all = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*')));
+      for (var n = 0; n < all.length; n++) {
+        var attrs = all[n] && all[n].attributes;
+        if (!attrs) continue;
+        for (var k = attrs.length - 1; k >= 0; k--) {
+          var name = attrs[k].name.toLowerCase();
+          var value = String(attrs[k].value || '').replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+          if (name.indexOf('on') === 0 || name === 'srcdoc' || value.indexOf('javascript:') === 0) {
+            try { all[n].removeAttribute(attrs[k].name); } catch(e) {}
+          }
+        }
+      }
       var html = '<!doctype html>' + clone.outerHTML;
       if (html.length > 4200000) return;
       sessionStorage.setItem(KEY, html);
@@ -219,9 +293,22 @@ mod imp {
             r#"(function(){{
   try {{ {mods_bridge} }} catch (e) {{}}
   try {{
+    // Folia only honors the discrete scale presets below; any other value is
+    // silently dropped to 1 by the bundle. Snap here so the persisted quality
+    // matches what Folia actually renders.
+    var JIYIN_SCALES = [0.5, 0.75, 1, 1.5, 2];
+    window.__jiyinSnapScale = function(v) {{
+      v = parseFloat(v);
+      if (!isFinite(v) || v <= 0) return 1;
+      var best = 1, bd = Infinity;
+      for (var i = 0; i < JIYIN_SCALES.length; i++) {{
+        var d = Math.abs(v - JIYIN_SCALES[i]);
+        if (d < bd) {{ bd = d; best = JIYIN_SCALES[i]; }}
+      }}
+      return best;
+    }};
     var p = new URLSearchParams(window.location.search);
-    var scale = parseFloat(p.get('scale') || '1');
-    if (!isFinite(scale) || scale <= 0) scale = 1;
+    var scale = window.__jiyinSnapScale(p.get('scale'));
     var aa = p.get('aa') || 'auto';
     if (['auto','on','off'].indexOf(aa) < 0) aa = 'auto';
     localStorage.setItem('lyric_render_quality', JSON.stringify({{ scale: scale, antialias: aa }}));
@@ -292,6 +379,29 @@ mod imp {
       }}
       nativeRaf(step);
     }};
+    // Watch WebGL/WebGPU canvases for context loss. A lost context usually
+    // leaves the Folia canvas permanently black; reporting it lets Rust roll
+    // the render scale back to the last good preset instead of sitting on a
+    // black stage. New canvases are picked up by a short poll.
+    window.__jiyinBindCanvas = function(cv) {{
+      if (!cv || cv.__jiyinCtxBound) return;
+      cv.__jiyinCtxBound = true;
+      cv.addEventListener('webglcontextlost', function(e) {{
+        try {{ e.preventDefault(); }} catch (x) {{}}
+        try {{ if (window.ipc && window.ipc.postMessage) window.ipc.postMessage('jiyin-context-lost'); }} catch (x) {{}}
+      }});
+      cv.addEventListener('webglcontextrestored', function() {{
+        try {{ if (window.ipc && window.ipc.postMessage) window.ipc.postMessage('jiyin-context-restored'); }} catch (x) {{}}
+      }});
+    }};
+    window.__jiyinScanCanvases = function() {{
+      try {{
+        var cvs = document.querySelectorAll('canvas');
+        for (var i = 0; i < cvs.length; i++) window.__jiyinBindCanvas(cvs[i]);
+      }} catch (e) {{}}
+    }};
+    setInterval(window.__jiyinScanCanvases, 1000);
+    document.addEventListener('DOMContentLoaded', window.__jiyinScanCanvases);
     // Sync the bottom subtitle overlay with Jiyin's native chrome: when the
     // GPUI top tabs / transport bar are visible the Folia subtitle rows float
     // just above the player bar (never underneath it); when all UI fades away
@@ -345,9 +455,11 @@ mod imp {
     window.__jiyinSetQuality = function(s, aa) {{
       try {{
         try {{ if (window.__jiyinCaptureSnapshot) window.__jiyinCaptureSnapshot(); }} catch (e) {{}}
+        var snapped = (typeof window.__jiyinSnapScale === 'function') ? window.__jiyinSnapScale(s) : Number(s) || 1;
+        if (['auto','on','off'].indexOf(aa) < 0) aa = 'auto';
         var u = new URL(window.location.href);
-        u.searchParams.set('scale', String(s));
-        u.searchParams.set('aa', String(aa || 'auto'));
+        u.searchParams.set('scale', String(snapped));
+        u.searchParams.set('aa', String(aa));
         window.location.replace(u.toString());
       }} catch (e) {{}}
     }};
@@ -473,7 +585,7 @@ mod imp {
         last_size: &mut Option<(i32, i32)>,
         shown: &AtomicBool,
         window_shown: &AtomicBool,
-        page_ready: &AtomicBool,
+        _page_ready: &AtomicBool,
         frame_ready: &AtomicBool,
     ) -> bool {
         let desired = {
@@ -597,7 +709,9 @@ mod imp {
         fps: u32,
         shared: Arc<Mutex<Desired>>,
         shown: Arc<AtomicBool>,
+        page_ready: Arc<AtomicBool>,
         frame_ready: Arc<AtomicBool>,
+        context_lost: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
         ready_tx: Sender<Result<Ready, String>>,
     ) {
@@ -657,14 +771,15 @@ mod imp {
         }
         let _ = std::fs::create_dir_all(&data_dir);
         let mut ctx = WebContext::new(Some(data_dir));
-        let page_ready = Arc::new(AtomicBool::new(false));
         let window_shown = Arc::new(AtomicBool::new(false));
-        let frame_ready = Arc::new(AtomicBool::new(false));
         let page_ready_ipc = page_ready.clone();
         let window_shown_ipc = window_shown.clone();
         let frame_ready_ipc = frame_ready.clone();
+        let context_lost_ipc = context_lost.clone();
         let shown_ipc = shown.clone();
         let stage_dbg = std::env::var("JIYIN_STAGE_DEBUG").ok().as_deref() == Some("1");
+        let proxy = event_loop.create_proxy();
+        let proxy_ipc = proxy.clone();
         let builder = WebViewBuilder::new_with_web_context(&mut ctx)
             .with_url(url)
             .with_devtools(true)
@@ -674,8 +789,18 @@ mod imp {
                 let body = req.body().trim();
                 if body == "jiyin-ready" {
                     page_ready_ipc.store(true, Ordering::Release);
+                    // A new document (style/quality reload) starts with its
+                    // JS rAF gate active. Tell the event loop so it replays
+                    // the real parked/active state once the new page exists.
+                    let _ = proxy_ipc.send_event(HostEvent::PageReady);
                 } else if body == "jiyin-frame" {
                     frame_ready_ipc.store(true, Ordering::Release);
+                } else if body == "jiyin-context-lost" {
+                    context_lost_ipc.store(true, Ordering::Release);
+                    return;
+                } else if body == "jiyin-context-restored" {
+                    context_lost_ipc.store(false, Ordering::Release);
+                    return;
                 } else {
                     return;
                 }
@@ -699,7 +824,6 @@ mod imp {
                 return;
             }
         };
-        let proxy = event_loop.create_proxy();
         if ready_tx.send(Ok(Ready { hwnd, proxy: proxy.clone() })).is_err() {
             return;
         }
@@ -777,6 +901,13 @@ mod imp {
                         "off" => "off",
                         _ => "auto",
                     };
+                    // The reload below produces a fresh page: drop the old
+                    // ready/frame/context flags so the quality guard in Rust
+                    // waits for the NEW page to report, instead of trusting
+                    // stale flags from the previous frame.
+                    page_ready.store(false, Ordering::Release);
+                    frame_ready.store(false, Ordering::Release);
+                    context_lost.store(false, Ordering::Release);
                     // Keep `shown` true while Folia reloads in place at the same
                 // origin: the main window stays transparent over a dark
                 // WebView background instead of flashing the light stage.
@@ -793,9 +924,25 @@ mod imp {
                     // stays revealed and never flashes white, and freeze the
                     // current rendered frame as an overlay the fresh page
                     // fades out once it has painted its first real frame.
+                    page_ready.store(false, Ordering::Release);
+                    frame_ready.store(false, Ordering::Release);
+                    context_lost.store(false, Ordering::Release);
+                    // The fresh document starts with `__jiyinActive = true`.
+                    // Reset the host-side dedup bit so the next Sync re-sends
+                    // the real parked/active state (otherwise a prewarmed
+                    // parked host keeps its rAF loop running after a reload).
+                    page_active = false;
                     let _ = webview.evaluate_script(
                         "try{if(window.__jiyinCaptureSnapshot)window.__jiyinCaptureSnapshot();}catch(e){};setTimeout(function(){window.location.reload();},60);",
                     );
+                }
+                Event::UserEvent(HostEvent::PageReady) => {
+                    // New document finished booting: drop the dedup bit and
+                    // replay the current desired active/parked state so a
+                    // prewarmed parked host pauses its rAF loop again and an
+                    // active host resumes it.
+                    page_active = false;
+                    let _ = proxy.send_event(HostEvent::Sync);
                 }
                 Event::UserEvent(HostEvent::SetChromeHidden(hidden)) => {
                     // Self-contained script (does not depend on any helper
@@ -853,6 +1000,56 @@ mod imp {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The reload snapshot overlay must never be appended before the HTML
+        /// parser has created <html>/<body>. Appending an element to the
+        /// `Document` node at document-start empties the document tree and
+        /// leaves Folia's fresh page unrooted (every style switch after the
+        /// first went black/white).
+        #[test]
+        fn reload_snapshot_waits_for_a_real_element_host() {
+            assert!(
+                !SNAPSHOT_JS.contains("(document.documentElement || document).appendChild"),
+                "must never append the snapshot overlay to the Document node"
+            );
+            assert!(SNAPSHOT_JS.contains("document.body || document.documentElement"));
+            assert!(SNAPSHOT_JS.contains("host.nodeType !== 1"));
+            assert!(SNAPSHOT_JS.contains("MutationObserver"));
+            assert!(SNAPSHOT_JS.contains("attachObs.observe(document, { childList: true, subtree: true })"));
+            assert!(SNAPSHOT_JS.contains("DOMContentLoaded"));
+        }
+
+        /// The frozen snapshot is static: no script/frame markup, inline
+        /// handlers or javascript: URLs may survive into the sandboxed srcdoc.
+        #[test]
+        fn reload_snapshot_strips_executable_markup() {
+            assert!(SNAPSHOT_JS.contains("script,noscript,iframe,frame,frameset,object,embed"));
+            assert!(SNAPSHOT_JS.contains("name.indexOf('on') === 0"));
+            assert!(SNAPSHOT_JS.contains("javascript:"));
+            assert!(SNAPSHOT_JS.contains("name === 'srcdoc'"));
+        }
+
+        #[test]
+        fn reload_snapshot_replaces_unreadable_canvas_with_a_placeholder() {
+            assert!(SNAPSHOT_JS.contains("jiyin-snapshot-canvas-fallback"));
+            assert!(SNAPSHOT_JS.contains("try { url = live[i].toDataURL('image/png'); } catch (drawErr)"));
+            // A failed/oversized toDataURL must still swap out the cloned
+            // <canvas> so the frozen frame does not show an empty hole.
+            assert!(SNAPSHOT_JS.contains("canvasFallback(copy[i], live[i])"));
+        }
+
+        #[test]
+        fn page_init_script_carries_the_snapshot_boot_guard() {
+            let script = page_init_script(60);
+            assert!(script.contains("jiyin_reload_snapshot_v1"));
+            assert!(script.contains("MutationObserver"));
+            assert!(!script.contains("(document.documentElement || document).appendChild"));
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -876,7 +1073,9 @@ mod imp {
         _fps: u32,
         _shared: Arc<Mutex<Desired>>,
         _shown: Arc<AtomicBool>,
+        _page_ready: Arc<AtomicBool>,
         _frame_ready: Arc<AtomicBool>,
+        _context_lost: Arc<AtomicBool>,
         _stop: Arc<AtomicBool>,
         ready_tx: Sender<Result<Ready, String>>,
     ) {
@@ -890,6 +1089,9 @@ pub struct EmbeddedHost {
     hwnd: isize,
     proxy: Option<imp::HostEventProxy>,
     shown: Arc<AtomicBool>,
+    page_ready: Arc<AtomicBool>,
+    frame_ready: Arc<AtomicBool>,
+    context_lost: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
     done: Option<Receiver<()>>,
     join: Option<JoinHandle<()>>,
@@ -927,14 +1129,18 @@ impl EmbeddedHost {
         let fps = fps.clamp(10, 60);
         let shared = Arc::new(Mutex::new(Desired::default()));
         let shown = Arc::new(AtomicBool::new(false));
+        let page_ready = Arc::new(AtomicBool::new(false));
         let frame_ready = Arc::new(AtomicBool::new(false));
+        let context_lost = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let shared_thread = shared.clone();
         let shown_thread = shown.clone();
+        let page_thread = page_ready.clone();
         let frame_thread = frame_ready.clone();
+        let lost_thread = context_lost.clone();
         let stop_thread = stop.clone();
         let alive_thread = alive.clone();
         let component = component_dir.to_path_buf();
@@ -952,7 +1158,9 @@ impl EmbeddedHost {
                         fps,
                         shared_thread,
                         shown_thread,
+                        page_thread,
                         frame_thread,
+                        lost_thread,
                         stop_thread,
                         ready_tx,
                     );
@@ -970,6 +1178,9 @@ impl EmbeddedHost {
             hwnd: 0,
             proxy: None,
             shown,
+            page_ready,
+            frame_ready,
+            context_lost,
             alive,
             done: Some(done_rx),
             join: Some(join),
@@ -1041,8 +1252,31 @@ impl EmbeddedHost {
         self.alive.load(Ordering::Acquire) && self.shown.load(Ordering::Acquire)
     }
 
+    /// The page has finished booting and reported its ready marker after the
+    /// most recent reload.
+    pub fn page_ready(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && self.page_ready.load(Ordering::Acquire)
+    }
+
+    /// The page has delivered a real paint heartbeat after the most recent
+    /// reload.
+    pub fn frame_ready(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && self.frame_ready.load(Ordering::Acquire)
+    }
+
+    /// The running page reported a WebGL/WebGPU context loss.
+    pub fn context_lost(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && self.context_lost.load(Ordering::Acquire)
+    }
+
     /// Reloads the embedded page in place.
     pub fn reload_page(&mut self) {
+        // A style reload also produces a fresh page: clear stale ready/lost
+        // bits so the quality guard never mistakes the old page's state for
+        // the reloaded one (e.g. a leftover context_lost forcing a downgrade).
+        self.page_ready.store(false, Ordering::Release);
+        self.frame_ready.store(false, Ordering::Release);
+        self.context_lost.store(false, Ordering::Release);
         #[cfg(windows)]
         if let Some(proxy) = self.proxy.as_ref() {
             let _ = proxy.send_event(imp::HostEvent::ReloadPage);
@@ -1086,6 +1320,13 @@ impl EmbeddedHost {
     /// these once when its store boots, so the page reloads in place under
     /// the opaque main window; `shown` clears until it reports ready again.
     pub fn set_quality(&mut self, scale: f32, antialias: &str) {
+        // Reset synchronously before queueing the host event: the ticker calls
+        // check_quality right after sync_quality, so fresh flags are required
+        // or the old page's ready/frame bits would falsely commit the new
+        // (possibly bad) quality before the reload even starts.
+        self.page_ready.store(false, Ordering::Release);
+        self.frame_ready.store(false, Ordering::Release);
+        self.context_lost.store(false, Ordering::Release);
         #[cfg(windows)]
         if let Some(proxy) = self.proxy.as_ref() {
             let _ = proxy.send_event(imp::HostEvent::SetQuality {

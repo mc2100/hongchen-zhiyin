@@ -15,7 +15,7 @@ use jiyin_core::{Album, Browse, Section, Track};
 use jiyin_player::Player;
 
 /// A heart as `iconHeart` in `icons.go` draws it, and its fill.
-const HEART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>"#;
+pub(crate) const HEART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>"#;
 pub(crate) const HEART_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>"#;
 
 /// The heart that likes a song, as `likeButton` in `ui_like.go` draws it: a
@@ -111,7 +111,7 @@ pub(crate) fn like_button(
 /// `ui_like.go` draws it: a ring swelling out from the heart and thinning
 /// away in the first half, and two rings of seven confetti dots flying out,
 /// slowing, shrinking and fading, the inner one a little behind and turned.
-fn draw_like_burst(
+pub(crate) fn draw_like_burst(
     window: &mut Window,
     area: Bounds<Pixels>,
     size: f32,
@@ -1829,7 +1829,8 @@ pub(crate) fn track_list(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let playing = player.snapshot().track;
+    let snapshot = player.snapshot();
+    let playing = snapshot.track.as_deref();
     // Rows are a constant 54 high, so only the ones on screen are built:
     // a 900-song playlist would otherwise build 900 rows (with their covers,
     // menus and hover handlers) for the dozen rows the view shows.
@@ -1876,7 +1877,7 @@ pub(crate) fn track_list(
             track,
             covers,
             wide,
-            playing.as_ref(),
+            playing,
             view,
             player,
             theme,

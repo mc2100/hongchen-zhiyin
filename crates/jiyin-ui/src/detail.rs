@@ -944,7 +944,8 @@ fn episode_list(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let playing = view.player.snapshot().track;
+    let snapshot = view.player.snapshot();
+    let playing = snapshot.track.as_deref();
     let queue = std::sync::Arc::new(episodes.to_vec());
     // Rows are a constant 60 high: only build the ones the page shows.
     const ROW_H: f32 = 60.;
@@ -979,7 +980,6 @@ fn episode_list(
     for index in start..end {
         let track = &episodes[index];
         let current = playing
-            .as_ref()
             .map(|playing| playing.id == track.id && playing.source == track.source)
             .unwrap_or(false);
         let queue = queue.clone();

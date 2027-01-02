@@ -1,9 +1,10 @@
 //! The bar a scroll area lays over itself, drawn as MyGo's scroll
 //! containers draw theirs (`ui/scrollbar.go` in MyGo): a thumb 6 wide with
 //! round ends, 3 in from the right of the box in a track 12 wide, shown
-//! while the pointer is over the box or its thumb is held, hidden
-//! otherwise; the track itself is invisible; the thumb widens by 2 toward
-//! the content while held; a press on the track pages toward the press.
+//! while the pointer is over the box or its thumb is held, hidden otherwise
+//! unless the listener's always-on switch keeps it up; the track itself is
+//! invisible; the thumb widens by 2 toward the content while held; a press
+//! on the track pages toward the press.
 //!
 //! MyGo asks a container `e.hovers(id)` for the pointer; here the bar's
 //! hitbox covers the whole box (behind nothing that blocks the mouse), so
@@ -14,6 +15,7 @@ use std::{
     cell::Cell,
     panic::Location,
     rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use gpui_kit::base::{
@@ -38,6 +40,29 @@ const END_INSET: f32 = 2.;
 const MIN_THUMB: f32 = 24.;
 /// How much of the view a press on the track past the thumb pages by.
 const PAGE_FACTOR: f32 = 0.9;
+
+/// App-wide switch: when on, every self-drawn bar stays painted over a
+/// scrollable area instead of waiting for the pointer or a drag. The app's
+/// render / theme path keeps this in step with the saved setting.
+static ALWAYS_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+/// Turns the always-on scrollbar switch on or off. Called from the settings /
+/// theme path whenever the listener's choice changes.
+pub fn set_always_visible(on: bool) {
+    ALWAYS_VISIBLE.store(on, Ordering::Relaxed);
+}
+
+/// Whether the always-on switch is on.
+pub fn always_visible() -> bool {
+    ALWAYS_VISIBLE.load(Ordering::Relaxed)
+}
+
+/// Whether the bar is painted over an area. The area must scroll; once it
+/// can, the bar shows while the always-on switch is on, the pointer is over
+/// the box, or the thumb is held.
+fn bar_visible(scrollable: bool, always: bool, hovered: bool, dragging: bool) -> bool {
+    scrollable && (always || hovered || dragging)
+}
 
 /// Where the bar leaves room for bars that float over the box, as MyGo's
 /// `ScrollView.ScrollbarInsets` does: a page starts its bar under the top
@@ -263,7 +288,12 @@ impl Element for ScrollbarOverlay {
         let view_id = window.current_view();
         let geom = metrics(bounds, insets, &handle);
         let inner = state.get();
-        let visible = geom.scrollable && (inner.hovered || inner.dragging);
+        let visible = bar_visible(
+            geom.scrollable,
+            always_visible(),
+            inner.hovered,
+            inner.dragging,
+        );
         let dark = on_dark.unwrap_or_else(|| cx.theme().is_dark());
 
         if visible {
@@ -487,4 +517,50 @@ pub fn install_theme(cx: &mut App, dark: bool) {
         .with_mode(ScrollbarMode::Hover)
         .with_motion(ScrollbarMotion::default())
         .with_styles(styles);
+}
+
+#[cfg(test)]
+mod tests {
+    // The module's `use super::*` re-exports the gpui Kit glob, which carries
+    // GPUI's own `test` attribute macro under test-support. Re-import the
+    // built-in one here so `#[test]` resolves to Rust's harness instead of
+    // the Kit macro, which would expand itself into an endless recursion.
+    use std::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn bar_is_never_painted_over_an_area_that_cannot_scroll() {
+        // Not scrollable: hidden however the switch, hover and drag stand.
+        for always in [false, true] {
+            for hovered in [false, true] {
+                for dragging in [false, true] {
+                    assert!(!bar_visible(false, always, hovered, dragging));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bar_follows_hover_or_drag_until_the_always_switch_is_on() {
+        // Off: hover or a held thumb keeps it up, otherwise it hides.
+        assert!(!bar_visible(true, false, false, false));
+        assert!(bar_visible(true, false, true, false));
+        assert!(bar_visible(true, false, false, true));
+        // On: the bar stays up without hover or drag.
+        assert!(bar_visible(true, true, false, false));
+        assert!(bar_visible(true, true, true, false));
+        assert!(bar_visible(true, true, false, true));
+    }
+
+    #[test]
+    fn the_global_switch_round_trips_through_accessors() {
+        let before = always_visible();
+        set_always_visible(true);
+        assert!(always_visible());
+        set_always_visible(false);
+        assert!(!always_visible());
+        set_always_visible(before);
+        assert_eq!(always_visible(), before);
+    }
 }

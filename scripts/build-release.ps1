@@ -24,7 +24,7 @@ if ([string]::IsNullOrWhiteSpace($ExePath)) {
     }
 }
 if (-not (Test-Path -LiteralPath $ExePath)) {
-    $alt = Join-Path $RepoRoot "target\release\jiyin.exe"
+    $alt = Join-Path $RepoRoot "target\release\红尘之音.exe"
     if (Test-Path -LiteralPath $alt) { $ExePath = $alt } else { throw "找不到 Release 主程序：$ExePath；请先执行 cargo build --release -p jiyin-app" }
 }
 
@@ -39,9 +39,9 @@ New-Item -ItemType Directory -Force -Path $PortableDir, $InstallerStage | Out-Nu
 
 try {
     # ---------- 纯净便携版：不含 packs、样式包、舞台组件、缓存或用户数据 ----------
-    Copy-Item -LiteralPath $ExePath -Destination (Join-Path $PortableDir "jiyin.exe")
+    Copy-Item -LiteralPath $ExePath -Destination (Join-Path $PortableDir "红尘之音.exe")
     Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $PortableDir "LICENSE")
-    Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\jiyin-portable.cmd") -Destination (Join-Path $PortableDir "jiyin-portable.cmd")
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\红尘之音-portable.cmd") -Destination (Join-Path $PortableDir "红尘之音-portable.cmd")
     $readme = [IO.File]::ReadAllText((Join-Path $RepoRoot "packaging\便携版使用说明.txt"), [Text.Encoding]::UTF8)
     $readme = $readme.Replace("0.1.0", $Version)
     [IO.File]::WriteAllText((Join-Path $PortableDir "使用说明.txt"), $readme, [Text.UTF8Encoding]::new($true))
@@ -60,7 +60,7 @@ try {
         }
         if (-not $makensis) { throw "找不到 makensis.exe，请安装 NSIS 3 或加 -SkipInstaller 跳过安装包" }
 
-        Copy-Item -LiteralPath $ExePath -Destination (Join-Path $InstallerStage "jiyin.exe")
+        Copy-Item -LiteralPath $ExePath -Destination (Join-Path $InstallerStage "红尘之音.exe")
         Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $InstallerStage "LICENSE")
         Copy-Item -LiteralPath (Join-Path $RepoRoot "ico\icon.ico") -Destination (Join-Path $InstallerStage "icon.ico")
         [IO.File]::WriteAllText((Join-Path $InstallerStage "使用说明.txt"), $readme, [Text.UTF8Encoding]::new($true))

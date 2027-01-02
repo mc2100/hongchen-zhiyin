@@ -60,7 +60,7 @@ cargo test -p jiyin-core -p jiyin-plugin -p jiyin-player -p jiyin-ui
 - `JIYIN_STYLE_PACKS`：额外的本地样式包目录；
 - 调试 Folia 舞台：`JIYIN_STAGE_DEBUG=1`、`JIYIN_DEBUG_HEAVY_STAGE=1`。
 
-> 内部目录名 `jiyin` 与可执行文件名 `jiyin.exe` 为兼容旧版本而保留；对外项目名为红尘之音 / Hongchen Zhiyin。
+> 内部目录名 `jiyin`、URL 协议 `mygo-music://`、MCP 配置名 `jiyin-music` 等为兼容旧版本而保留；发布包内可执行文件名为 `红尘之音.exe`；对外项目名为红尘之音 / Hongchen Zhiyin。
 
 ## 4. 发布打包流程
 
@@ -81,8 +81,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
 
 脚本会：
 
-1. 创建临时工作目录，复制 `target\release\jiyin-app.exe` 并命名为 `jiyin.exe`；
-2. 生成 **纯净便携版**：只包含 `jiyin.exe`、`LICENSE`、`README-portable.txt`、`jiyin-portable.cmd`，**不包含** `packs/`、样式包、舞台组件、社区样式、缓存或设置；
+1. 创建临时工作目录，复制 `target\release\jiyin-app.exe` 并命名为 `红尘之音.exe`；
+2. 生成 **纯净便携版**：只包含 `红尘之音.exe`、`LICENSE`、`README-portable.txt`、`红尘之音-portable.cmd`，**不包含** `packs/`、样式包、舞台组件、社区样式、缓存或设置；
 3. 生成 **NSIS 安装版**：把同一份主程序、许可证与说明打进 `...-win-x64-Setup.exe`；
 4. 输出到 `dist/`（已加入 `.gitignore`，不提交到仓库）。
 

@@ -90,6 +90,287 @@ impl Drop for Server {
     }
 }
 
+/// Folia's accepted lyric render scales (the `Ge` list in the Folia bundle).
+/// Any other value is silently dropped by Folia itself and falls back to 1,
+/// so the Rust side snaps to the nearest preset before asking for a reload.
+pub const QUALITY_SCALES: [f32; 5] = [0.5, 0.75, 1.0, 1.5, 2.0];
+
+/// Default antialias when the requested value is not one Folia accepts.
+pub const QUALITY_AA_DEFAULT: &str = "auto";
+
+/// Snap a requested render scale to the nearest Folia-accepted preset.
+/// Non-finite / out-of-range values fall back to the 1.0 preset.
+pub fn normalize_quality_scale(scale: f32) -> f32 {
+    if scale.is_nan() || scale <= 0.0 {
+        return 1.0;
+    }
+    if scale.is_infinite() {
+        return 2.0;
+    }
+    let mut best = QUALITY_SCALES[0];
+    let mut best_d = (scale - best).abs();
+    for &s in QUALITY_SCALES.iter().skip(1) {
+        let d = (scale - s).abs();
+        if d < best_d {
+            best = s;
+            best_d = d;
+        }
+    }
+    best
+}
+
+/// The next lower accepted scale preset below `cur` (same fps/aa). If `cur`
+/// is already the lowest preset it is returned unchanged so callers never
+/// loop on an impossible fallback.
+pub fn previous_quality_preset(mut cur: QualityKey) -> QualityKey {
+    let mut lower: Option<f32> = None;
+    for &s in QUALITY_SCALES.iter() {
+        if s < cur.scale - 0.0001 {
+            lower = Some(s);
+        }
+    }
+    if let Some(s) = lower {
+        cur.scale = s;
+    }
+    cur
+}
+
+/// Normalize an antialias choice to Folia's accepted `auto`/`on`/`off` set.
+pub fn normalize_quality_aa(aa: &str) -> &'static str {
+    match aa {
+        "on" => "on",
+        "off" => "off",
+        _ => QUALITY_AA_DEFAULT,
+    }
+}
+
+/// One committed quality triple: frame rate, lyric render scale, antialias.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QualityKey {
+    pub fps: u32,
+    pub scale: f32,
+    pub aa: &'static str,
+}
+
+impl QualityKey {
+    /// Normalize a raw requested triple into a Folia-safe key.
+    pub fn normalize(fps: u32, scale: f32, aa: &str) -> Self {
+        Self {
+            fps: fps.clamp(10, 60),
+            scale: normalize_quality_scale(scale),
+            aa: normalize_quality_aa(aa),
+        }
+    }
+
+    /// The built-in fallback used when no last-good quality exists yet.
+    pub fn default_key() -> Self {
+        Self { fps: 30, scale: 1.0, aa: QUALITY_AA_DEFAULT }
+    }
+}
+
+/// Outcome of consulting the quality guard when a new quality arrives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QualityRequest {
+    /// Already running this quality; do nothing.
+    Noop,
+    /// A reload with this exact quality is already in flight; do not resend.
+    AlreadyPending,
+    /// Dispatch a quality reload to the host now.
+    Dispatch,
+}
+
+/// Outcome of a per-tick quality check: the in-flight reload either painted
+/// successfully, timed out / lost its WebGL context, or is still pending.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QualityVerdict {
+    /// No reload in flight, or still waiting for the next confirmation tick.
+    Pending,
+    /// The pending quality painted a real frame: it is now the last-good.
+    Committed,
+    /// The pending quality failed; roll back to `fallback`.
+    Fallback { fallback: QualityKey },
+}
+
+/// Pure, WebView2-independent fallback state machine for Folia quality
+/// changes. The runtime feeds it page-ready/frame/context-loss observations;
+/// it decides when to commit a new quality and when to roll back.
+///
+/// Invariants:
+/// * A fallback never targets `None` or the same bad value that just failed.
+/// * While a reload is pending, repeated identical requests are suppressed so
+///   the host is not asked to reload every tick.
+#[derive(Clone, Debug)]
+pub struct QualityGuard {
+    committed: Option<QualityKey>,
+    last_good: Option<QualityKey>,
+    /// The confirmed-good quality before the current commit, kept so a context
+    /// loss discovered *after* a seemingly successful reload can roll back.
+    previous_good: Option<QualityKey>,
+    pending: Option<QualityKey>,
+    pending_since: Option<Instant>,
+    /// A quality that already failed and was rolled back. The same value is
+    /// not re-dispatched every tick, even though the raw setting still holds
+    /// it; only a genuinely different setting gets a fresh reload.
+    rejected: Option<QualityKey>,
+    timeout: Duration,
+}
+
+impl Default for QualityGuard {
+    fn default() -> Self {
+        Self {
+            committed: None,
+            last_good: None,
+            previous_good: None,
+            pending: None,
+            pending_since: None,
+            rejected: None,
+            timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+impl QualityGuard {
+    #[allow(dead_code)]
+    pub fn with_timeout(timeout: Duration) -> Self {
+        let mut g = Self::default();
+        g.timeout = timeout;
+        g
+    }
+
+    /// Record that the running host is now showing `key` (used at boot).
+    pub fn mark_committed(&mut self, key: QualityKey) {
+        self.committed = Some(key);
+        self.last_good = Some(key);
+        self.pending = None;
+        self.pending_since = None;
+    }
+
+    /// Register a requested quality change. Returns what the runtime should do.
+    pub fn request(&mut self, next: QualityKey, now: Instant) -> QualityRequest {
+        if self.pending.is_some() {
+            return if self.pending == Some(next) {
+                QualityRequest::AlreadyPending
+            } else {
+                // A newer request supersedes the earlier in-flight one; treat it
+                // as a fresh dispatch so the newest setting wins the reload.
+                self.pending = Some(next);
+                self.pending_since = Some(now);
+                self.rejected = None;
+                QualityRequest::Dispatch
+            };
+        }
+        if self.committed == Some(next) || self.rejected == Some(next) {
+            return QualityRequest::Noop;
+        }
+        self.pending = Some(next);
+        self.pending_since = Some(now);
+        self.rejected = None;
+        QualityRequest::Dispatch
+    }
+
+    /// Per-tick evaluation. `ready` is true when the host reports a fresh
+    /// page-ready and frame heartbeat after the reload; `context_lost` marks
+    /// a WebGL/WebGPU context loss detected by the page.
+    pub fn evaluate(&mut self, now: Instant, ready: bool, context_lost: bool) -> QualityVerdict {
+        let Some(pending) = self.pending else {
+            // A context loss can surface after a reload already looked ready
+            // (GPU allocation fails a little later). Roll back one preset to
+            // the previous good quality / next lower scale and redraw.
+            if context_lost {
+                if let Some(cur) = self.committed {
+                    let prev = self
+                        .previous_good
+                        .filter(|g| *g != cur && g.scale < cur.scale - 0.0001)
+                        .unwrap_or_else(|| previous_quality_preset(cur));
+                    if prev != cur {
+                        self.rejected = Some(cur);
+                        self.committed = Some(prev);
+                        self.last_good = Some(prev);
+                        self.previous_good = Some(prev);
+                        return QualityVerdict::Fallback { fallback: prev };
+                    }
+                }
+            }
+            return QualityVerdict::Pending;
+        };
+        if ready && !context_lost {
+            if self.committed != Some(pending) {
+                self.previous_good = self.committed;
+            }
+            self.committed = Some(pending);
+            self.last_good = Some(pending);
+            self.pending = None;
+            self.pending_since = None;
+            self.rejected = None;
+            return QualityVerdict::Committed;
+        }
+        let elapsed = self.pending_since.map(|t| now.saturating_duration_since(t));
+        let timed_out = elapsed.is_some_and(|e| e >= self.timeout);
+        if context_lost || timed_out {
+            // Roll back to the last confirmed-good quality. Never fall back to
+            // the pending value that just failed, and never to an unset target.
+            let fallback = self
+                .last_good
+                .or(self.committed)
+                .filter(|g| *g != pending)
+                .unwrap_or_else(QualityKey::default_key);
+            self.committed = Some(fallback);
+            self.last_good = Some(fallback);
+            self.previous_good = Some(fallback);
+            self.pending = None;
+            self.pending_since = None;
+            // Remember the failed value so the next ticks do not ask the host
+            // to reload back into it every frame; a different setting may.
+            self.rejected = Some(pending);
+            return QualityVerdict::Fallback { fallback };
+        }
+        QualityVerdict::Pending
+    }
+
+    /// The quality currently committed to the running host (if any).
+    pub fn committed(&self) -> Option<QualityKey> {
+        self.committed
+    }
+
+    /// The quality currently awaiting confirmation, if a reload is in flight.
+    #[allow(dead_code)]
+    pub fn pending(&self) -> Option<QualityKey> {
+        self.pending
+    }
+
+    /// An asynchronous page navigation (style mod switch, not a quality
+    /// change) is about to replace the document. Any pending quality-reload
+    /// confirmation belonged to the old page and its timer must not expire
+    /// against the new page's (possibly slower) community-mod boot. Keep the
+    /// committed/last-good values so the next tick can simply re-request the
+    /// desired quality against the fresh document.
+    pub fn note_external_navigation(&mut self) {
+        self.pending = None;
+        self.pending_since = None;
+    }
+}
+
+/// Pure lifecycle decision for whether the heavy-stage host may be mounted this
+/// tick. An explicit user entry (Stage pane or a pending Stage switch) always
+/// overrides the prewarm suppression; suppression only ever blocks proactive
+/// background prewarming, never an intentional entry.
+pub fn stage_host_allowed(
+    heavy_enabled: bool,
+    window_visible: bool,
+    now_playing_open: bool,
+    wants_stage: bool,
+    prewarm_enabled: bool,
+    prewarm_suppressed: bool,
+) -> bool {
+    if !heavy_enabled || !window_visible {
+        return false;
+    }
+    if wants_stage && now_playing_open {
+        return true;
+    }
+    prewarm_enabled && !prewarm_suppressed
+}
+
 #[derive(Default)]
 pub struct FoliaStageRuntime {
     server: Option<Server>,
@@ -98,7 +379,11 @@ pub struct FoliaStageRuntime {
     error: Option<String>,
     cfg_key: u64,
     cfg_ready: bool,
-    quality: Option<(u32, f32, String)>,
+    /// Quality currently applied to the running host (normalized, committed).
+    quality: Option<QualityKey>,
+    /// Fallback state machine for quality changes: tracks the in-flight
+    /// reload, the last confirmed-good quality and any required rollback.
+    quality_guard: QualityGuard,
     /// Comma-joined mod ids the running page needs for its current style.
     mod_key: String,
     mod_key_init: bool,
@@ -152,6 +437,7 @@ impl FoliaStageRuntime {
         self.error.as_deref()
     }
 
+    #[allow(dead_code)] // 舞台组件是否已安装，供舞台商店/状态展示复用
     pub fn is_installed(&self) -> bool {
         crate::style_pack::component_available("stage-folia")
     }
@@ -252,13 +538,10 @@ impl FoliaStageRuntime {
             })
             .map_err(|e| format!("启动舞台服务线程失败: {e}"))?;
         self.server = Some(Server { shared, join: Some(join), port });
-        let fps = fps.clamp(10, 60);
-        let scale = render_scale.clamp(0.5, 2.0);
-        let aa = match antialias {
-            "on" => "on",
-            "off" => "off",
-            _ => "auto",
-        };
+        let initial = QualityKey::normalize(fps, render_scale, antialias);
+        let fps = initial.fps;
+        let scale = initial.scale;
+        let aa = initial.aa;
         let url = format!("http://127.0.0.1:{port}/index.html?obs=1&token={token}&scale={scale:.3}&aa={aa}");
         // The embedded host window fills the whole main client area and sits
         // directly below the transparent main window; the original GPUI Now
@@ -274,7 +557,8 @@ impl FoliaStageRuntime {
                 self.parent_hwnd = parent_hwnd;
                 self.host = Some(host);
                 self.error = None;
-                self.quality = Some((fps, scale, aa.to_string()));
+                self.quality = Some(initial);
+                self.quality_guard.mark_committed(initial);
                 Ok(())
             }
             Err(e) => {
@@ -289,26 +573,62 @@ impl FoliaStageRuntime {
     /// Applies frame-rate / render resolution / antialias changes to the running
 /// host: FPS is updated instantly through the browser-side RAF gate; render
 /// scale and antialias ask Folia to reload with its native quality key.
+///
+/// The request goes through [`QualityGuard`]: a reload already in flight is
+/// not re-sent every tick, and a failed quality is later rolled back by
+/// [`Self::check_quality`] instead of leaving a black canvas behind.
     pub fn sync_quality(&mut self, fps: u32, render_scale: f32, antialias: &str) {
-        let fps = fps.clamp(10, 60);
-        let scale = render_scale.clamp(0.5, 2.0);
-        let aa = match antialias {
-            "on" => "on",
-            "off" => "off",
-            _ => "auto",
-        };
-        let next = (fps, scale, aa.to_string());
-        if self.quality.as_ref() == Some(&next) {
+        let next = QualityKey::normalize(fps, render_scale, antialias);
+        let now = std::time::Instant::now();
+        let Some(host) = self.host.as_mut() else { return };
+        // FPS is live-applied through the RAF gate and never reloads the page.
+        host.set_fps(next.fps);
+        let committed = self.quality_guard.committed().unwrap_or(next);
+        let same_resolution = (committed.scale - next.scale).abs() <= 0.00001
+            && committed.aa == next.aa;
+        if same_resolution {
+            // FPS-only changes are already live: never enter the pending
+            // reload-confirmation state (no reload heartbeat would arrive and
+            // a timeout would wrongly roll the resolution/FPS back).
+            if self.quality_guard.pending().is_none() && committed != next {
+                self.quality_guard.mark_committed(next);
+                self.quality = Some(next);
+            }
             return;
         }
-        let prev = self.quality.replace(next);
-        if let Some(host) = self.host.as_mut() {
-            host.set_fps(fps);
-            if let Some((_, old_scale, old_aa)) = prev {
-                if (old_scale - scale).abs() > 0.0001 || old_aa != aa {
-                    host.set_quality(scale, aa);
-                }
+        let verdict = self.quality_guard.request(next, now);
+        if matches!(verdict, QualityRequest::Noop | QualityRequest::AlreadyPending) {
+            return;
+        }
+        host.set_quality(next.scale, next.aa);
+    }
+
+    /// Per-tick fallback check for an in-flight quality reload. If the new page
+    /// reports a fresh ready + frame heartbeat, the quality is committed. If
+    /// the reload timed out or the page reports a WebGL context loss, the host
+    /// is asked to reload back to the last confirmed-good quality (never the
+    /// failed value, never an unset target). Returns the quality the host
+    /// ended up on when a fallback was applied.
+    pub fn check_quality(&mut self, now: std::time::Instant) -> Option<QualityKey> {
+        let Some(host) = self.host.as_mut() else {
+            self.quality_guard = QualityGuard::default();
+            self.quality = None;
+            return None;
+        };
+        let ready = host.page_ready() && host.frame_ready();
+        let context_lost = host.context_lost();
+        match self.quality_guard.evaluate(now, ready, context_lost) {
+            QualityVerdict::Committed => {
+                self.quality = self.quality_guard.committed();
+                None
             }
+            QualityVerdict::Fallback { fallback } => {
+                self.quality = Some(fallback);
+                host.set_fps(fallback.fps);
+                host.set_quality(fallback.scale, fallback.aa);
+                Some(fallback)
+            }
+            QualityVerdict::Pending => None,
         }
     }
 
@@ -316,12 +636,15 @@ impl FoliaStageRuntime {
     /// the running page must be reloaded so `/jiyin-mod-list.json` serves the
     /// new mod set. Switching between two builtin styles that need no mods
     /// keeps the page as-is; entering a mod style or leaving one reloads so
-    /// the old style mod is unloaded and memory is released.
+    /// the old style mod is unloaded and memory is released. Two modes from
+    /// the same community mod also reload: the new mode must be registered by
+    /// a freshly booted mod bundle rather than relying on live config events.
     pub fn set_style_mods(&mut self, style: &str) -> bool {
-        let key = crate::folia_mods::mod_ids_for_style(style).join(",");
+        let mods_key = crate::folia_mods::mod_ids_for_style(style).join(",");
         if let Some(server) = self.server.as_ref() {
-            *server.shared.stage_mod_ids.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
+            *server.shared.stage_mod_ids.lock().unwrap_or_else(|e| e.into_inner()) = Some(mods_key.clone());
         }
+        let key = stage_style_reload_key(style);
         if !self.mod_key_init {
             self.mod_key_init = true;
             self.mod_key = key;
@@ -336,13 +659,18 @@ impl FoliaStageRuntime {
 
     /// Reloads the embedded Folia page in place (dark background, no flash).
     pub fn reload_page(&mut self) {
+        // A style reload replaces the whole document. Invalidate any pending
+        // quality confirmation so its timeout cannot fire against this new
+        // page and roll back a healthy preset.
+        self.quality_guard.note_external_navigation();
         if let Some(host) = self.host.as_mut() {
             host.reload_page();
         }
     }
 
     pub fn stop(&mut self) {
-        jiyin_platform::set_stage_host_window(0);        if let Some(mut host) = self.host.take() {
+        jiyin_platform::set_stage_host_window(0);
+        if let Some(mut host) = self.host.take() {
             // Ask the embedded host thread's event loop to exit; tao drops the
             // WebView2 controller and tears down its helpers on this thread.
             host.stop();
@@ -357,6 +685,7 @@ impl FoliaStageRuntime {
         self.cfg_key = 0;
         self.cfg_ready = false;
         self.quality = None;
+        self.quality_guard = QualityGuard::default();
         self.mod_key.clear();
         self.mod_key_init = false;
         self.shown_since.set(None);
@@ -1660,6 +1989,275 @@ fn hsl_hex(h: f32, s: f32, l: f32) -> String {
     let m = l - c / 2.0;
     let to = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02X}{:02X}{:02X}", to(r1), to(g1), to(b1))
+}
+
+/// Key deciding when `set_style_mods` must reload the page.
+///
+/// Builtin styles key by their needed tuning-mod ids only, so switching
+/// between builtin visualizers stays a live SSE config update. Community mod
+/// styles key by the full mode id as well: two modes from the same mod need a
+/// fresh document so the newly selected mode is registered by a freshly
+/// booted mod bundle instead of relying on in-place config handling.
+fn stage_style_reload_key(style: &str) -> String {
+    let mods = crate::folia_mods::mod_ids_for_style(style).join(",");
+    stage_style_reload_key_from_parts(style, &mods)
+}
+
+fn stage_style_reload_key_from_parts(style: &str, mods: &str) -> String {
+    if style.starts_with("mod:") {
+        format!("{mods}\u{1f}{style}")
+    } else {
+        mods.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn normalize_scale_snaps_to_folia_presets() {
+        assert_eq!(normalize_quality_scale(0.5), 0.5);
+        assert_eq!(normalize_quality_scale(0.75), 0.75);
+        assert_eq!(normalize_quality_scale(1.0), 1.0);
+        assert_eq!(normalize_quality_scale(1.5), 1.5);
+        assert_eq!(normalize_quality_scale(2.0), 2.0);
+        // Arbitrary values snap to the nearest accepted preset.
+        assert_eq!(normalize_quality_scale(0.6), 0.5);
+        assert_eq!(normalize_quality_scale(1.2), 1.0);
+        assert_eq!(normalize_quality_scale(1.8), 2.0);
+        // Invalid / non-finite values fall back to the 1.0 preset.
+        assert_eq!(normalize_quality_scale(f32::NAN), 1.0);
+        assert_eq!(normalize_quality_scale(-1.0), 1.0);
+        assert_eq!(normalize_quality_scale(f32::INFINITY), 2.0);
+    }
+
+    #[test]
+    fn normalize_aa_only_accepts_folia_set() {
+        assert_eq!(normalize_quality_aa("on"), "on");
+        assert_eq!(normalize_quality_aa("off"), "off");
+        assert_eq!(normalize_quality_aa("auto"), "auto");
+        assert_eq!(normalize_quality_aa("weird"), "auto");
+        assert_eq!(normalize_quality_aa(""), "auto");
+    }
+
+    #[test]
+    fn quality_guard_commits_pending_once_page_paints() {
+        let t0 = Instant::now();
+        let mut g = QualityGuard::with_timeout(Duration::from_secs(5));
+        let good = QualityKey { fps: 30, scale: 1.0, aa: "auto" };
+        g.mark_committed(good);
+        let next = QualityKey { fps: 30, scale: 1.5, aa: "on" };
+        assert_eq!(g.request(next, t0), QualityRequest::Dispatch);
+        // Still pending: the identical request must not re-dispatch.
+        assert_eq!(g.request(next, t0), QualityRequest::AlreadyPending);
+        // No paint heartbeat yet: still pending.
+        assert_eq!(g.evaluate(t0, false, false), QualityVerdict::Pending);
+        // Fresh ready + frame heartbeat: committed and remembered as last good.
+        assert_eq!(
+            g.evaluate(t0 + Duration::from_millis(300), true, false),
+            QualityVerdict::Committed
+        );
+        assert_eq!(g.committed(), Some(next));
+        assert_eq!(g.pending(), None);
+        // Requesting the already-committed key is a noop.
+        assert_eq!(g.request(next, t0), QualityRequest::Noop);
+    }
+
+    #[test]
+    fn quality_guard_times_out_back_to_last_good() {
+        let t0 = Instant::now();
+        let mut g = QualityGuard::with_timeout(Duration::from_secs(5));
+        let good = QualityKey { fps: 30, scale: 1.0, aa: "auto" };
+        g.mark_committed(good);
+        let bad = QualityKey { fps: 30, scale: 2.0, aa: "off" };
+        assert_eq!(g.request(bad, t0), QualityRequest::Dispatch);
+        // Before the timeout, no ready frame: still pending.
+        assert_eq!(
+            g.evaluate(t0 + Duration::from_secs(2), false, false),
+            QualityVerdict::Pending
+        );
+        // After the timeout without a frame: roll back to last good, never the
+        // failed value.
+        match g.evaluate(t0 + Duration::from_secs(6), false, false) {
+            QualityVerdict::Fallback { fallback } => assert_eq!(fallback, good),
+            other => panic!("expected fallback, got {other:?}"),
+        }
+        assert_eq!(g.committed(), Some(good));
+        assert_eq!(g.pending(), None);
+    }
+
+    #[test]
+    fn quality_guard_context_loss_falls_back_and_never_targets_bad() {
+        let t0 = Instant::now();
+        let mut g = QualityGuard::with_timeout(Duration::from_secs(5));
+        let good = QualityKey { fps: 30, scale: 0.75, aa: "auto" };
+        g.mark_committed(good);
+        let bad = QualityKey { fps: 30, scale: 2.0, aa: "on" };
+        g.request(bad, t0);
+        // Context loss is reported immediately: fall back even before timeout.
+        match g.evaluate(t0 + Duration::from_millis(100), false, true) {
+            QualityVerdict::Fallback { fallback } => assert_ne!(fallback, bad),
+            other => panic!("expected fallback, got {other:?}"),
+        }
+        assert_eq!(g.committed(), Some(good));
+    }
+
+    #[test]
+    fn quality_guard_without_last_good_falls_back_to_default() {
+        let t0 = Instant::now();
+        let mut g = QualityGuard::with_timeout(Duration::from_secs(5));
+        let bad = QualityKey { fps: 60, scale: 2.0, aa: "off" };
+        g.request(bad, t0);
+        match g.evaluate(t0 + Duration::from_secs(6), false, false) {
+            QualityVerdict::Fallback { fallback } => {
+                assert_eq!(fallback, QualityKey::default_key());
+                assert_ne!(fallback, bad);
+            }
+            other => panic!("expected fallback, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn quality_guard_rejected_value_is_not_redispatched() {
+        let t0 = Instant::now();
+        let mut g = QualityGuard::with_timeout(Duration::from_secs(5));
+        let good = QualityKey { fps: 30, scale: 1.0, aa: "auto" };
+        g.mark_committed(good);
+        let bad = QualityKey { fps: 30, scale: 2.0, aa: "off" };
+        g.request(bad, t0);
+        let _ = g.evaluate(t0 + Duration::from_secs(6), false, false);
+        // The failed value still arrives from settings every tick, but must
+        // not trigger another reload.
+        assert_eq!(g.request(bad, t0), QualityRequest::Noop);
+        // A genuinely different quality still dispatches.
+        let other = QualityKey { fps: 30, scale: 0.75, aa: "auto" };
+        assert_eq!(g.request(other, t0), QualityRequest::Dispatch);
+    }
+
+    #[test]
+    fn quality_guard_context_loss_after_commit_steps_back_one_preset() {
+        let t0 = Instant::now();
+        let mut g = QualityGuard::with_timeout(Duration::from_secs(5));
+        let good = QualityKey { fps: 30, scale: 1.0, aa: "auto" };
+        g.mark_committed(good);
+        let high = QualityKey { fps: 30, scale: 1.5, aa: "auto" };
+        assert_eq!(g.request(high, t0), QualityRequest::Dispatch);
+        // The new page reports ready, so the guard commits 1.5…
+        assert_eq!(
+            g.evaluate(t0 + Duration::from_millis(200), true, false),
+            QualityVerdict::Committed
+        );
+        // …but a moment later its WebGL context is lost (no pending reload).
+        // It must still roll back to the previous good quality and redraw.
+        match g.evaluate(t0 + Duration::from_millis(900), true, true) {
+            QualityVerdict::Fallback { fallback } => assert_eq!(fallback, good),
+            other => panic!("expected post-commit fallback, got {other:?}"),
+        }
+        assert_eq!(g.committed(), Some(good));
+        // Raw settings still carry the failed 1.5; it must not be re-applied.
+        assert_eq!(g.request(high, t0), QualityRequest::Noop);
+    }
+
+    #[test]
+    fn previous_quality_preset_walks_down_without_looping_at_lowest() {
+        let k = |scale| QualityKey { fps: 30, scale, aa: "auto" };
+        assert_eq!(previous_quality_preset(k(2.0)).scale, 1.5);
+        assert_eq!(previous_quality_preset(k(1.5)).scale, 1.0);
+        assert_eq!(previous_quality_preset(k(1.0)).scale, 0.75);
+        assert_eq!(previous_quality_preset(k(0.75)).scale, 0.5);
+        assert_eq!(previous_quality_preset(k(0.5)).scale, 0.5);
+    }
+
+    #[test]
+    fn quality_guard_newer_request_supersedes_pending() {
+        let t0 = Instant::now();
+        let mut g = QualityGuard::default();
+        let first = QualityKey { fps: 30, scale: 1.5, aa: "auto" };
+        let second = QualityKey { fps: 30, scale: 0.75, aa: "auto" };
+        assert_eq!(g.request(first, t0), QualityRequest::Dispatch);
+        assert_eq!(g.request(second, t0), QualityRequest::Dispatch);
+        assert_eq!(g.pending(), Some(second));
+    }
+
+    #[test]
+    fn host_allowed_decision_respects_suppression_and_entry() {
+        // Prewarm enabled, not suppressed, main interface: allowed.
+        assert!(stage_host_allowed(true, true, false, false, true, false));
+        // Suppressed: background prewarm is blocked.
+        assert!(!stage_host_allowed(true, true, false, false, true, true));
+        // Suppression never blocks an explicit Stage entry.
+        assert!(stage_host_allowed(true, true, true, true, true, true));
+        // Heavy disabled: blocked even on an explicit entry.
+        assert!(!stage_host_allowed(false, true, true, true, true, true));
+        // Window hidden: blocked.
+        assert!(!stage_host_allowed(true, false, true, true, true, false));
+        // Prewarm off: only the explicit entry may mount the host.
+        assert!(!stage_host_allowed(true, true, false, false, false, false));
+        assert!(stage_host_allowed(true, true, true, true, false, true));
+    }
+
+    #[test]
+    fn external_navigation_clears_pending_quality_timer_but_keeps_committed() {
+        let t0 = Instant::now();
+        let mut g = QualityGuard::with_timeout(Duration::from_secs(5));
+        let good = QualityKey { fps: 30, scale: 1.0, aa: "auto" };
+        let high = QualityKey { fps: 30, scale: 1.5, aa: "auto" };
+        g.mark_committed(good);
+        assert_eq!(g.request(high, t0), QualityRequest::Dispatch);
+        assert_eq!(g.pending(), Some(high));
+
+        // A style switch replaces the document while the quality reload is
+        // pending. Its old timer must be discarded, not expired against the
+        // new page's slower community-mod boot.
+        g.note_external_navigation();
+        assert_eq!(g.pending(), None);
+        assert_eq!(g.committed(), Some(good));
+        // Long after the old 5s deadline, without a new request there is no
+        // phantom fallback reload.
+        assert_eq!(
+            g.evaluate(t0 + Duration::from_secs(10), false, false),
+            QualityVerdict::Pending
+        );
+        assert_eq!(g.committed(), Some(good));
+        // The settings still ask for `high`; the next tick re-requests it with
+        // a fresh timer and commits once the fresh page really paints.
+        let t1 = t0 + Duration::from_secs(10);
+        assert_eq!(g.request(high, t1), QualityRequest::Dispatch);
+        assert_eq!(g.pending(), Some(high));
+        assert_eq!(
+            g.evaluate(t1 + Duration::from_millis(300), true, false),
+            QualityVerdict::Committed
+        );
+        assert_eq!(g.committed(), Some(high));
+    }
+
+    #[test]
+    fn same_mod_different_mode_switches_reload_but_builtin_styles_stay_live() {
+        // Different modes owned by one community mod must reload: the fresh
+        // document re-registers the mod bundle and enters the new mode.
+        let a = stage_style_reload_key_from_parts("mod:lizi-001-particles:stage", "lizi-001-particles");
+        let b = stage_style_reload_key_from_parts("mod:lizi-001-particles:snow", "lizi-001-particles");
+        assert_ne!(a, b);
+        assert_eq!(
+            a,
+            stage_style_reload_key_from_parts("mod:lizi-001-particles:stage", "lizi-001-particles")
+        );
+        let builtin = stage_style_reload_key_from_parts("latent", "");
+        assert_eq!(builtin, stage_style_reload_key_from_parts("monet", ""));
+        assert_ne!(builtin, a);
+        // Builtin styles with the same tuning-mod set stay on the live SSE
+        // config path; a changed tuning-mod set changes the mods key.
+        assert_eq!(
+            stage_style_reload_key_from_parts("latent", "tune-a"),
+            stage_style_reload_key_from_parts("monet", "tune-a")
+        );
+        assert_ne!(
+            stage_style_reload_key_from_parts("latent", "tune-a"),
+            stage_style_reload_key_from_parts("latent", "tune-b")
+        );
+    }
 }
 
 

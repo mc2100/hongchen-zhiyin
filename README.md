@@ -49,7 +49,7 @@
 
 **纯净版如何补全功能**
 
-1. 启动 `jiyin.exe`（或 `jiyin-portable.cmd` 以把数据写到同目录 `data/`）。
+1. 启动 `红尘之音.exe`（或 `红尘之音-portable.cmd` 以把数据写到同目录 `data/`）。
 2. 打开 **插件 → 美化**：内置 GitHub 样式包社区会自动加载，展开「音乐律动」或「音量条 / 播放条」即可逐个下载安装。
 3. 打开 **插件 → 舞台**：顶部的 Folia 重型舞台组件卡片可查看详情并下载；安装后在「已安装 → 舞台」中启用 / 停用 / 卸载，舞台社区样式可在页面下方浏览安装。
 4. 打开 **插件 → 音源**：浏览或添加 MyGo Music 兼容音源社区 / GitHub 仓库并安装。
@@ -86,7 +86,7 @@ cargo run -p jiyin-app
 
 # Release 构建（工作区默认成员不包含 app，需要显式指定 -p）
 cargo build --release -p jiyin-app
-# 产物：target\release\jiyin-app.exe，发布时重命名为 jiyin.exe
+# 产物：target\release\jiyin-app.exe，发布时重命名为 红尘之音.exe
 ```
 
 常用检查：
@@ -132,7 +132,7 @@ cargo test -p jiyin-core -p jiyin-plugin -p jiyin-player -p jiyin-ui
   - `stage-folia/`：Folia 重型舞台 WebView2 运行时组件；
   - `folia-mods/`：Folia 社区样式插件；
   - `.stage-folia-webview2/`：WebView2 运行缓存（可重建）。
-- 为兼容既有安装，可执行文件名、URL 协议 `mygo-music://`、MCP 配置名 `jiyin-music` 与数据目录名 `jiyin` 保持稳定；对外项目名称统一为 **红尘之音 / Hongchen Zhiyin**。
+- 为兼容既有安装，URL 协议 `mygo-music://`、MCP 配置名 `jiyin-music` 与数据目录名 `jiyin` 保持稳定；发布包内可执行文件名为 `红尘之音.exe`；对外项目名称统一为 **红尘之音 / Hongchen Zhiyin**。
 
 ## 路线图
 

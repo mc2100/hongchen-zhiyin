@@ -40,7 +40,6 @@ jiyin-net = { path = "crates/jiyin-net" }
 jiyin-plugin = { path = "crates/jiyin-plugin" }
 jiyin-player = { path = "crates/jiyin-player" }
 jiyin-local = { path = "crates/jiyin-local" }
-jiyin-speech = { path = "crates/jiyin-speech" }
 jiyin-platform = { path = "crates/jiyin-platform" }
 jiyin-ui = { path = "crates/jiyin-ui" }
 

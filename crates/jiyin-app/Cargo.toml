@@ -15,7 +15,6 @@ jiyin-plugin.workspace = true
 jiyin-player.workspace = true
 jiyin-local.workspace = true
 jiyin-platform.workspace = true
-jiyin-speech.workspace = true
 jiyin-ui.workspace = true
 raw-window-handle = "0.6"
 

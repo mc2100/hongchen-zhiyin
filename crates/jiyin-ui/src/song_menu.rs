@@ -53,9 +53,10 @@ impl SongMenu {
         view: &AppView,
         cx: &mut Context<AppView>,
     ) -> Self {
-        let current = view.player.snapshot().track;
+        let snapshot = view.player.snapshot();
+        let current = snapshot.track.as_deref();
         let queue = !track.unavailable
-            && current.as_ref().is_none_or(|cur| {
+            && current.is_none_or(|cur| {
                 !(cur.id == track.id && cur.source == track.source)
             });
         let source = &view.sources[view.active];

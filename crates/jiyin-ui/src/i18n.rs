@@ -14,6 +14,35 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Settings" => "设置",
         "Settings…" => "设置…",
         "General" => "通用",
+        "General & Appearance" => "通用与外观",
+        "Seek" => "拖动进度条",
+        "Scheme Name" => "方案名称",
+        "Heavy Stage Lyrics Font" => "重型舞台歌词字体",
+        "Playback & Motion" => "播放与动效",
+        "Network & Storage" => "网络与存储",
+        "Advanced" => "进阶",
+        "Keyboard Shortcuts" => "快捷键一览",
+        "About & Updates" => "关于与更新",
+        "Always Show Scrollbars" => "总是显示滚动条",
+        "Keep scrollbars visible instead of auto-hiding" => "滚动条始终可见，不自动隐藏",
+        "Cover, vinyl or cassette while playing" => "播放页封面、黑胶或磁带样式",
+        "Typeface across the app; System keeps the Windows font." => "界面字体；系统跟随 Windows 默认字体",
+        "Cover sharpness as a share of display size; 10–200%" => "封面清晰度，按显示尺寸比例，10–200%",
+        "Audio quality requested from the next song on" => "音质，下一首起生效",
+        "Balance each song's loudness by plugin measurement" => "按插件测得响度平衡音量",
+        "Preload next/previous songs into the cache" => "提前预加载上下首歌曲",
+        "Skip songs that can't be played automatically" => "无法播放时自动跳过",
+        "Crossfade the next song on a bar line" => "小节线处智能混切下一首",
+        "How the volumes cross over" => "两首歌音量交叉方式",
+        "Master switch for interface animations" => "界面动画总开关",
+        "Frame rate for self-drawn animations" => "自绘动画帧率",
+        "Download channel for plugins and updates" => "插件与更新的下载通道",
+        "Cache limit by disk size or most-played count" => "按容量或常听数量限制缓存",
+        "Let coding agents play and queue music over MCP" => "允许编程智能体经 MCP 控制播放",
+        "Trailing smoke on the progress bar" => "进度条拖尾烟雾特效",
+        "Foggy backdrop in the cover's colours" => "封面色调烟雾背景",
+        "Open Now Playing from the cover" => "从封面展开播放页",
+        "Download new versions in the background" => "后台自动下载新版本",
         "Sources" => "来源",
         "Search" => "搜索",
         "Clear Search" => "清除搜索",
@@ -263,7 +292,6 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
             "选择歌曲缓存按磁盘容量限制、按保留的常听歌曲数量限制，或两者同时限制"
         }
         "Both" => "两者都有",
-        "Songs" => "首",
         "How much disk the song cache may use, and how many of your most played songs it keeps; Off turns that part off." => {
             "歌曲缓存最多占用的磁盘空间，以及保留多少首最常听的歌曲；关则关闭对应限制"
         }
@@ -334,9 +362,7 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Bold Weight" => "粗",
         "Pick a Font" => "选择字体",
         "Windows UI font" => "Windows 界面字体",
-        "System" => "系统字体",
         "Thin" => "极细",
-        "Light" => "细体",
         "Regular" => "常规",
         "Medium" => "中等",
         "SemiBold" => "半粗",
@@ -452,6 +478,28 @@ pub fn tr(language: Language, key: &'static str) -> &'static str {
         "Its folder moves to the Trash. Its settings stay, in case you install it again." => {
             "它的文件夹会移到废纸篓。它的设置会保留，以便再次安装时使用。"
         }
+        // R4: three-level motion hierarchy note (Playback & Motion group head).
+        "Three levels: master switch -> shared frame rate / easing -> independent toggles for cover motion, Folia stage and lyric rhythm." => {
+            "三级层级：总开关 → 帧率 / 缓动等默认参数 → 封面动效、Folia 演出参数、悬浮歌词律动等独立开关。"
+        }
+        // R4: dev-only state matrix audit page.
+        "State Matrix (Dev)" => "状态矩阵（开发）",
+        "Read-only audit: six control states across light and dark themes; only reachable from the dev shortcut." => {
+            "只读自查：六态 × 浅深主题；仅开发快捷键可达。"
+        }
+        "Light theme" => "浅色主题",
+        "Dark theme" => "深色主题",
+        "Normal" => "默认",
+        "Hover" => "悬停",
+        "Pressed" => "按下",
+        "Selected" => "选中",
+        "Disabled" => "禁用",
+        "Focus" => "焦点",
+        "Button" => "按钮",
+        "Icon button" => "图标按钮",
+        "List row" => "列表行",
+        "Switch" => "开关",
+        "Input" => "输入框",
         _ => key,
     }
 }

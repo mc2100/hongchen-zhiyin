@@ -526,6 +526,15 @@ pub(crate) fn artwork_pixels(url: &str, pixels: u32) -> ImageSource {
     placeholder()
 }
 
+/// A square, unblurred backdrop texture for the `blur = 0` playback setting:
+/// centre-crops and scales the cover to `pixels × pixels` once in the worker
+/// cache. Keeping the texture square lets the UI paint it with `ObjectFit::Fill`
+/// instead of GPUI's `Cover` path, which recomputes and rounds source crop
+/// bounds every frame while the backdrop zooms.
+pub(crate) fn plain_backdrop_pixels(url: &str, pixels: u32) -> ImageSource {
+    blurred_backdrop_pixels(url, pixels, pixels, 0.0, "plain")
+}
+
 /// 播放页背景专用的“真模糊”封面：在 artwork 工作线程里把 720px 源封面解码、
 /// 按显示所需尺寸做三遍可分离盒式模糊（近似高斯），再写回磁盘缓存。GPU 只需要
 /// 上传一张已经柔焦的几百像素小图，比每帧在界面里拉伸超低分辨率缩略图（会露出
@@ -1481,8 +1490,6 @@ mod tests {
         assert_eq!(cover_hosts(other), vec![other.to_string()]);
     }
 
-    use std::io::Write as _;
-
     /// Serves one response, answering the request it read.
     fn serve_once(response: String) -> (String, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1569,6 +1576,26 @@ mod tests {
         let _ = origin_handle.join();
         let request = other_handle.join().unwrap().to_ascii_lowercase();
         assert!(!request.contains("x-token"), "{request}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plain_backdrop_is_cached_as_a_square_texture() {
+        let dir = std::env::temp_dir().join(format!("jiyin-art-plain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("wide.png");
+        let target = dir.join("square.png");
+        let mut wide = image::RgbaImage::new(120, 60);
+        for (x, _, px) in wide.enumerate_pixels_mut() {
+            px.0 = [x as u8, 80, 200, 255];
+        }
+        wide.save_with_format(&src, image::ImageFormat::Png).unwrap();
+        super::make_blurred_cover(&src, &target, 96, 0.0, "plain").unwrap();
+        let out = image::open(&target).unwrap().to_rgba8();
+        assert_eq!(out.dimensions(), (96, 96));
+        // Centre crop only: the left edge of the 120px source (x < 30) is cut off.
+        assert!(out.get_pixel(0, 48).0[0] < out.get_pixel(95, 48).0[0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

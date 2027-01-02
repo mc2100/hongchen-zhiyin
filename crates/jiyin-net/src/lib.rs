@@ -128,8 +128,41 @@ const BUILTIN_MIRRORS: [&str; 3] = [
     "https://ghproxy.net/",
 ];
 
+/// 直连 GitHub 域名白名单（小写比较）。镜像前缀地址（如 `https://gh-proxy.org/...`）
+/// 的 host 不是这些域名，因此不会被判定为 GitHub 直链。
+const GITHUB_HOST_ALLOWLIST: [&str; 8] = [
+    "github.com",
+    "www.github.com",
+    "api.github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "raw.githubusercontent.com",
+    "gist.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
+/// 严格校验该 URL 是否指向 GitHub 自有域名。
+///
+/// 必须能被 `url::Url` 成功解析、scheme 为 http/https、host 落在白名单或
+/// `*.githubusercontent.com` 名下；单纯子串包含（`evil.example/github.com`、
+/// `github.com.evil.com`、`evil-githubusercontent.com`）以及非 URL 字符串一律
+/// 返回 false，且任何非法输入都不会 panic。
 pub fn is_github_url(url: &str) -> bool {
-    url.contains("github.com/") || url.contains("githubusercontent.com/")
+    let parsed = match url::Url::parse(url) {
+        Ok(parsed) => parsed,
+        Err(_) => return false,
+    };
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return false,
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    GITHUB_HOST_ALLOWLIST.contains(&host.as_str())
+        || host == "githubusercontent.com"
+        || host.ends_with(".githubusercontent.com")
 }
 
 /// Percent-encodes a query/form component using a pre-sized buffer and a hex
@@ -228,6 +261,11 @@ fn get_bytes_inner(
                 format!("response is too large ({length} > {max_bytes} bytes)"),
             ));
         }
+    }
+    // 进入读取循环前再查一次取消标志：header 检查期间若已有别的通道拿到完整
+    // 内容（竞速场景），这里直接收手，避免再持有 reader/连接。
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(NetError::new(None, "request cancelled"));
     }
     let mut reader = response.into_reader().take(max_bytes.saturating_add(1));
     let mut bytes = Vec::with_capacity(16 * 1024);
@@ -353,6 +391,13 @@ pub fn download_to_file(
     Err(last_error.unwrap_or_else(|| NetError::new(None, "all GitHub channels failed")))
 }
 
+/// 流式写入同级 `.part` 文件，下载完整后再原子 rename 覆盖 `dest`。
+///
+/// 失败回退路径的不变量（基线已实现，此处固化说明）：
+/// - 读取/写入/flush/空文件/rename 任一阶段失败，只清理本次产生的 `.part`，
+///   绝不提前删除已存在的旧目标文件，避免旧安装包/压缩包被删出空窗；
+/// - HTTP 状态码（404 等）原样保留在返回的 `NetError.status` 中，本层不改写；
+/// - rename 失败时清掉 `.part` 后返回错误，由上层在其它镜像候选上重试。
 fn download_candidate_to_file(
     url: &str,
     dest: &Path,
@@ -511,5 +556,79 @@ mod tests {
     fn urlencode_matches_standard_component_encoding() {
         assert_eq!(urlencode("林俊杰 江南&a=b"), "%E6%9E%97%E4%BF%8A%E6%9D%B0%20%E6%B1%9F%E5%8D%97%26a%3Db");
         assert_eq!(urlencode("A-z_0.~"), "A-z_0.~");
+    }
+
+    #[test]
+    fn github_url_check_requires_real_github_host() {
+        let positives = [
+            "https://github.com/a/b",
+            "https://www.github.com/a/b",
+            "https://raw.githubusercontent.com/a/b/c",
+            "https://objects.githubusercontent.com/x",
+            "https://api.github.com/repos/x",
+            "https://codeload.github.com/a/b/zip/refs/heads/main",
+            "https://gist.githubusercontent.com/u/gist/raw/file",
+            "https://release-assets.githubusercontent.com/x",
+            "https://sub.domain.githubusercontent.com/x",
+            "http://github.com/a/b",
+        ];
+        for u in positives {
+            assert!(is_github_url(u), "should accept: {u}");
+        }
+        let negatives = [
+            // 镜像前缀地址：host 是代理站，不是 GitHub 域名
+            "https://gh-proxy.org/https://github.com/a",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/a/b/c",
+            // 子串伪装：路径里含 github.com，host 是别的站
+            "https://evil.example/github.com/x",
+            // 域名伪装：github.com 作为前缀被拼到别的域上
+            "https://github.com.evil.com/x",
+            // 连字符/无点伪装：不是 .githubusercontent.com 子域
+            "https://evil-githubusercontent.com/x",
+            "https://evilgithubusercontent.com/x",
+            // scheme 非法
+            "ftp://github.com/x",
+            "file:///github.com/x",
+            // 非 URL / 空串 / 无 scheme
+            "",
+            "hello",
+            "github.com/a/b",
+        ];
+        for u in negatives {
+            assert!(!is_github_url(u), "should reject: {u}");
+        }
+    }
+
+    #[test]
+    fn cancelled_read_stops_early() {
+        // 取消标志在发起前即为 true：header 检查之后、读取循环之前即应命中收手。
+        // 每轮用新 listener 重试最多 3 次，规避本地环回偶发的连接抖动。
+        let mut last_message = String::new();
+        for _ in 0..3 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().expect("local addr");
+            let handle = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let head = "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n";
+                    let body = vec![b'a'; 64];
+                    let _ = std::io::Write::write_all(&mut stream, head.as_bytes());
+                    let _ = std::io::Write::write_all(&mut stream, &body);
+                    // 不要立刻 shutdown/关闭：客户端还没读到 status line 前若服务端
+                    // 先关连接，Windows 上会回 RST（10054），客户端会在取消检查
+                    // 之前就报网络错。保持连接打开一小段时间再随线程结束 drop。
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            });
+            let url = format!("http://{addr}/x");
+            let cancel = AtomicBool::new(true);
+            let result = get_bytes_inner(&url, Duration::from_secs(5), 64, None, None, Some(&cancel));
+            handle.join().expect("listener thread");
+            match result {
+                Ok(_) => panic!("cancelled request must fail"),
+                Err(err) if err.message.contains("cancelled") => return,
+                Err(err) => last_message = err.message,
+            }
+        }
+        panic!("still not cancelled after retries: {last_message}");
     }
 }

@@ -141,6 +141,8 @@ where
 pub struct ImageStyle {
     grayscale: bool,
     object_fit: ObjectFit,
+    subpixel: bool,
+    paint_rect: Option<[f32; 4]>,
     loading: Option<Box<dyn Fn() -> AnyElement>>,
     fallback: Option<Box<dyn Fn() -> AnyElement>>,
 }
@@ -150,6 +152,8 @@ impl Default for ImageStyle {
         Self {
             grayscale: false,
             object_fit: ObjectFit::Contain,
+            subpixel: false,
+            paint_rect: None,
             loading: None,
             fallback: None,
         }
@@ -170,6 +174,30 @@ pub trait StyledImage: Sized {
     /// Set the object fit for the image.
     fn object_fit(mut self, object_fit: ObjectFit) -> Self {
         self.image_style().object_fit = object_fit;
+        self
+    }
+
+    /// Keep fractional device-pixel bounds for this image instead of snapping
+    /// its quad to whole pixels. Use for slowly animated images drawn 1:1 into
+    /// their own bounds (ObjectFit::Fill with equal bounds), so sub-pixel
+    /// motion is sampled by the GPU rather than quantised into pixel steps.
+    fn subpixel(mut self, subpixel: bool) -> Self {
+        self.image_style().subpixel = subpixel;
+        self
+    }
+
+    /// Paints the image at a fractional rect given relative to the element's
+    /// laid-out origin, bypassing the layout bounds entirely.
+    ///
+    /// gpui-fast's taffy integration snaps authored absolute lengths (and then
+    /// every post-layout edge) to whole physical pixels, so an `img` positioned
+    /// or sized with fractional `px(...)` values is still quantised on the
+    /// device-pixel grid and its paint-time bounds are already integer. This
+    /// override carries the un-snapped logical rect straight to the sub-pixel
+    /// paint path (`paint_image_subpixel`), letting the GPU interpolate the
+    /// texture at fractional offsets for slowly moving/scaling images.
+    fn subpixel_rect(mut self, left: f32, top: f32, width: f32, height: f32) -> Self {
+        self.image_style().paint_rect = Some([left, top, width, height]);
         self
     }
 
@@ -510,21 +538,44 @@ impl Element for Img {
                     if data.frame_count() == 0 {
                         return;
                     }
+                    // A `subpixel_rect` override replaces the (already
+                    // device-pixel-snapped) layout bounds for painting only.
+                    // Offsets are relative to the element's layout origin so
+                    // the element still follows its container when the
+                    // container itself is animating.
+                    let paint_bounds = match self.style.paint_rect {
+                        Some([dx, dy, w, h]) => Bounds {
+                            origin: bounds.origin
+                                + crate::point(px(dx), px(dy)),
+                            size: crate::size(px(w.max(0.0)), px(h.max(0.0))),
+                        },
+                        None => bounds,
+                    };
                     let new_bounds = self
                         .style
                         .object_fit
-                        .get_bounds(bounds, data.size(layout_state.frame_index));
+                        .get_bounds(paint_bounds, data.size(layout_state.frame_index));
                     let corner_radii = style.corner_radii.to_pixels(window.rem_size());
-                    window
-                        .paint_image(
-                            bounds,
+                    let result = if self.style.subpixel {
+                        window.paint_image_subpixel(
+                            paint_bounds,
                             new_bounds,
                             corner_radii,
                             data,
                             layout_state.frame_index,
                             self.style.grayscale,
                         )
-                        .log_err();
+                    } else {
+                        window.paint_image(
+                            paint_bounds,
+                            new_bounds,
+                            corner_radii,
+                            data,
+                            layout_state.frame_index,
+                            self.style.grayscale,
+                        )
+                    };
+                    result.log_err();
                 } else if let Some(replacement) = &mut layout_state.replacement {
                     replacement.paint(window, cx);
                 }

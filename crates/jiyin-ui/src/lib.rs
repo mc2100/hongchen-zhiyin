@@ -5,11 +5,16 @@
 //! the system's Now Playing. M6 adds the look the listener chooses, and the
 //! settings a source asks for, which is how a plugin is set up.
 
+#![recursion_limit = "2048"]
+
 mod app_view;
 pub mod agents;
+pub mod components;
+pub mod tokens;
 mod artwork;
 mod bars;
 mod detail;
+mod disk_writer;
 mod floating;
 mod floating_art;
 mod floating_params;
@@ -39,7 +44,6 @@ mod style_pack;
 mod updates;
 pub use updates::take_pending_update;
 
-pub(crate) use artwork::artwork;
 pub use app_view::AppView;
 pub use floating::startup_floating;
 pub use app_view::save_session;
@@ -185,6 +189,8 @@ pub enum Route {
 }
 
 /// The colors of the app, light and dark, from `ui_kit.go`.
+///
+/// 遗留调色板：存量调用方仍在使用；新代码请改用 [`SemanticColors`] 语义色单一真源。
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub background: u32,
@@ -219,6 +225,130 @@ pub const DARK: Palette = Palette {
     line: 0x2a2a2f,
 };
 
+// ---------------------------------------------------------------------------
+// R3-2 语义色单一真源
+// ---------------------------------------------------------------------------
+
+/// 语义色（每个值是 0xRRGGBBAA 打包：R<<24 | G<<16 | B<<8 | A）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticColors {
+    /// 页面最底层背景。
+    pub surface0: u32,
+    /// 侧栏 / 次级面板背景。
+    pub surface1: u32,
+    /// 卡片背景。
+    pub surface2: u32,
+    /// 主要可读文字。
+    pub text_primary: u32,
+    /// 次要可读文字（≥ 4.5:1）。
+    pub text_secondary: u32,
+    /// 装饰性文字/占位（仅装饰，不可承载可读信息）。
+    pub text_tertiary: u32,
+    /// 分隔线 / 边框。
+    pub border: u32,
+    /// 悬停态。
+    pub state_hover: u32,
+    /// 按下态。
+    pub state_pressed: u32,
+    /// 选中态。
+    pub state_selected: u32,
+    /// 强调色填充（按钮底色等）。
+    pub accent_fill: u32,
+    /// 强调色文字（在浅色底上比填充色更深，保证可读）。
+    pub accent_text: u32,
+    /// 焦点环。
+    pub focus_ring: u32,
+}
+
+/// 浅色主题语义色。
+pub const LIGHT_SEMANTIC: SemanticColors = SemanticColors {
+    surface0: rgb_opaque(0xFF, 0xFF, 0xFF),
+    surface1: rgb_opaque(0xF6, 0xF6, 0xF7),
+    surface2: rgb_opaque(0xF2, 0xF2, 0xF4),
+    text_primary: pack_rgba(0x1C, 0x1C, 0x1E, 0xFF),
+    text_secondary: pack_rgba(0x1C, 0x1C, 0x1E, 184),
+    text_tertiary: pack_rgba(0x1C, 0x1C, 0x1E, 82),
+    border: rgb_opaque(0xE6, 0xE6, 0xE9),
+    state_hover: rgb_opaque(0xEC, 0xEC, 0xEF),
+    state_pressed: rgb_opaque(0xE2, 0xE2, 0xE6),
+    state_selected: rgb_opaque(0xFD, 0xEC, 0xE9),
+    accent_fill: rgb_opaque(0xE8, 0x48, 0x3F),
+    accent_text: rgb_opaque(0xBC, 0x2C, 0x24),
+    focus_ring: rgb_opaque(0xE8, 0x48, 0x3F),
+};
+
+/// 深色主题语义色。
+pub const DARK_SEMANTIC: SemanticColors = SemanticColors {
+    surface0: rgb_opaque(0x11, 0x11, 0x13),
+    surface1: rgb_opaque(0x17, 0x17, 0x1A),
+    surface2: rgb_opaque(0x1E, 0x1E, 0x22),
+    text_primary: pack_rgba(0xF3, 0xF3, 0xF5, 0xFF),
+    text_secondary: pack_rgba(0xF3, 0xF3, 0xF5, 184),
+    text_tertiary: pack_rgba(0xF3, 0xF3, 0xF5, 82),
+    border: rgb_opaque(0x2A, 0x2A, 0x2F),
+    state_hover: rgb_opaque(0x24, 0x24, 0x2A),
+    state_pressed: rgb_opaque(0x2C, 0x2C, 0x33),
+    state_selected: rgb_opaque(0x3A, 0x24, 0x22),
+    accent_fill: rgb_opaque(0xFF, 0x6B, 0x61),
+    accent_text: rgb_opaque(0xFF, 0x6B, 0x61),
+    focus_ring: rgb_opaque(0xFF, 0x6B, 0x61),
+};
+
+/// 打包 0xRRGGBBAA。
+pub const fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32)
+}
+
+/// 解包 0xRRGGBBAA 为 `(r, g, b, a)`。
+pub const fn unpack_rgba(c: u32) -> (u8, u8, u8, u8) {
+    (
+        ((c >> 24) & 0xFF) as u8,
+        ((c >> 16) & 0xFF) as u8,
+        ((c >> 8) & 0xFF) as u8,
+        (c & 0xFF) as u8,
+    )
+}
+
+/// 不透明颜色打包（alpha = 255）。
+pub const fn rgb_opaque(r: u8, g: u8, b: u8) -> u32 {
+    pack_rgba(r, g, b, 0xFF)
+}
+
+/// 把 fg（可带 alpha）按 source-over 叠在不透明 bg_rgb 上，返回最终 `(r, g, b)`。
+///
+/// 每通道：`out = (fg * a + bg * (255 - a) + 127) / 255`，四舍五入。
+pub fn composite_over(fg: u32, bg: u32) -> (u8, u8, u8) {
+    let (fr, fg_ch, fb, fa) = unpack_rgba(fg);
+    let (br, bg_ch, bb, _) = unpack_rgba(bg);
+    let a = fa as u32;
+    let inv = 255 - a;
+    let over = |f: u8, b: u8| -> u8 {
+        ((f as u32 * a + b as u32 * inv + 127) / 255) as u8
+    };
+    (over(fr, br), over(fg_ch, bg_ch), over(fb, bb))
+}
+
+/// WCAG 2.x 相对亮度（sRGB，0..1）。
+pub fn relative_luminance(rgb: (u8, u8, u8)) -> f64 {
+    let channel = |c: u8| -> f64 {
+        let v = c as f64 / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(rgb.0) + 0.7152 * channel(rgb.1) + 0.0722 * channel(rgb.2)
+}
+
+/// WCAG 对比度（1..21）。
+pub fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 /// The sidebar's width, from `ui_main.go`.
 pub const SIDEBAR_WIDTH: f32 = 232.0;
 /// A page's padding, from `ui_pages.go`.
@@ -251,7 +381,8 @@ pub(crate) fn card_width(content_width: f32, columns: usize) -> Pixels {
 
 #[cfg(test)]
 mod tests {
-    use super::{clock, tabular};
+    use super::*;
+    use std::prelude::v1::test;
 
     #[test]
     fn times_round_to_the_nearest_second() {
@@ -270,6 +401,90 @@ mod tests {
             features.tag_value_list(),
             &[(gpui_kit::FontFeatureTag::expect_valid(*b"tnum"), 1)]
         );
+    }
+
+    #[test]
+    fn semantic_text_contrast_meets_wcag_aa_on_both_themes() {
+        let themes: [(&str, &SemanticColors); 2] = [
+            ("light", &LIGHT_SEMANTIC),
+            ("dark", &DARK_SEMANTIC),
+        ];
+        let surfaces: [(&str, fn(&SemanticColors) -> u32); 3] = [
+            ("surface0", |s| s.surface0),
+            ("surface1", |s| s.surface1),
+            ("surface2", |s| s.surface2),
+        ];
+        let texts: [(&str, fn(&SemanticColors) -> u32); 3] = [
+            ("text_primary", |s| s.text_primary),
+            ("text_secondary", |s| s.text_secondary),
+            ("accent_text", |s| s.accent_text),
+        ];
+        for (theme_name, theme) in themes {
+            for (surf_name, surf) in surfaces {
+                let bg_packed = surf(theme);
+                let bg_u = unpack_rgba(bg_packed);
+                let bg_rgb = (bg_u.0, bg_u.1, bg_u.2);
+                for (text_name, text) in texts {
+                    let composite = composite_over(text(theme), bg_packed);
+                    let ratio = contrast_ratio(composite, bg_rgb);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme_name} {text_name} on {surf_name}: contrast {ratio:.3} < 4.5"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn light_accent_text_is_deeper_red_than_fill() {
+        assert_eq!(
+            LIGHT_SEMANTIC.accent_fill,
+            pack_rgba(0xE8, 0x48, 0x3F, 0xFF)
+        );
+        let fill = unpack_rgba(LIGHT_SEMANTIC.accent_fill);
+        let text = unpack_rgba(LIGHT_SEMANTIC.accent_text);
+        let fill_lum = relative_luminance((fill.0, fill.1, fill.2));
+        let text_lum = relative_luminance((text.0, text.1, text.2));
+        assert!(
+            text_lum < fill_lum,
+            "accent_text 亮度 {text_lum:.3} 应低于 accent_fill {fill_lum:.3}"
+        );
+        let white = (255u8, 255u8, 255u8);
+        let ratio_text = contrast_ratio((text.0, text.1, text.2), white);
+        let ratio_fill = contrast_ratio((fill.0, fill.1, fill.2), white);
+        assert!(
+            ratio_text >= ratio_fill,
+            "accent_text 对比度 {ratio_text:.3} 应不低于 accent_fill {ratio_fill:.3}"
+        );
+    }
+
+    #[test]
+    fn tertiary_is_decorative_only() {
+        // 0.32 alpha 档：仅做装饰，不可承载可读文字。
+        let max_alpha = (0.34 * 255.0) as u32;
+        for theme in [&LIGHT_SEMANTIC, &DARK_SEMANTIC] {
+            let (_, _, _, a) = unpack_rgba(theme.text_tertiary);
+            assert!(
+                a as u32 <= max_alpha,
+                "tertiary alpha {a} 超过装饰档上限 {max_alpha}（不可承载可读文字）"
+            );
+        }
+    }
+
+    #[test]
+    fn pack_unpack_roundtrip_and_contrast_knowns() {
+        let c = pack_rgba(0x12, 0x34, 0x56, 0x78);
+        assert_eq!(unpack_rgba(c), (0x12, 0x34, 0x56, 0x78));
+
+        let black = (0u8, 0u8, 0u8);
+        let white = (255u8, 255u8, 255u8);
+        let bw = contrast_ratio(black, white);
+        assert!((bw - 21.0).abs() <= 0.01, "black/white contrast {bw}");
+        assert!((contrast_ratio(black, black) - 1.0).abs() <= 0.01);
+        assert!((contrast_ratio(white, white) - 1.0).abs() <= 0.01);
+        assert!((relative_luminance(white) - 1.0).abs() <= 1e-6);
+        assert!(relative_luminance(black).abs() <= 1e-6);
     }
 }
 

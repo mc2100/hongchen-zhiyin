@@ -8,6 +8,8 @@
 //! M5.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// The one running copy of the app, held for as long as it runs: letting
 /// the guard go frees the name for the next copy.
@@ -548,8 +550,53 @@ pub fn notify_beep() {
     }
 }
 
+/// Minimum gap between two working-set trims. Calls inside this window are
+/// dropped: the OS calls are cheap, but repeating one right after another
+/// thrashes freshly faulted pages back out again.
+const TRIM_MIN_INTERVAL_MS: u64 = 5_000;
+
+/// Pure throttle decision for a trim call.
+///
+/// `now_ms` and `last_ms` are ticks on the same monotonic clock. Returns
+/// `Some(new_last)` when the call is due, and `None` when it should be dropped
+/// as too soon. `last_ms == 0` means "never trimmed yet" and counts as due;
+/// a clock that briefly runs backwards is recovered by saturating subtraction
+/// instead of underflowing.
+fn trim_decision(now_ms: u64, last_ms: u64, interval_ms: u64) -> Option<u64> {
+    let fresh = last_ms == 0;
+    if fresh || now_ms.saturating_sub(last_ms) >= interval_ms {
+        Some(now_ms)
+    } else {
+        None
+    }
+}
+
+/// Whether a trim call may run. Manual calls are always due; automatic calls
+/// are gated by the throttle window.
+fn trim_due(manual: bool, now_ms: u64, last_ms: u64, interval_ms: u64) -> bool {
+    manual || trim_decision(now_ms, last_ms, interval_ms).is_some()
+}
+
+/// Shared implementation behind the automatic and manual trim entries.
+///
+/// `manual` bypasses the throttle window, but the last-call timestamp is still
+/// recorded, so an automatic call right after a manual one is still throttled.
 #[cfg(windows)]
-pub fn trim_memory() {
+fn trim_memory_inner(manual: bool) {
+    static LAST_TRIM: AtomicU64 = AtomicU64::new(0);
+    let now_ms = Instant::now().elapsed().as_millis() as u64;
+    let last = LAST_TRIM.load(Ordering::Relaxed);
+    if !trim_due(manual, now_ms, last, TRIM_MIN_INTERVAL_MS) {
+        return;
+    }
+    // If another caller raced us and already recorded a later timestamp, that
+    // call did the work; ours drops out.
+    if LAST_TRIM
+        .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
     use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
     use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
     unsafe {
@@ -563,8 +610,44 @@ pub fn trim_memory() {
     }
 }
 
+/// Gives the process's unused working-set pages back to the system when the
+/// window is minimized.
+///
+/// # Call convention
+///
+/// This is the **automatic** entry: call it once per minimize (when the
+/// window first hides). Do not call it on a timer: not on a paused/idle
+/// countdown, not on a minimized periodic housekeeping loop. Pages fault back
+/// in lazily on the next click or playback, so a repeated periodic trim only
+/// thrashes the working set and adds a hard page-fault spike.
+///
+/// The call is idempotent and safe to invoke from any thread; rapid repeated
+/// automatic calls (for example a double minimize event) are throttled
+/// internally to at most once every [`TRIM_MIN_INTERVAL_MS`] milliseconds.
+/// For a listener-triggered action, use [`trim_memory_manual`] instead, which
+/// bypasses that throttle. On non-Windows targets this is a no-op.
+#[cfg(windows)]
+pub fn trim_memory() {
+    trim_memory_inner(false);
+}
+
+/// Gives the process's unused working-set pages back to the system when the
+/// listener asks for it manually (for example a "release memory" button).
+///
+/// Unlike [`trim_memory`], this bypasses the throttle window and runs the trim
+/// right away. The last-call timestamp is still updated, so an automatic call
+/// immediately afterwards stays throttled. The call is idempotent and safe to
+/// invoke from any thread; on non-Windows targets this is a no-op.
+#[cfg(windows)]
+pub fn trim_memory_manual() {
+    trim_memory_inner(true);
+}
+
 #[cfg(not(windows))]
 pub fn trim_memory() {}
+
+#[cfg(not(windows))]
+pub fn trim_memory_manual() {}
 
 /// Opens an address in whatever the desktop opens addresses with: the
 /// listener's browser for a page, their mail app for `mailto:`, and so on.
@@ -2060,6 +2143,42 @@ mod tests {
         // nothing touched.
         hide_on_close(0);
         show_window(0);
+    }
+
+    #[test]
+    fn trim_throttle_drops_recent_calls() {
+        let interval = TRIM_MIN_INTERVAL_MS;
+        // First call: no previous timestamp, due.
+        assert_eq!(trim_decision(0, 0, interval), Some(0));
+        assert_eq!(trim_decision(1_000, 0, interval), Some(1_000));
+        // Within the interval after a real previous call: dropped.
+        assert_eq!(trim_decision(1_000, 500, interval), None);
+        assert_eq!(trim_decision(4_999, 0, interval), Some(4_999));
+        // Exactly at / past the interval: due.
+        assert_eq!(trim_decision(5_000, 0, interval), Some(5_000));
+        assert_eq!(trim_decision(10_000, 5_000, interval), Some(10_000));
+        // 4000 elapsed after the last call: still too soon.
+        assert_eq!(trim_decision(9_000, 5_000, interval), None);
+        // Clock briefly running backwards: saturating subtraction keeps it
+        // dropped instead of underflowing.
+        assert_eq!(trim_decision(4_999, 5_000, interval), None);
+        assert_eq!(trim_decision(10, u64::MAX, interval), None);
+    }
+
+    #[test]
+    fn trim_due_distinguishes_manual_from_automatic() {
+        let interval = TRIM_MIN_INTERVAL_MS;
+        // First automatic call with no previous timestamp: due.
+        assert!(trim_due(false, 0, 0, interval));
+        // Automatic call inside the window after a real previous call: dropped.
+        assert!(!trim_due(false, 1_000, 500, interval));
+        // Manual call inside that same window: still runs.
+        assert!(trim_due(true, 1_000, 500, interval));
+        // A manual call records its timestamp at 1000; the automatic call
+        // right after it is still throttled away.
+        assert!(!trim_due(false, 1_100, 1_000, interval));
+        // Automatic call after the whole window has passed: due again.
+        assert!(trim_due(false, 6_000, 1_000, interval));
     }
 }
 

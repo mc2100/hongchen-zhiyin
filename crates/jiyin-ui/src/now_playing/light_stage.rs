@@ -1,58 +1,17 @@
-//! Now Playing: the track large, its words or what plays next beside it, and
-//! the controls under them, as `ui_nowplaying.go` draws it: the cover sails out
-//! of the bar into a column on the left, the lyrics or the queue keep the room
-//! beside it, and the tabs sit over both.
+//! Light stage, covers, backdrops and stage motion for Now Playing (split out of `now_playing.rs`).
 
-use crate::home;
-use crate::i18n;
-use crate::player_bar;
-use crate::settings::{hv_get, Language, PlayerStyle, StageStyle};
-use crate::stage_effects::{StageFrame, StageLayers, StageStatus};
-use crate::{AppView, TOP_BAR_HEIGHT};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{
-    ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem,
-};
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::*;
-use gpui_kit::prelude::*;
-use gpui_kit::*;
-use jiyin_lyrics::Line;
-use jiyin_player::{Player, Repeat, Snapshot};
-use std::cell::Cell;
-use std::rc::Rc;
-use std::time::{Duration, Instant};
+use super::*;
 
-/// A white that shows as much as it should over Now Playing's dark ground.
-fn white(alpha: f32) -> Hsla {
-    Hsla::from(Rgba {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: alpha,
-    })
-}
-
-/// The app's color, brought towards white as MyGo draws the accent it takes
-/// from a cover.
-fn lighten(color: Hsla, amount: f32) -> Hsla {
-    let rgb = color.to_rgb();
-    Hsla::from(Rgba {
-        r: rgb.r + (1.0 - rgb.r) * amount,
-        g: rgb.g + (1.0 - rgb.g) * amount,
-        b: rgb.b + (1.0 - rgb.b) * amount,
-        a: 1.0,
-    })
-}
 
 /// How many rings make the glare under the pointer on the cover.
+#[allow(dead_code)]
 pub(crate) const GLARE_RINGS: usize = 12;
+
 
 /// The rings that make the cover's glare under the pointer, from the outer
 /// edge in: each one's radius and how much light it adds, as `glareShader`
 /// in `ui_cover.go` draws a light with a bright core and a soft falloff.
+#[allow(dead_code)]
 pub(crate) fn glare_rings(
     size: f32,
     core: f32,
@@ -74,10 +33,110 @@ pub(crate) fn glare_rings(
     rings
 }
 
+
+/// Rounds half toward zero, matching GPUI's `round_to_device_pixel`.
+fn round_half_toward_zero_f32(value: f32) -> f32 {
+    (value.abs() - 0.5).ceil().copysign(value)
+}
+
+/// Snaps a logical-pixel length/coordinate to the physical device-pixel grid.
+///
+/// GPUI snaps every image quad's left/top/right/bottom independently when it
+/// paints (`Window::snap_bounds`). If an animated backdrop is laid out with a
+/// fractional `left` and a fractional `width`, its left and right edges cross
+/// rounding thresholds on different frames, so the snapped quad alternates
+/// between N and N±1 device pixels wide while its texture is resampled across
+/// the wobbling width — the whole cover/fog layer visibly shivers left-right.
+/// Snapping both the origin and the size here (on the same grid GPUI uses)
+/// makes `right = left + width` stay an exact device-pixel boundary, so the
+/// image only steps by whole pixels as it moves or zooms.
+#[allow(dead_code)]
+pub(crate) fn snap_backdrop_edge(value: f32, scale_factor: f32) -> f32 {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let device = round_half_toward_zero_f32(value * scale);
+    if device.is_finite() { device / scale } else { value }
+}
+
+/// An axis-aligned backdrop image rectangle in logical pixels whose edges all
+/// sit on the physical device-pixel lattice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BackdropRect {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Snaps an animated image rectangle as a unit: position and size are put on
+/// the same device-pixel grid so its snapped width/height never alternate
+/// between frames while only the position moves.
+#[allow(dead_code)]
+pub(crate) fn snap_backdrop_rect(
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    scale_factor: f32,
+) -> BackdropRect {
+    BackdropRect {
+        left: snap_backdrop_edge(left, scale_factor),
+        top: snap_backdrop_edge(top, scale_factor),
+        width: snap_backdrop_edge(width.max(0.0), scale_factor),
+        height: snap_backdrop_edge(height.max(0.0), scale_factor),
+    }
+}
+
+/// Snaps a square sprite (fog cloud) as a single square on the device grid.
+///
+/// Snapping width and height independently can leave a square target one
+/// device pixel wider than tall. `img()` defaults to `ObjectFit::Contain`,
+/// which then centres the square inside the box: when the limiting side flips
+/// between frames the painted sprite shifts by half a pixel on *both* axes —
+/// the subtle non-horizontal shimmer left after edge snapping.
+#[allow(dead_code)]
+pub(crate) fn snap_backdrop_square_rect(
+    left: f32,
+    top: f32,
+    side: f32,
+    scale_factor: f32,
+) -> BackdropRect {
+    let side = snap_backdrop_edge(side.max(0.0), scale_factor);
+    BackdropRect {
+        left: snap_backdrop_edge(left, scale_factor),
+        top: snap_backdrop_edge(top, scale_factor),
+        width: side,
+        height: side,
+    }
+}
+
+/// Whether the background timer should advance the backdrop clock.
+///
+/// While the vsync frame loop is driving an active backdrop, the frame loop is
+/// the only writer to `BackdropClock`; the 100 ms poll timer must not sample
+/// or move the phase between vsync draws (double sampling makes phase steps
+/// uneven when the timer lands between vsyncs). When the loop is not driving
+/// — or when playback paused and the loop needs its `last` sample cleared —
+/// the timer owns the clock again.
+pub(crate) fn ticker_should_tick_backdrop_clock(frame_driven: bool, active: bool) -> bool {
+    !(frame_driven && active)
+}
+
 /// Now Playing's backdrop for the fog experiment, as `settings.Fog` asks: the
 /// cover's deep and rich colors wash the room, and soft blobs of its glow
 /// drift up through them as the song plays, fading as they rise.
-fn fog_backdrop(deep: Hsla, rich: Hsla, glow: Hsla, phase: f32) -> AnyElement {
+pub(crate) fn fog_backdrop(
+    deep: Hsla,
+    rich: Hsla,
+    glow: Hsla,
+    phase: f64,
+    width: f32,
+    height: f32,
+    _scale_factor: f32,
+) -> AnyElement {
     // The room fills a fixed size for these gradients to drift in; the
     // window is 1196x788 at its usual size, and the blobs are positioned by
     // ratio so any room works.
@@ -91,34 +150,51 @@ fn fog_backdrop(deep: Hsla, rich: Hsla, glow: Hsla, phase: f32) -> AnyElement {
             linear_color_stop(Hsla { a: 0.88, ..deep }, 0.),
             linear_color_stop(Hsla { a: 0.55, ..rich }, 1.),
         ));
+    let (w, h) = if width > 10.0 && height > 10.0 {
+        (width, height)
+    } else {
+        (1280.0, 800.0)
+    };
     for i in 0..7 {
-        let seed = i as f32;
-        let x = 0.5 + 0.44 * (phase * (0.09 + seed * 0.021) + seed * 1.7).sin();
-        let rise = (phase * (0.045 + seed * 0.011) + seed * 0.37).rem_euclid(1.);
-        let y = 1.08 - 1.02 * rise;
+        let blob = fog_blob_sample(i, phase);
+        let x = blob.x as f64;
+        let y = blob.y as f64;
         let color = if i % 3 == 0 { glow } else { rich };
-        let radius = (0.20 + 0.045 * (seed % 4.)) * (0.75 + 0.35 * rise);
-        let fade = (1. - rise).powf(1.4);
-        // Fractions of the window; the window is about 1.52 times as wide as
-        // it is tall, so the same circle is that much taller in its height.
-        let radius_w = 0.16 * (0.20 + 0.045 * (seed % 4.)) * (0.75 + 0.35 * rise) * 2.0;
-        let radius_h = radius_w * 1.52;
+        // Fractions of the window; a soft cloud is kept square in device
+        // pixels so its radial falloff does not stretch with the window aspect.
+        let radius_w = blob.radius_w as f64;
+        let radius_h = radius_w * (w as f64 / h.max(1.0) as f64);
+        // Keep the cloud's box in continuous fractional logical pixels and let
+        // the GPU sample the square sprite at sub-pixel positions. Whole-pixel
+        // snapping here quantised the slow drift into held-then-jump steps.
+        let left = ((x - radius_w) * w as f64) as f32;
+        let top = ((y - radius_h) * h as f64) as f32;
+        let side = (radius_w * 2.0 * w as f64) as f32;
         stack = stack.child(
             img(crate::sprites::fog(color))
+                // Static 1px layout box; the fractional rect is applied at
+                // paint time (`subpixel_rect`) so layout's device-pixel
+                // snapping cannot quantise the slow cloud drift into steps.
                 .absolute()
-                .left(relative(x - radius_w))
-                .top(relative(y - radius_h))
-                .w(relative(radius_w * 2.0))
-                .h(relative(radius_h * 2.0))
-                .opacity((0.26 * fade).clamp(0.0, 1.0)),
+                .left(px(0.))
+                .top(px(0.))
+                .w(px(1.))
+                .h(px(1.))
+                // Fill maps the square sprite exactly onto the box: no Contain
+                // centring, no GPUI sub-tile source cropping.
+                .object_fit(ObjectFit::Fill)
+                .subpixel(true)
+                .subpixel_rect(left, top, side, side)
+                .opacity(blob.opacity.clamp(0.0, 1.0)),
         );
     }
     stack.into_any_element()
 }
 
+
 /// Resolves a custom image setting (http(s) URL, file:// URL or local path)
 /// into something `artwork()` can fetch/cache.
-fn playback_image_source(custom: &str, cover: Option<&str>) -> Option<String> {
+pub(crate) fn playback_image_source(custom: &str, cover: Option<&str>) -> Option<String> {
     let custom = custom.trim();
     if !custom.is_empty() {
         if custom.starts_with("http://") || custom.starts_with("https://") || custom.starts_with("file://") {
@@ -132,8 +208,9 @@ fn playback_image_source(custom: &str, cover: Option<&str>) -> Option<String> {
     cover.filter(|url| !url.is_empty()).map(|url| url.to_string())
 }
 
+
 /// 在主体色基础上叠加明度 / 饱和度 / 色相偏差（设置里的偏差量）。
-fn offset_hsl(color: Hsla, hue_deg: f32, sat_pct: f32, light_pct: f32) -> Hsla {
+pub(crate) fn offset_hsl(color: Hsla, hue_deg: f32, sat_pct: f32, light_pct: f32) -> Hsla {
     Hsla {
         h: (color.h + hue_deg / 360.0).rem_euclid(1.0),
         s: (color.s * (1.0 + sat_pct / 100.0)).clamp(0.0, 1.0),
@@ -142,15 +219,160 @@ fn offset_hsl(color: Hsla, hue_deg: f32, sat_pct: f32, light_pct: f32) -> Hsla {
     }
 }
 
-fn backdrop_palette(
-    settings: &crate::settings::Settings,
+
+/// The slice of `Settings` the animated backdrop actually reads. Cloned once
+/// per animation frame into the child entity instead of the whole `Settings`
+/// (BTreeMap/HashMap/dozens of Strings) — and `PartialEq` is the cache key for
+/// [`ResolvedBackdrop`], so per-frame painting never re-stats/re-decodes files
+/// or re-runs dominant-color extraction while song and settings are unchanged.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BackdropSettings {
+    pub(crate) color: crate::settings::PlaybackBackgroundColor,
+    pub(crate) custom_color: String,
+    pub(crate) hue: f32,
+    pub(crate) sat: f32,
+    pub(crate) light: f32,
+    pub(crate) custom_image: String,
+    pub(crate) blur: f32,
+    pub(crate) blur_mode: crate::settings::PlaybackBlurMode,
+    pub(crate) clarity: u32,
+    pub(crate) cover_opacity: f32,
+    pub(crate) overlay_opacity: f32,
+    pub(crate) motion: crate::settings::PlaybackBackgroundMotion,
+    pub(crate) motion_speed: f32,
+    pub(crate) motion_easing: crate::settings::PlaybackMotionEasing,
+    pub(crate) strength: f32,
+    pub(crate) vignette: bool,
+    pub(crate) vignette_strength: f32,
+    pub(crate) vignette_range: f32,
+}
+
+impl BackdropSettings {
+    pub(crate) fn from_settings(s: &crate::settings::Settings) -> Self {
+        Self {
+            color: s.playback_bg_color,
+            custom_color: s.playback_bg_custom_color.clone(),
+            hue: s.playback_bg_hue_offset,
+            sat: s.playback_bg_sat_offset,
+            light: s.playback_bg_light_offset,
+            custom_image: s.playback_bg_custom_image.clone(),
+            blur: s.playback_bg_blur,
+            blur_mode: s.playback_bg_blur_mode,
+            clarity: s.playback_bg_clarity,
+            cover_opacity: s.playback_bg_cover_opacity,
+            overlay_opacity: s.playback_bg_overlay_opacity,
+            motion: s.playback_bg_motion,
+            motion_speed: s.playback_bg_motion_speed,
+            motion_easing: s.playback_bg_motion_easing,
+            strength: s.playback_bg_random_strength,
+            vignette: s.playback_bg_vignette,
+            vignette_strength: s.playback_bg_vignette_strength,
+            vignette_range: s.playback_bg_vignette_range,
+        }
+    }
+}
+
+impl Default for BackdropSettings {
+    fn default() -> Self {
+        Self::from_settings(&crate::settings::Settings::default())
+    }
+}
+
+/// Everything about the backdrop that only depends on the song's cover URL
+/// and the backdrop settings — never on time or window size. Resolved once per
+/// key change and reused for every animation frame.
+#[derive(Clone)]
+pub(crate) struct ResolvedBackdrop {
+    pub(crate) deep: Hsla,
+    pub(crate) rich: Hsla,
+    pub(crate) glow: Hsla,
+    pub(crate) top: Hsla,
+    pub(crate) bottom: Hsla,
+    pub(crate) has_source: bool,
+    pub(crate) cover: Option<ImageSource>,
+    pub(crate) vignette: Option<ImageSource>,
+}
+
+/// Resolves the cover texture, palette and vignette sprite for `settings` and
+/// `image`. This is the expensive path (URL parsing, cache file stats,
+/// dominant-colour lookup, sprite generation) and must only run when the song
+/// or one of the backdrop settings changes.
+pub(crate) fn resolve_backdrop(
+    settings: &BackdropSettings,
+    image: Option<&str>,
+) -> ResolvedBackdrop {
+    use crate::settings::PlaybackBlurMode;
+    let source = playback_image_source(&settings.custom_image, image);
+    let (deep, rich, glow) = backdrop_palette(settings, source.as_deref());
+    let top = lighten(deep, 0.14);
+    let bottom = Hsla {
+        l: (deep.l * 0.55).max(0.03),
+        ..deep
+    };
+    let mut has_source = false;
+    let mut cover = None;
+    let mut vignette = None;
+    if let Some(url) = source.filter(|url| !url.is_empty()) {
+        has_source = true;
+        let blur = settings.blur.clamp(0.0, 100.0);
+        let clarity = settings.clarity.clamp(50, 100) as f32 / 100.0;
+        let mode = settings.blur_mode;
+        let art_size = 720u32.min((clarity * 900.0).round().max(360.0) as u32);
+        let (out_px, radius, mode_name) = match mode {
+            PlaybackBlurMode::Gaussian => (
+                (360.0 + clarity * 130.0).round() as u32,
+                blur * 0.11,
+                "gaussian",
+            ),
+            PlaybackBlurMode::Glass => (
+                (360.0 + clarity * 110.0).round() as u32,
+                1.5 + blur * 0.16,
+                "glass",
+            ),
+            PlaybackBlurMode::Pixel => (
+                (150.0 - blur * 1.12).clamp(18.0, 150.0).round() as u32,
+                0.0,
+                "pixel",
+            ),
+        };
+        // 模糊强度为 0 时绕过柔焦/马赛克管线，但仍输出方形缓存：非方形源图
+        // 交给 GPUI 的 `ObjectFit::Cover` 裁剪时会在每帧重新四舍五入源纹理
+        // 子区域，背景缓慢缩放时产生纹理采样的微颤。
+        let src = if blur <= 0.01 {
+            crate::artwork::plain_backdrop_pixels(&url, art_size)
+        } else {
+            crate::artwork::blurred_backdrop_pixels(&url, out_px, art_size, radius, mode_name)
+        };
+        cover = Some(src);
+        if settings.vignette && settings.vignette_strength > 0.5 {
+            vignette = Some(crate::sprites::vignette(
+                Hsla { a: 1.0, ..bottom },
+                settings.vignette_range,
+                settings.vignette_strength,
+            ));
+        }
+    }
+    ResolvedBackdrop {
+        deep,
+        rich,
+        glow,
+        top,
+        bottom,
+        has_source,
+        cover,
+        vignette,
+    }
+}
+
+pub(crate) fn backdrop_palette(
+    settings: &BackdropSettings,
     image: Option<&str>,
 ) -> (Hsla, Hsla, Hsla) {
     use crate::settings::PlaybackBackgroundColor;
-    let hue = settings.playback_bg_hue_offset;
-    let sat = settings.playback_bg_sat_offset;
-    let light = settings.playback_bg_light_offset;
-    match settings.playback_bg_color {
+    let hue = settings.hue;
+    let sat = settings.sat;
+    let light = settings.light;
+    match settings.color {
         PlaybackBackgroundColor::Cover => {
             let (d, r, g) = cover_theme(image);
             (
@@ -175,34 +397,174 @@ fn backdrop_palette(
             (rot(d), rot(r), rot(g))
         }
         PlaybackBackgroundColor::Custom => {
-            let [r, g, b, _] = crate::settings::parse_hex_rgba(&settings.playback_bg_custom_color)
+            let [r, g, b, _] = crate::settings::parse_hex_rgba(&settings.custom_color)
                 .unwrap_or([0, 0, 0, 255]);
             palette_from_rgb(r, g, b)
         }
     }
 }
 
-/// 周期缓动波：返回 -1..1（Elastic 会带轻微过冲）。
-fn ease_wave(t: f32, easing: crate::settings::PlaybackMotionEasing) -> f32 {
+
+/// Bounded, infinitely smooth periodic wave in `[-1, 1]` used by the Ken Burns
+/// backdrop. The phase advances linearly in absolute time (so the speed never
+/// saturates or freezes after a few seconds); every easing is a C1 shape of a
+/// sine, so position/scale have continuous velocity and acceleration and the
+/// period boundary is seamless (no jump, no elastic overshoot).
+pub(crate) fn backdrop_wave(phase: f64, easing: crate::settings::PlaybackMotionEasing) -> f64 {
     use crate::settings::PlaybackMotionEasing as E;
+    if !phase.is_finite() {
+        return 0.0;
+    }
+    let y = phase.sin();
     match easing {
-        E::Linear => {
-            let p = (t / std::f32::consts::TAU).rem_euclid(1.0);
-            1.0 - 4.0 * (p - 0.5).abs()
-        }
-        E::EaseInOut => -t.cos(),
+        E::Linear => y,
+        // Smoothstep the sine: same bounds and period, but softer direction
+        // turns (velocity eases to zero at the extremes) — cinematic Ken Burns.
+        E::EaseInOut => y * (1.5 - 0.5 * y * y),
         E::EaseOut => {
-            let p = (t / std::f32::consts::TAU).rem_euclid(1.0);
-            let tri = 1.0 - 4.0 * (p - 0.5).abs();
-            tri.signum() * (1.0 - (1.0 - tri.abs()).powi(2))
+            let u = 0.5 + 0.5 * y;
+            (2.0 * u - u * u) * 2.0 - 1.0
         }
-        E::Elastic => {
-            let s = t.sin();
-            let k = 1.0 + 0.30 * (2.0 * t).cos();
-            (s * k).clamp(-1.25, 1.25)
-        }
+        // Elastic is deliberately mapped to the plain sine (no overshoot, no
+        // multi-frequency spring harmonics).
+        E::Elastic => y,
     }
 }
+
+/// Pure, deterministic backdrop transform for one absolute time value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BackdropMotionSample {
+    pub(crate) zoom_extra: f32,
+    pub(crate) nx: f32,
+    pub(crate) ny: f32,
+}
+
+/// Computes the cover backdrop's Ken Burns transform from absolute animation
+/// seconds.
+///
+/// The motion is a fixed, periodic, C-infinity path:
+/// - `Pan` / `Rotate` travel a full 360-degree orbit `(cos theta, sin theta)`
+///   with a constant angular speed, so every direction is covered continuously
+///   and the loop closes seamlessly.
+/// - zoom uses a slow sine around a positive base scale.
+/// Two samples at the same time are bit-identical, and 30/60/120/240 Hz
+/// sampling of the same wall-clock times yields the same trajectory. There is
+/// no exponential saturation, no per-frame delta accumulation, no hashed
+/// randomness (`Random` maps to the deterministic `ZoomPan` path) and no
+/// high-frequency elastic term. Smoothness comes from the sub-pixel GPU
+/// sampling path (`img(...).subpixel(true)`), not from the curve itself.
+pub(crate) fn backdrop_motion_sample(
+    motion: crate::settings::PlaybackBackgroundMotion,
+    time_seconds: f64,
+    speed: f32,
+    easing: crate::settings::PlaybackMotionEasing,
+    strength: f32,
+) -> BackdropMotionSample {
+    use crate::settings::PlaybackBackgroundMotion as Motion;
+    use std::f64::consts::TAU;
+    let motion = match motion {
+        Motion::Random => Motion::ZoomPan,
+        other => other,
+    };
+    let speed = if speed.is_finite() {
+        speed.clamp(0.1, 3.0) as f64
+    } else {
+        1.0
+    };
+    let t = if time_seconds.is_finite() {
+        time_seconds.max(0.0) * speed
+    } else {
+        0.0
+    };
+    let zoom_wave = |period: f64, offset: f64| {
+        backdrop_wave(TAU * t / period + offset, easing)
+    };
+    let orbit = |period: f64, phase: f64, radius: f64, squash_y: f64| {
+        let theta = TAU * t / period + phase;
+        (radius * theta.cos(), radius * squash_y * theta.sin())
+    };
+    let (zoom_extra, nx, ny) = match motion {
+        Motion::Off => (0.0, 0.0, 0.0),
+        // Slow breathing zoom around a positive base; never collapses to 0.
+        Motion::Zoom => (0.15 + 0.10 * zoom_wave(48.0, 0.0), 0.0, 0.0),
+        // Full 360-degree circular drift around the cover centre.
+        Motion::Pan => {
+            let (x, y) = orbit(40.0, 0.0, 0.60, 0.78);
+            (0.14, x, y)
+        }
+        // Tighter orbit + gentle breathing zoom (GPUI's image primitive paints
+        // a square bitmap with fractional sub-pixel bounds; it has no rotation
+        // matrix, so Rotate is a camera orbit around the cover rather than a
+        // CPU re-rasterised rotated bitmap, which would stall every frame).
+        Motion::Rotate => {
+            let (x, y) = orbit(34.0, 0.6, 0.46, 0.86);
+            (0.16 + 0.05 * zoom_wave(56.0, 1.1), x, y)
+        }
+        // Combined orbit + independent slow zoom.
+        Motion::ZoomPan | Motion::Random => {
+            let (x, y) = orbit(46.0, 0.35, 0.52, 0.84);
+            (0.16 + 0.09 * zoom_wave(52.0, -0.5), x, y)
+        }
+    };
+    let strength = if strength.is_finite() {
+        strength.clamp(0.0, 2.5)
+    } else {
+        1.0
+    };
+    BackdropMotionSample {
+        zoom_extra: (zoom_extra * (strength as f64).min(1.4)) as f32,
+        nx: ((nx as f32) * strength).clamp(-0.92, 0.92),
+        ny: ((ny as f32) * strength).clamp(-0.92, 0.92),
+    }
+}
+
+/// Deterministic drift parameters for the seven fog clouds. Indexed by a fixed
+/// table instead of hashed phases; each cloud moves one way (up and slightly
+/// right) at a constant slow speed with a constant square radius.
+const FOG_BLOBS: [(f64, f64, f64, f64, f64); 7] = [
+    // period, phase offset, start x, x drift, radius scale
+    (22.0, 0.00, 0.18, 0.08, 0.20),
+    (26.0, 0.33, 0.62, 0.06, 0.245),
+    (20.0, 0.61, 0.38, 0.07, 0.29),
+    (29.0, 0.17, 0.74, 0.05, 0.335),
+    (24.0, 0.72, 0.28, 0.08, 0.20),
+    (31.0, 0.48, 0.56, 0.06, 0.245),
+    (25.0, 0.88, 0.44, 0.07, 0.29),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FogBlobSample {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    /// Half-width as a fraction of the viewport width (constant per cloud).
+    pub(crate) radius_w: f32,
+    pub(crate) opacity: f32,
+}
+
+/// One-way fog cloud sample. Within a cycle `u` is linear in time: the cloud
+/// rises (y decreases) and drifts right (x increases) with no sine/oscillation
+/// and a constant size. The opacity envelope is zero at both ends of the cycle
+/// so the wrap to the bottom is invisible and never flashes an edge.
+pub(crate) fn fog_blob_sample(index: usize, time_seconds: f64) -> FogBlobSample {
+    let (period, offset, x_start, x_drift, radius_scale) =
+        FOG_BLOBS[index % FOG_BLOBS.len()];
+    let t = if time_seconds.is_finite() {
+        time_seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let u = (t / period + offset).rem_euclid(1.0);
+    let y = 1.08 - 1.02 * u;
+    let x = x_start + x_drift * u;
+    let envelope = (4.0 * u * (1.0 - u)).clamp(0.0, 1.0).powf(1.4);
+    FogBlobSample {
+        x: x as f32,
+        y: y as f32,
+        radius_w: (0.16 * radius_scale * 2.0) as f32,
+        opacity: (0.26 * envelope) as f32,
+    }
+}
+
 
 /// Now Playing backdrop: cover-theme gradient, a frosted cover layer with
 /// adjustable blur and opacity, tint overlay (cover / complement / custom),
@@ -212,7 +574,8 @@ fn ease_wave(t: f32, easing: crate::settings::PlaybackMotionEasing) -> f32 {
 /// - 清晰度百分比是相对「封面原始最高分辨率」的比例（100% = 原图完整分辨率，80/50% 取原图对应百分比）；
 /// - 同时不低于窗口实际需要的像素（方形封面铺满矩形视口并可能放大 1.35 倍，再除以模糊降采样倍数）；
 /// - 也就是说窗口通常比原图大，但不会因为窗口小而强行拉满原图，本质仍按实际显示需要来。
-fn backdrop_art_size(url: &str, base: f32, clarity: f32, blur_div: f32, min_size: f32) -> u32 {
+#[allow(dead_code)]
+pub(crate) fn backdrop_art_size(url: &str, base: f32, clarity: f32, blur_div: f32, min_size: f32) -> u32 {
     // 方形封面铺满视口并带缩放余量 / 平移留白，最大约 1.35×长边。
     let window_need = (base * 1.35).max(min_size);
     // 原始封面分辨率未知时按常见原图上限 1600 估算，取到真实尺寸后以真实为准。
@@ -226,22 +589,89 @@ fn backdrop_art_size(url: &str, base: f32, clarity: f32, blur_div: f32, min_size
     (cap / blur_div.max(1.0)).clamp(min_size, 4096.0) as u32
 }
 
-fn playback_backdrop(
-    settings: &crate::settings::Settings,
-    image: Option<&str>,
-    time: f32,
+
+/// 背景动效的独立单调时钟（秒）。
+///
+/// 以前背景动画的相位直接取 `snapshot.position`：每 100 ms 引擎 sync 一次
+/// 真实音频时钟，UI 帧间又对 position 做外推，sync 修正会让相位前跳/回退，
+/// 观感就是背景一抖一抖；ticker 的部分分支还只以 10–20 fps 重绘。
+/// 这里用单调 `Instant` 逐帧累计动画时间：与音频时钟解耦，播放时只增不减，
+/// 暂停时保持当前相位（继续播放不跳回 0），恢复/拖动进度都不会让背景跳动。
+#[derive(Default)]
+pub(crate) struct BackdropClock {
+    /// Accumulated in f64: at song-length timestamps f32 addition of ~4–8 ms
+    /// frame deltas quantises the phase and makes the step cadence jump
+    /// periodically (visible as micro-tremor on slow motions).
+    seconds: f64,
+    last: Option<Instant>,
+}
+
+/// 单步最大推进量：窗口被拖动/系统卡顿后不一次性追赶大段时间，避免视觉跳帧。
+pub(crate) const BACKDROP_CLOCK_MAX_STEP: f64 = 0.25;
+
+/// 纯函数推进：返回推进后的动画秒数。非法/负增量不推进；单步封顶。
+pub(crate) fn advance_backdrop_seconds(seconds: f64, dt: f64) -> f64 {
+    let base = if seconds.is_finite() && seconds > 0.0 {
+        seconds
+    } else {
+        0.0
+    };
+    if !dt.is_finite() || dt <= 0.0 {
+        return base;
+    }
+    let next = base + dt.min(BACKDROP_CLOCK_MAX_STEP);
+    if next.is_finite() {
+        next
+    } else {
+        base
+    }
+}
+
+impl BackdropClock {
+    pub(crate) fn seconds(&self) -> f32 {
+        self.seconds as f32
+    }
+
+    /// Full-precision animation time for the motion curve.
+    pub(crate) fn seconds_f64(&self) -> f64 {
+        self.seconds
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.seconds = 0.0;
+        self.last = None;
+    }
+
+    /// 每次 ticker 调用：`active` 为真（正在播放且未开启减少动态）时按真实
+    /// 经过时间推进相位；否则保持当前相位并清空采样点，恢复时第一帧不跳。
+    pub(crate) fn tick(&mut self, now: Instant, active: bool) -> f64 {
+        if !active {
+            self.last = None;
+            return self.seconds;
+        }
+        let dt = self
+            .last
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+            .unwrap_or(0.0);
+        self.last = Some(now);
+        self.seconds = advance_backdrop_seconds(self.seconds, dt);
+        self.seconds
+    }
+}
+
+
+pub(crate) fn playback_backdrop(
+    settings: &BackdropSettings,
+    resolved: &ResolvedBackdrop,
+    time: f64,
     width: f32,
     height: f32,
-    playing: bool,
+    _scale_factor: f32,
+    _playing: bool,
 ) -> AnyElement {
-    use crate::settings::PlaybackBackgroundMotion as Motion;
-    let source = playback_image_source(&settings.playback_bg_custom_image, image);
-    let (deep, rich, glow) = backdrop_palette(settings, source.as_deref());
-    let top = lighten(deep, 0.14);
-    let bottom = Hsla {
-        l: (deep.l * 0.55).max(0.03),
-        ..deep
-    };
+    use crate::settings::PlaybackBlurMode;
+    let (deep, rich, glow) = (resolved.deep, resolved.rich, resolved.glow);
+    let (top, bottom) = (resolved.top, resolved.bottom);
     let mut stack = div()
         .absolute()
         .top(px(0.))
@@ -252,109 +682,41 @@ fn playback_backdrop(
             linear_color_stop(top, 0.0),
             linear_color_stop(bottom, 1.0),
         ));
-    if let Some(url) = source.filter(|url| !url.is_empty()) {
-        use crate::settings::PlaybackBlurMode;
-        let blur = settings.playback_bg_blur.clamp(0.0, 100.0);
+    if let (true, Some(backdrop_src)) = (resolved.has_source, resolved.cover.as_ref()) {
         let (bw, bh) = if width > 10.0 && height > 10.0 {
             (width, height)
         } else {
             (1280.0, 800.0)
         };
         let base = bw.max(bh);
-        let clarity = settings.playback_bg_clarity.clamp(50, 100) as f32 / 100.0;
-        let mode = settings.playback_bg_blur_mode;
-        // 模糊算法：清晰度决定源图分辨率上限，模糊强度决定降采样倍数。
-        // - 高斯：缩小源图 + 双线性放大（平滑模糊），保留最多细节；
-        // - 磨砂玻璃：更重的降采样 + 霜面颗粒光斑；
-        // - 像素马赛克：强降采样 + 硬边放大。
-        // 模糊算法：改为在 artwork 后台线程里对 720px 源封面做真正的柔焦并缓存，
-        // 界面只绘制已经模糊好的小图，不再靠把封面缩到十几像素后由 GPU 硬拉大
-        // （那样只会得到大像素块，各模式看上去也几乎一样）。
-        // - 高斯：纯净柔焦；
-        // - 磨砂玻璃：更重的柔焦 + 提亮去饱和 + 霜面颗粒；
-        // - 像素马赛克：按模糊值输出低分辨率像素块并量化色阶。
-        let art_size = 720u32.min((clarity * 900.0).round().max(360.0) as u32);
-        let (out_px, radius, mode_name) = match mode {
-            PlaybackBlurMode::Gaussian => (
-                (360.0 + clarity * 130.0).round() as u32,
-                blur * 0.11,
-                "gaussian",
-            ),
-            PlaybackBlurMode::Glass => (
-                (360.0 + clarity * 110.0).round() as u32,
-                1.5 + blur * 0.16,
-                "glass",
-            ),
-            PlaybackBlurMode::Pixel => (
-                (150.0 - blur * 1.12).clamp(18.0, 150.0).round() as u32,
-                0.0,
-                "pixel",
-            ),
-        };
-        // 模糊强度为 0 时完全绕过模糊/马赛克管线，直接使用原始高清封面缓存，
-        // 不再经过低分辨率放大，避免“设为 0 仍然糊”。
-        let backdrop_src = if blur <= 0.01 {
-            crate::artwork::artwork_pixels(&url, art_size)
-        } else {
-            crate::artwork::blurred_backdrop_pixels(&url, out_px, art_size, radius, mode_name)
-        };
-        let _ = (base, clarity);
-        let speed = settings.playback_bg_motion_speed.clamp(0.1, 3.0);
-        let t = if playing { time * speed } else { 0.0 };
-        let easing = settings.playback_bg_motion_easing;
-        let strength = settings.playback_bg_random_strength.clamp(0.0, 2.5);
-        // 每首歌一份稳定的种子相位，随机模式才有“这首歌自己的活泼轨迹”。
-        let mut h: u32 = 2166136261;
-        for b in url.bytes() {
-            h ^= b as u32;
-            h = h.wrapping_mul(16777619);
-        }
-        let ph = |k: u32| -> f32 {
-            ((h.wrapping_mul(2654435761).wrapping_add(k.wrapping_mul(40503)) % 1000) as f32) / 1000.0
-                * std::f32::consts::TAU
-        };
-        let mut motion = settings.playback_bg_motion;
-        if motion == Motion::Random {
-            motion = match (h >> 8) % 4 {
-                0 => Motion::Zoom,
-                1 => Motion::Pan,
-                2 => Motion::Rotate,
-                _ => Motion::ZoomPan,
-            };
-        }
+        let mode = settings.blur_mode;
+        let speed = settings.motion_speed.clamp(0.1, 3.0);
+        // 相位由单调 f64 动画时钟给出：暂停时时钟停走、相位保持，不再把 t 归零导致
+        // 暂停/继续时背景瞬移。`_playing` 保留参数以兼容调用点语义。
+        let easing = settings.motion_easing;
+        let strength = settings.strength.clamp(0.0, 2.5);
+        // Monotonic, deterministic curve: no sin/cos oscillation, no per-URL
+        // hashed phase and no spring. Pan/zoom are functions of absolute time
+        // only, so the same timestamp produces the same transform at any fps.
+        let motion = settings.motion;
+        let sample = backdrop_motion_sample(motion, time, speed, easing, strength);
         // 方形封面铺在矩形视口之下：side = 视口长边 × (1 + 缩放余量)，
         // 视口（整个界面）在这个方形封面内平移 / 放大缩小。
-        let (zoom_extra, nx, ny) = match motion {
-            Motion::Off | Motion::Random => (0.0, 0.0, 0.0),
-            Motion::Zoom => (
-                0.16 * (0.5 + 0.5 * ease_wave(t * 0.62 + ph(1), easing)),
-                0.0,
-                0.0,
-            ),
-            Motion::Pan => (
-                0.14,
-                0.75 * ease_wave(t * 0.50 + ph(2), easing),
-                0.60 * ease_wave(t * 0.37 + ph(3), easing),
-            ),
-            Motion::Rotate => (
-                0.16,
-                0.72 * ease_wave(t * 0.48 + ph(1), easing),
-                0.64 * ease_wave(t * 0.48 + ph(1) + std::f32::consts::FRAC_PI_2, easing),
-            ),
-            Motion::ZoomPan => (
-                0.10 + 0.12 * (0.5 + 0.5 * ease_wave(t * 0.55 + ph(1), easing)),
-                0.66 * ease_wave(t * 0.41 + ph(2), easing),
-                0.54 * ease_wave(t * 0.33 + ph(3), easing),
-            ),
-        };
-        let zoom_extra = zoom_extra * strength.clamp(0.0, 2.5).min(1.4);
+        let zoom_extra = sample.zoom_extra;
         let side = base * (1.0 + zoom_extra);
         let span_x = ((side - bw) * 0.5).max(0.0);
         let span_y = ((side - bh) * 0.5).max(0.0);
-        let nx = (nx * strength).clamp(-0.92, 0.92);
-        let ny = (ny * strength).clamp(-0.92, 0.92);
+        let nx = sample.nx;
+        let ny = sample.ny;
         let left = -(side - bw) * 0.5 + nx * span_x;
         let top_ = -(side - bh) * 0.5 + ny * span_y;
+        // The transform is monotonic (never reverses), so it must remain in
+        // fractional logical pixels. Snapping the quad to whole physical pixels
+        // quantises a slow drift (~10–20 px/s) into one hard step every few
+        // frames, which is exactly what made the R9 backdrop look like a ~4 fps
+        // slideshow. Fractional placement lets the GPU resample the square Fill
+        // texture smoothly at every 30/60/120 Hz frame; the square target and
+        // Fill still avoid GPUI's Cover per-frame source-crop rounding.
         let mut layer = div()
             .absolute()
             .top(px(0.))
@@ -362,14 +724,25 @@ fn playback_backdrop(
             .size_full()
             .overflow_hidden()
             .child(
-                img(backdrop_src)
+                img(backdrop_src.clone())
+                    // Zero-size static layout box anchored at the layer's
+                    // origin; the real, un-snapped fractional quad travels
+                    // through `subpixel_rect` straight to the paint stage.
+                    // gpui-fast's taffy layout snaps authored `px(...)` left/
+                    // top/width/height (and post-layout edges) to whole
+                    // device pixels, so positioning this img with fractional
+                    // layout values still produced integer-pixel stepping —
+                    // the slow drift (~0.2 px/frame) held for several frames
+                    // then jumped one pixel, which read as micro-tremor.
                     .absolute()
-                    .left(px(left))
-                    .top(px(top_))
-                    .w(px(side))
-                    .h(px(side))
-                    .object_fit(ObjectFit::Cover)
-                    .opacity(settings.playback_bg_cover_opacity.clamp(0.0, 1.0)),
+                    .left(px(0.))
+                    .top(px(0.))
+                    .w(px(1.))
+                    .h(px(1.))
+                    .object_fit(ObjectFit::Fill)
+                    .subpixel(true)
+                    .subpixel_rect(left, top_, side, side)
+                    .opacity(settings.cover_opacity.clamp(0.0, 1.0)),
             );
         if mode == PlaybackBlurMode::Glass {
             // 霜面：柔和冷白光斑 + 斜向玻璃反光，让磨砂和纯高斯有肉眼可见的区别。
@@ -407,13 +780,9 @@ fn playback_backdrop(
         }
         // 四角暗角羽化：从四边到四角逐渐加深为主题色，柔化封面铺满后的边线，
         // 同时把动态封面融进整体色调，而不是出现直边/硬边遮挡。
-        if settings.playback_bg_vignette && settings.playback_bg_vignette_strength > 0.5 {
+        if let Some(vignette_src) = resolved.vignette.as_ref() {
             layer = layer.child(
-                img(crate::sprites::vignette(
-                    Hsla { a: 1.0, ..bottom },
-                    settings.playback_bg_vignette_range,
-                    settings.playback_bg_vignette_strength,
-                ))
+                img(vignette_src.clone())
                     .absolute()
                     .left(px(0.))
                     .top(px(0.))
@@ -424,7 +793,7 @@ fn playback_backdrop(
         }
         stack = stack.child(layer);
     }
-    let overlay_op = settings.playback_bg_overlay_opacity.clamp(0.0, 1.0);
+    let overlay_op = settings.overlay_opacity.clamp(0.0, 1.0);
     stack
         .child(
             div()
@@ -454,870 +823,12 @@ fn playback_backdrop(
         .into_any_element()
 }
 
-/// The room the cover and the pane beside it keep together in, at most.
-const NP_MAX_WIDTH: f32 = 1280.;
-/// How tall the row of tabs is.
-const NP_TABS_HEIGHT: f32 = 28.;
-/// How far under the strip along the top the cover starts, at the least, and
-/// the pane beside it: clear of the tabs over them.
-const NP_COVER_TOP: f32 = NP_TABS_HEIGHT + 22.;
-/// How much room the cover gives the controls under it: the cover is the
-/// window's height less this, and the column the cover and the pane.
-const NP_COVER_ROOM: f32 = 436.;
-/// The room between the cover's column and the pane beside it.
-const NP_GAP: f32 = 72.;
-
-/// Which pane Now Playing shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum NowPane {
-    #[default]
-    Lyrics,
-    Stage,
-    Queue,
-    Wall,
-    /// What an episode is about, in place of its lyrics: `paneShow` in
-    /// `ui_nowplaying.go`.
-    Show,
-    /// What listeners say of the song or episode: `paneComments` in
-    /// `ui_nowplaying.go`.
-    Comments,
-}
-
-pub fn render(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
-    let theme = cx.theme().clone();
-    // Now Playing is its own room, dark whatever the pages are, as MyGo
-    // draws it over the window.
-    let mut dark = theme.clone();
-    let ink = Hsla::from(Rgba {
-        r: 0x0b as f32 / 255.0,
-        g: 0x0b as f32 / 255.0,
-        b: 0x0d as f32 / 255.0,
-        a: 1.0,
-    });
-    dark.background = ink;
-    dark.foreground = white(1.0);
-    dark.muted = white(0.10);
-    dark.muted_foreground = white(0.6);
-    dark.border = white(0.08);
-    let snapshot = view.player.snapshot();
-    let pb_settings = view.settings.clone();
-    let player = view.player.clone();
-    let lang = view.lang;
-    let size = window.viewport_size();
-    let width = f32::from(size.width);
-    let height = f32::from(size.height);
-    // The cover and the pane keep together in the middle of a wide window.
-    let pad_x = ((width - NP_MAX_WIDTH) / 2.).max(72.);
-    let side = (width * 0.36).min(440.);
-    let cover = side.min(height - NP_COVER_ROOM).max(120.);
-    // The column is as wide as the cover, but wide enough for the controls.
-    let side = cover.max(280.);
-    let image = snapshot
-        .track
-        .as_ref()
-        .and_then(|track| track.album.image_url.clone())
-        .filter(|url| !url.is_empty());
-    // Heavy stage also syncs at render time so toggling the switch in settings
-    // reacts immediately; its chosen Folia backdrop fills the stage viewport.
-    view.window_scale = window.scale_factor();
-    // The heavy stage is a full-window Folia canvas parked directly beneath
-    // this transparent window; the untouched Now Playing chrome floats above.
-    view.stage_view_rect = Some((0.0, 0.0, width, height));
-    let heavy_sync_hue = cx.theme().primary.h * 360.0;
-    view.sync_heavy_stage(&snapshot, heavy_sync_hue, cx);
-    // 舞台页已还原为 v0.1.0 备份里的原始样式：不再用重型舞台的独立背景覆盖
-    // 播放页统一背景，避免舞台和歌词/歌词墙/评论区风格割裂。
-    let heavy_bg: Option<AnyElement> = None;
-    let heavy_selected = view.settings.floating.heavy_stage
-        && crate::style_pack::stage_available();
-
-    // Leaving the wall forgets the song it brought into view, so opening it
-    // again finds the one playing.
-    if view.now_pane != NowPane::Wall {
-        view.wall_at = None;
-    }
-
-    // An episode shows what it is about in place of its lyrics or the stage,
-    // as `normalizePane` in `ui_nowplaying.go` keeps it.
-    let episode = snapshot
-        .track
-        .as_ref()
-        .is_some_and(|track| track.show_id.as_deref().is_some_and(|id| !id.is_empty()));
-    if episode {
-        if matches!(view.now_pane, NowPane::Lyrics | NowPane::Stage) {
-            view.now_pane = NowPane::Show;
-        } else if view.now_pane == NowPane::Wall {
-            view.now_pane = NowPane::Queue;
-        }
-    } else if view.now_pane == NowPane::Show {
-        view.now_pane = view.lyrics_pane_chosen();
-    }
-    let can_comments = snapshot
-        .track
-        .as_ref()
-        .is_some_and(|track| view.track_can(track, "comments"));
-    if view.now_pane == NowPane::Comments && !can_comments {
-        view.now_pane = NowPane::Queue;
-    }
-    // Keep the comments loaded for what plays, as a tab shows their count.
-    if let Some(track) = snapshot.track.as_ref() {
-        view.comments_for(track, window, cx);
-    }
-    let comment_count = view.comment_tab_count();
-
-    let body = match view.now_pane {
-        // In heavy mode the light native stage is not rendered at all. While
-        // WebView2 starts (or re-enters the Stage tab), show Folia's own dark
-        // canvas colour instead of flashing the light stage; once transparent
-        // the main window shows the real Folia surface directly below it.
-        NowPane::Stage if heavy_selected && view.main_transparent => {
-            // The heavy stage keeps the exact same Now Playing layout as the
-            // native stage: top bar + tabs above, and the original bottom
-            // playback bar (scrubber, cover, transport, clock) as the last
-            // flex child. Only the stage viewport itself is left empty so the
-            // full-window Folia WebView2 canvas below shows through.
-            // Until the host has painted (`main_transparent`), the native
-            // light stage stays fully drawn underneath the opaque window, so
-            // there is no dark placeholder / loading flash.
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .relative()
-                .child(div().flex_1().min_h_0().w_full())
-                .child(stage_bar(view, &snapshot, &player, &dark, cx))
-                .into_any_element()
-        }
-        NowPane::Stage => stage(view, &snapshot, &player, &dark, lang, width, cx),
-        NowPane::Wall => wall(
-            view, &snapshot, &player, &dark, lang, width, height, window, cx,
-        ),
-        NowPane::Lyrics | NowPane::Queue | NowPane::Show | NowPane::Comments => body(
-            view, &snapshot, &player, &dark, lang, image, cover, side, pad_x, height, window, cx,
-        ),
-    };
-
-    let stage_ui_op = 1.0;
-    let stage_glass = false;
-    // With the heavy stage, the entire Now Playing chrome (top bar, window
-    // buttons, tabs, transport bar) floats over the full-window Folia canvas
-    // and fades out as one when the pointer leaves or goes idle.
-    let heavy_chrome = view.main_transparent;
-    let ui_reveal = if heavy_chrome { view.np_reveal } else { 1.0 };
-    let tabs = h_flex()
-        .relative()
-        .absolute()
-        .top(px(TOP_BAR_HEIGHT))
-        .left(px(pad_x))
-        .right(px(pad_x))
-        .h(px(NP_TABS_HEIGHT))
-        .gap(px(6.))
-        .items_center()
-        .opacity(view.np_reveal * stage_ui_op)
-        .when(stage_glass && view.now_pane == NowPane::Stage, |r| {
-            r.px(px(10.)).py(px(4.)).rounded(px(14.)).bg(rgba(0xFFFFFF14)).border(px(1.)).border_color(rgba(0xFFFFFF26))
-        })
-        .child(pane_tabs(episode, can_comments, comment_count, view, cx))
-        .when(view.now_pane == NowPane::Stage, |row| {
-            if heavy_selected {
-                row.child(div().flex_1())
-                    .child(heavy_bg_style_button(view, cx))
-                    .child(heavy_lyric_style_button(view, cx))
-                    .child(heavy_tune_button(view, height, window, cx))
-                    .child(heavy_quality_button(view, cx))
-                    .child(stage_mode_button(view, cx))
-            } else {
-                row.child(div().flex_1())
-                    .child(stage_style_button(view, cx))
-                    .child(stage_mode_button(view, cx))
-            }
-        });
-
-    // How long another song's backdrop takes to fade in, as `backdropFade`
-    // in `backdrop.go` holds it.
-    const BACKDROP_FADE: f32 = 0.7;
-    let mut old_backdrop: Option<AnyElement> = None;
-    let pb_time = if snapshot.playing {
-        snapshot.position.as_secs_f32()
-    } else {
-        0.0
-    };
-    let background = if let Some(heavy) = heavy_bg {
-        view.backdrop_key = None;
-        view.backdrop_before = None;
-        view.backdrop_fade_at = None;
-        heavy
-    } else if pb_settings.fog_backdrop && snapshot.track.is_some() {
-        view.backdrop_key = None;
-        view.backdrop_before = None;
-        view.backdrop_fade_at = None;
-        let image = snapshot
-            .track
-            .as_ref()
-            .and_then(|track| track.album.image_url.clone());
-        let (deep, rich, glow) = backdrop_palette(&pb_settings, image.as_deref());
-        if pb_settings.fog_overlay_cover {
-            // Overlay mode: the normal cover backdrop stays underneath and the
-            // fog drifts over it, so both read together.
-            let cover = playback_backdrop(
-                &pb_settings,
-                image.as_deref(),
-                pb_time,
-                width,
-                height,
-                snapshot.playing,
-            );
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .size_full()
-                .child(cover)
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(0.))
-                        .left(px(0.))
-                        .size_full()
-                        .opacity(0.72)
-                        .child(fog_backdrop(deep, rich, glow, pb_time)),
-                )
-                .into_any_element()
-        } else {
-            fog_backdrop(deep, rich, glow, pb_time)
-        }
-    } else if snapshot.track.is_some() {
-        let image = snapshot
-            .track
-            .as_ref()
-            .and_then(|track| track.album.image_url.clone());
-        let key = format!(
-            "{}\0{}",
-            image.clone().unwrap_or_default(),
-            pb_settings.playback_bg_custom_image
-        );
-        match &view.backdrop_key {
-            Some(prev) if *prev == key => {}
-            Some(prev) => {
-                view.backdrop_before = Some(prev.clone());
-                view.backdrop_fade_at = Some(std::time::Instant::now());
-                view.backdrop_key = Some(key);
-            }
-            None => {
-                view.backdrop_key = Some(key);
-                view.backdrop_before = None;
-                view.backdrop_fade_at = None;
-            }
-        }
-        if let (Some(at), Some(before)) = (view.backdrop_fade_at, view.backdrop_before.clone()) {
-            let t = at.elapsed().as_secs_f32() / BACKDROP_FADE;
-            if t < 1.0 {
-                // Eased out, as the last one fades away.
-                let opacity = (1.0 - t).powi(3);
-                let before_image = before
-                    .split('\0')
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string());
-                old_backdrop = Some(
-                    div()
-                        .absolute()
-                        .top(px(0.))
-                        .left(px(0.))
-                        .size_full()
-                        .opacity(opacity)
-                        .child(playback_backdrop(
-                            &pb_settings,
-                            before_image.as_deref(),
-                            pb_time,
-                            width,
-                            height,
-                            snapshot.playing,
-                        ))
-                        .into_any_element(),
-                );
-            } else {
-                view.backdrop_fade_at = None;
-                view.backdrop_before = None;
-            }
-        }
-        playback_backdrop(
-            &pb_settings,
-            image.as_deref(),
-            pb_time,
-            width,
-            height,
-            snapshot.playing,
-        )
-    } else {
-        div()
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .size_full()
-            .bg(ink)
-            .into_any_element()
-    };
-
-    // It slides up from below the window as it opens and back down as it
-    // closes; growing from the cover, it opens out of the cover in the
-    // player bar instead; pulled down, it follows the pointer, as
-    // `nowPlayingLayer` in `ui_nowplaying.go` has it.
-    let t = view.now_t.clamp(0.0, 1.0);
-    let reduce = cx.reduce_motion();
-    let grow = view.settings.grow_from_cover;
-    let (card_ink, bloom) = np_bloom(t, grow, reduce);
-    let (left, top, w, h, radius) = if reduce {
-        // With Reduce Motion on it fades in place, as `npStill` in
-        // `ui_nowplaying.go` keeps it.
-        (0., 0., width, height, 0.)
-    } else if grow {
-        let from_x = crate::SIDEBAR_WIDTH + 16.;
-        let from_y = height - (crate::PLAYER_BAR_HEIGHT + 48.) / 2.;
-        let from_size = 48.;
-        let k = 1.0 - t;
-        let pulled = (view.now_pull / 120.).clamp(0.0, 1.0);
-        (
-            from_x * k,
-            from_y * k + view.now_pull,
-            width + (from_size - width) * k,
-            height + (from_size - height) * k,
-            10. * k + 28. * pulled,
-        )
-    } else {
-        (0., (1.0 - t) * height + view.now_pull, width, height, 0.)
-    };
-    let (inner_left, inner_top) = if grow && !reduce {
-        (-left, -top)
-    } else {
-        (0., 0.)
-    };
-    div()
-        .id("now-playing")
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .w(px(w))
-        .h(px(h))
-        .rounded(px(radius))
-        .overflow_hidden()
-        .opacity(if reduce { t } else { 1.0 })
-        .when(!view.main_transparent, |d| d.bg(ink.opacity(card_ink)))
-        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-            view.set_np_pointer(*hovered, cx);
-        }))
-        // While the heavy stage chrome is faded out, a click only wakes the
-        // UI instead of landing on an invisible tab or transport button.
-        .capture_any_mouse_down(cx.listener(|view, _: &MouseDownEvent, _, cx| {
-            if view.folia_stage_active() && view.np_reveal < 0.01 {
-                view.np_move_at = Instant::now();
-                view.np_reveal = 1.0;
-                view.np_reveal_gen += 1;
-                cx.notify();
-                cx.stop_propagation();
-            }
-        }))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|view, event: &MouseDownEvent, _, _| {
-                if !view.now_playing {
-                    return;
-                }
-                // The WebView2 host stays parked behind this opaque window
-                // while the page is pulled, so the card follows the pointer
-                // with the same dark surface and spring as the other panes.
-                let y = f32::from(event.position.y);
-                // Only the top strip pulls the page down, so clicks on the
-                // comments, lyrics and cover never leave a stale drag behind.
-                if y > TOP_BAR_HEIGHT + 12. {
-                    return;
-                }
-                view.now_pull_start = Some(y);
-                view.now_held = false;
-                view.now_pull_v = 0.0;
-                view.now_pull_last = Some((std::time::Instant::now(), y));
-            }),
-        )
-        .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, window, cx| {
-            if view.now_pull_start.is_none() && !view.now_held {
-                return;
-            }
-            if !event.dragging() {
-                // The button was let go where the mouse-up never reached us.
-                release_now_pull(view, window, cx);
-                return;
-            }
-            if view.scrub.is_some() {
-                return;
-            }
-            let Some(start) = view.now_pull_start else {
-                return;
-            };
-            let y = f32::from(event.position.y);
-            let dy = y - start;
-            if !view.now_held && dy.abs() < 3.0 {
-                return;
-            }
-            view.now_held = true;
-            let height = f32::from(window.viewport_size().height);
-            // Pulled up, it gives less and less; dragged down, it stops at
-            // the window's bottom edge.
-            let pull = if dy >= 0.0 { dy } else { dy * 0.35 };
-            view.now_pull = pull.clamp(-height * 0.4, height);
-            let now = std::time::Instant::now();
-            if let Some((at, last_y)) = view.now_pull_last {
-                let dt = now.duration_since(at).as_secs_f32();
-                if dt > 0.001 {
-                    view.now_pull_v = (y - last_y) / dt;
-                }
-            }
-            view.now_pull_last = Some((now, y));
-            // Dragging it most of the way down closes it right there, so it
-            // can never stick at the bottom waiting for a release outside.
-            if view.now_pull >= height * 0.38 {
-                view.now_pull_start = None;
-                view.now_held = false;
-                view.now_pull_v = 0.0;
-                view.now_playing = false;
-                view.start_now_animation(cx);
-            }
-            cx.notify();
-        }))
-        .on_mouse_up_out(
-            MouseButton::Left,
-            cx.listener(|view, _: &MouseUpEvent, window, cx| {
-                release_now_pull(view, window, cx);
-            }),
-        )
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|view, _: &MouseUpEvent, window, cx| {
-                release_now_pull(view, window, cx);
-            }),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(inner_left))
-                .top(px(inner_top))
-                .w(px(width))
-                .h(px(height))
-                .opacity(bloom)
-                .when(!view.main_transparent, |d| d.child(background).children(old_backdrop)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(inner_left))
-                .top(px(inner_top))
-                .w(px(width))
-                .h(px(height))
-                .child(
-            v_flex()
-                .size_full()
-                .opacity(ui_reveal)
-                .child(
-                    // The top strip drags the window; the chevron closes the
-                    // view, centered over it as MyGo draws it. The window
-                    // buttons take the strip's right end rather than float
-                    // over it, so a click there is theirs, not the dragging.
-                    h_flex()
-                        .h(px(TOP_BAR_HEIGHT))
-                        .flex_shrink_0()
-                        .items_center()
-                        .child(
-                            // As wide as the buttons on the right, so the
-                            // chevron stays over the middle of the window.
-                            div()
-                                .w(px(46. * 3.))
-                                .h_full()
-                                .window_control_area(WindowControlArea::Drag),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .window_control_area(WindowControlArea::Drag),
-                        )
-                        .child(
-                            div()
-                                .id("np-close")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(32.))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .opacity(if heavy_chrome { 1.0 } else { view.np_reveal * stage_ui_op })
-                                .when(stage_glass && view.now_pane == NowPane::Stage, |d| d.bg(rgba(0xFFFFFF12)))
-                                .hover(move |this| this.bg(white(0.12)))
-                                .child(
-                                    Icon::new(IconName::ChevronDown)
-                                        .size(px(22.))
-                                        .text_color(white(0.7)),
-                                )
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.now_playing = false;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .window_control_area(WindowControlArea::Drag),
-                        )
-                        .children(crate::app_view::window_controls(window, &dark, cx)),
-                )
-                .child(body),
-                )
-                .child(tabs),
-            )
-
-        .on_mouse_move(cx.listener(|view, _: &MouseMoveEvent, _window, cx| {
-            view.np_move_at = Instant::now();
-            if view.np_reveal < 0.999 {
-                view.np_reveal = 1.0;
-                view.np_reveal_gen += 1;
-                cx.notify();
-            }
-        }))        .into_any_element()
-}
-
-/// A smooth 0-to-1 ramp between `a` and `b`.
-pub(crate) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    if b <= a {
-        return if x >= b { 1.0 } else { 0.0 };
-    }
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// The card's own ink and its backdrop as Now Playing opens: growing out of
-/// the bar's cover, near the bar it is only the cover, the rest gone clear,
-/// as `nowPlayingLayer` in `ui_nowplaying.go` has it.
-pub(crate) fn np_bloom(t: f32, grow: bool, reduce: bool) -> (f32, f32) {
-    if t < 1.0 && grow && !reduce {
-        (smoothstep(0.0, 0.35, t), smoothstep(0.05, 0.55, t))
-    } else {
-        (1.0, 1.0)
-    }
-}
-
-/// The page proper: the cover and what plays under it on the left, the words
-/// or the queue beside it.
-#[allow(clippy::too_many_arguments)]
-fn body(
-    view: &mut AppView,
-    snapshot: &Snapshot,
-    player: &Player,
-    theme: &Theme,
-    lang: Language,
-    image: Option<String>,
-    cover_size: f32,
-    side: f32,
-    pad_x: f32,
-    height: f32,
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    let track = snapshot.track.as_ref();
-    let title = track
-        .map(|track| track.name.clone())
-        .unwrap_or_else(|| i18n::tr(lang, "Not Playing").into());
-    let credits: AnyElement = match track {
-        Some(track) => home::artist_links(
-            "np-credits",
-            track,
-            15.,
-            white(0.6),
-            white(1.0),
-            true,
-            view,
-            cx,
-        ),
-        None => div().into_any_element(),
-    };
-    let position =
-        player_bar::shown_position(snapshot.position, snapshot.duration, view.scrub);
-    let remaining = snapshot.duration.saturating_sub(position);
-    let accent = lighten(theme.primary, 0.35);
-    let player_style = view.settings.player_style;
-    let cover_offset = view
-        .cover_drag
-        .map(|drag| drag.offset)
-        .or_else(|| view.cover_spring.map(|(offset, _)| offset))
-        .unwrap_or_else(|| {
-            swipe_offset(view.cover_swipe, cover_size) + view.cover_enter * cover_size
-        });
-    let status = if snapshot.loading {
-        i18n::tr(lang, "Buffering…").to_string()
-    } else {
-        format!("-{}", crate::clock(remaining.as_millis() as i64))
-    };
-
-    let t = if cx.reduce_motion() { 1.0 } else { view.now_t };
-    let (title_opacity, title_lift) = rise_at(t, 1.0);
-    let (bar_opacity, bar_lift) = rise_at(t, 2.0);
-    let (controls_opacity, controls_lift) = rise_at(t, 3.0);
-    let (volume_opacity, volume_lift) = rise_at(t, 4.0);
-    let column = v_flex()
-        .w(px(side))
-        .h_full()
-        .flex_shrink_0()
-        .justify_center()
-        .child(drag_cover(
-            cover_box(image, cover_size, theme, player_style, snapshot),
-            cover_size,
-            cover_offset,
-            view.cover_shine,
-            view.cover_pointer,
-            player_style,
-            i18n::tr(lang, "Album Cover"),
-            cx,
-        ))
-        .child(
-            h_flex()
-                .relative()
-                .top(px(title_lift))
-                .opacity(title_opacity)
-                .w_full()
-                .mt(px(36.))
-                .mb(px(18.))
-                .gap(px(8.))
-                .items_center()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(4.))
-                        .children(
-                            (!snapshot.radio.is_empty())
-                                .then(|| radio_chip(snapshot, lang, cx)),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(22.))
-                                .font_bold()
-                                .text_color(white(1.0))
-                                .child(title),
-                        )
-                        .child(credits),
-                )
-                .children(track.and_then(|track| {
-                    home::like_button(
-                        "like-now-playing",
-                        track,
-                        22.,
-                        white(0.7),
-                        view,
-                        theme,
-                        cx,
-                    )
-                }))
-                .children(track.map(|track| {
-                    crate::song_menu::more_button(
-                        "np-menu",
-                        track,
-                        22.,
-                        white(0.7),
-                        white(0.12),
-                        view,
-                        cx,
-                    )
-                })),
-        )
-        .child(
-            div()
-                .relative()
-                .top(px(bar_lift))
-                .opacity(bar_opacity)
-                .child(scrubber(view, snapshot, 16., accent, view.settings.smoke, cx)),
-        )
-        .child(
-            h_flex()
-                .relative()
-                .top(px(bar_lift))
-                .opacity(bar_opacity)
-                .w_full()
-                .h(px(16.))
-                .items_center()
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .font_features(crate::tabular())
-                        .text_color(white(0.5))
-                        .child(crate::clock(position.as_millis() as i64)),
-                )
-                .child(div().flex_1())
-                .children(
-                    is_lossless(snapshot.stream.as_ref()).then(|| quality_badge(lang)),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(white(0.5))
-                        .child(status),
-                ),
-        )
-        .child(
-            div()
-                .relative()
-                .top(px(controls_lift))
-                .opacity(controls_opacity)
-                .w_full()
-                .mt(px(14.))
-                .mb(px(18.))
-                .child(controls(snapshot, player, accent, 28.)),
-        )
-        .child(
-            div()
-                .relative()
-                .top(px(volume_lift))
-                .opacity(volume_opacity)
-                .child(volume_row(snapshot, view, cx)),
-        );
-
-    let pane = v_flex()
-        .relative()
-        .top(px(bar_lift))
-        .opacity(bar_opacity)
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        // The pane starts where the cover does as tall as its room, below the
-        // tabs, which come and go over it.
-        .child(div().h(px(NP_COVER_TOP)).flex_shrink_0())
-        .child(match view.now_pane {
-            NowPane::Lyrics => lyrics_pane(view, snapshot, lang, height, window, cx),
-            NowPane::Show => show_pane(snapshot, lang, view),
-            NowPane::Comments => comments_pane(view, theme, lang, window, cx),
-            _ => queue(snapshot, player, lang, view, window, cx),
-        });
-
-    h_flex()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .px(px(pad_x))
-        .pb(px(44.))
-        .gap(px(NP_GAP))
-        .items_stretch()
-        .child(column)
-        .child(pane)
-
-        .into_any_element()
-}
-
-/// What letting go of the cover does: go to the next song or the one before,
-/// or spring back where it was, as `letSwipeGo` and the cover's drag in
-/// `ui_cover.go` decide it.
-pub(crate) enum CoverRelease {
-    Next,
-    Prev,
-    Settle,
-}
-
-/// What a cover dragged `offset` and let go at `velocity` (pixels a second)
-/// does for a cover `size` across, as `ui_cover.go` reads a drag or a flick.
-pub(crate) fn cover_release(offset: f32, velocity: f32, size: f32) -> CoverRelease {
-    let size = size.max(1.0);
-    let flick = velocity.abs() >= size * 2.4;
-    if offset <= -size * 0.4 || (flick && velocity < 0.0 && offset <= -size * 0.12) {
-        CoverRelease::Next
-    } else if offset >= size * 0.4 || (flick && velocity > 0.0 && offset >= size * 0.12) {
-        CoverRelease::Prev
-    } else {
-        CoverRelease::Settle
-    }
-}
-
-/// How far a swipe of `swipe` pixels moves the cover of `size` across, held
-/// back past half its width as `rubber` in `ui_cover.go` holds it.
-pub(crate) fn swipe_offset(swipe: f32, size: f32) -> f32 {
-    let size = size.max(1.0);
-    let edge = size * 0.5;
-    if swipe.abs() <= edge {
-        swipe
-    } else {
-        swipe.signum() * (edge + (swipe.abs() - edge) * 0.3)
-    }
-}
-
-/// What letting a swipe go does, as `letSwipeGo` in `ui_cover.go` decides:
-/// a swipe past three tenths of the cover's width changes the song.
-pub(crate) fn swipe_release(swipe: f32, size: f32) -> CoverRelease {
-    let size = size.max(1.0);
-    if swipe <= -size * 0.3 {
-        CoverRelease::Next
-    } else if swipe >= size * 0.3 {
-        CoverRelease::Prev
-    } else {
-        CoverRelease::Settle
-    }
-}
-
-/// How far the nth part of Now Playing has faded and lifted into place as
-/// it opens, as `npRise` in `ui_nowplaying.go` staggers them: each starts a
-/// little after the one before and comes up over four tenths of the way.
-pub(crate) fn rise_at(t: f32, n: f32) -> (f32, f32) {
-    let t = t.clamp(0.0, 1.0);
-    if t >= 1.0 {
-        return (1.0, 0.0);
-    }
-    let from = 0.3 + 0.07 * n;
-    let x = ((t - from) / 0.4).clamp(0.0, 1.0);
-    let k = x * x * (3.0 - 2.0 * x);
-    (k, 24.0 * (1.0 - k))
-}
-
-/// One 16 ms step of the fade `reveal` in `ui_nowplaying.go` takes over
-/// 200 ms as the pointer enters or leaves Now Playing.
-pub(crate) fn reveal_step(value: f32, target: f32, dt: f32) -> f32 {
-    let step = dt.clamp(0.0, 0.032) / 0.2;
-    if value < target {
-        (value + step).min(target)
-    } else {
-        (value - step).max(target)
-    }
-}
-
-/// One step of a cover sliding in to rest from a fraction of its width
-/// away, under `coverSlide`'s spring, resting exactly once it is all but
-/// there.
-pub(crate) fn slide_step(value: f32, velocity: f32, dt: f32) -> (f32, f32) {
-    let dt = dt.clamp(0.0, 0.032);
-    let accel = -220.0 * value - 20.0 * velocity;
-    let velocity = velocity + accel * dt;
-    let value = value + velocity * dt;
-    if value.abs() < 0.002 && velocity.abs() < 0.02 {
-        (0.0, 0.0)
-    } else {
-        (value, velocity)
-    }
-}
-
-/// One step of a cover springing back to rest, under `coverSwing`'s pull
-/// and damping, resting exactly once it is all but there.
-pub(crate) fn settle_step(offset: f32, velocity: f32, dt: f32) -> (f32, f32) {
-    let dt = dt.clamp(0.0, 0.032);
-    let accel = -180.0 * offset - 18.0 * velocity;
-    let velocity = velocity + accel * dt;
-    let offset = offset + velocity * dt;
-    if offset.abs() < 0.5 && velocity.abs() < 8.0 {
-        (0.0, 0.0)
-    } else {
-        (offset, velocity)
-    }
-}
 
 /// The cover under the pointer: dragged across, it swings as it goes, and
 /// flung past two fifths of its width it changes the song, to the left for
 /// the next and to the right for the one before, as `npCover` in
 /// `ui_cover.go` does.
-fn drag_cover(
+pub(crate) fn drag_cover(
     inner: AnyElement,
     size: f32,
     offset: f32,
@@ -1339,7 +850,7 @@ fn drag_cover(
             .top_0()
             .left_0()
             .size_full()
-            .rounded(px(16.))
+            .rounded(px(RADIUS_4))
             .overflow_hidden()
             .child(
                 img(crate::sprites::glare())
@@ -1470,9 +981,10 @@ fn drag_cover(
         .into_any_element()
 }
 
+
 /// The cover, or the same room dark while it loads; or the retro player the
 /// settings ask for, as `retroPlayer` in `ui_retro.go` draws it.
-fn cover_box(
+pub(crate) fn cover_box(
     image: Option<String>,
     size: f32,
     _theme: &Theme,
@@ -1486,7 +998,7 @@ fn cover_box(
                 &url,
                 600,
                 crate::lazy::ArtSize::Square(size),
-                |src| img(src).size_full().rounded(px(16.)).into_any_element(),
+                |src| img(src).size_full().rounded(px(RADIUS_4)).into_any_element(),
             ),
             // While the cover loads, or when there is none: a dark diagonal
             // gradient with a note, as the `missingFn` box in `ui_cover.go`
@@ -1494,7 +1006,7 @@ fn cover_box(
             None => div()
                 .size(px(size))
                 .flex_shrink_0()
-                .rounded(px(16.))
+                .rounded(px(RADIUS_4))
                 .border(px(1.))
                 .border_color(white(0.07))
                 .bg(linear_gradient(
@@ -1524,11 +1036,12 @@ fn cover_box(
     }
 }
 
+
 /// A record turning on a turntable, its label the cover: the tonearm lies on
 /// it while music plays, at the edge as a song starts and nearing the label
 /// as it ends, and rests beside it while paused, as `turntable` in
 /// `ui_retro.go` draws it.
-fn vinyl_cover(image: Option<String>, size: f32, snapshot: &Snapshot) -> AnyElement {
+pub(crate) fn vinyl_cover(image: Option<String>, size: f32, snapshot: &Snapshot) -> AnyElement {
     let disc = size * 0.84;
     let label = disc * 0.42;
     let spin = (snapshot.position.as_secs_f32() * 200.0) % 360.0;
@@ -1606,7 +1119,7 @@ fn vinyl_cover(image: Option<String>, size: f32, snapshot: &Snapshot) -> AnyElem
         .relative()
         .size(px(size))
         .flex_shrink_0()
-        .rounded(px(16.))
+        .rounded(px(RADIUS_4))
         .overflow_hidden()
         .bg(linear_gradient(
             140.,
@@ -1642,9 +1155,10 @@ fn vinyl_cover(image: Option<String>, size: f32, snapshot: &Snapshot) -> AnyElem
         .into_any_element()
 }
 
+
 /// The turntable's tonearm, from its pivot: at rest beside the record while
 /// paused, on it while playing, nearing the label as the song ends.
-fn tonearm_canvas(playing: bool, progress: f32) -> AnyElement {
+pub(crate) fn tonearm_canvas(playing: bool, progress: f32) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |area, _, window, _| {
@@ -1683,9 +1197,10 @@ fn tonearm_canvas(playing: bool, progress: f32) -> AnyElement {
     .into_any_element()
 }
 
+
 /// A cassette's reels turning, the tape going from one to the other, as
 /// `cassette` in `ui_retro.go` draws it.
-fn cassette_cover(image: Option<String>, title: &str, size: f32, position: Duration) -> AnyElement {
+pub(crate) fn cassette_cover(image: Option<String>, title: &str, size: f32, position: Duration) -> AnyElement {
     let body_w = size * 0.86;
     let body_h = size * 0.56;
     let label_w = body_w * 0.78;
@@ -1750,7 +1265,7 @@ fn cassette_cover(image: Option<String>, title: &str, size: f32, position: Durat
         .relative()
         .size(px(size))
         .flex_shrink_0()
-        .rounded(px(16.))
+        .rounded(px(RADIUS_4))
         .overflow_hidden()
         .bg(linear_gradient(
             160.,
@@ -1791,7 +1306,7 @@ fn cassette_cover(image: Option<String>, title: &str, size: f32, position: Durat
                         .px(px(8.))
                         .gap(px(8.))
                         .items_center()
-                        .rounded(px(4.))
+                        .rounded(px(RADIUS_1))
                         .bg(white(0.07))
                         .border_1()
                         .border_color(white(0.10))
@@ -1824,7 +1339,7 @@ fn cassette_cover(image: Option<String>, title: &str, size: f32, position: Durat
                         .top(px(body_h * 0.56))
                         .w(px(window_w))
                         .h(px(window_h))
-                        .rounded(px(8.))
+                        .rounded(px(RADIUS_2))
                         .overflow_hidden()
                         .bg(crate::sidebar::ink(0x08, 0x08, 0x0a, 1.0))
                         .border_1()
@@ -1836,36 +1351,9 @@ fn cassette_cover(image: Option<String>, title: &str, size: f32, position: Durat
         .into_any_element()
 }
 
-/// Points around a circle, for paths the canvas paints.
-fn circle_points(cx: f32, cy: f32, r: f32, segments: usize) -> Vec<Point<Pixels>> {
-    (0..segments)
-        .map(|index| {
-            let angle = std::f32::consts::TAU * index as f32 / segments as f32;
-            point(px(cx + r * angle.cos()), px(cy + r * angle.sin()))
-        })
-        .collect()
-}
-
-/// A stroked circle on a canvas.
-pub(crate) fn stroke_circle(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, color: Hsla) {
-    let mut path = PathBuilder::stroke(px(width));
-    path.add_polygon(&circle_points(cx, cy, r, 48), true);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
-}
-
-/// A filled circle on a canvas.
-pub(crate) fn fill_circle(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla) {
-    let mut path = PathBuilder::fill();
-    path.add_polygon(&circle_points(cx, cy, r, 48), true);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
-}
 
 /// A stroked line on a canvas.
-fn stroke_line(
+pub(crate) fn stroke_line(
     window: &mut Window,
     x1: f32,
     y1: f32,
@@ -1882,1183 +1370,11 @@ fn stroke_line(
     }
 }
 
-/// The seek bar alone, as MyGo draws it on Now Playing: no clock beside it,
-/// the times under it.
-fn scrubber(
-    view: &AppView,
-    snapshot: &Snapshot,
-    height: f32,
-    accent: Hsla,
-    smoke: bool,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    // The played part brightens towards the playhead's color.
-    let fill = Hsla {
-        a: 0.9,
-        ..accent
-    };
-    player_bar::scrubber_on_dark(
-        view,
-        snapshot,
-        height,
-        white(0.18),
-        fill,
-        player_bar::smoking(smoke, snapshot),
-        cx,
-    )
-    .into_any_element()
-}
-
-/// The transport: what plays before and after, and how it repeats.
-fn controls(snapshot: &Snapshot, player: &Player, accent: Hsla, size: f32) -> AnyElement {
-    let repeat_icon = match snapshot.repeat {
-        Repeat::Off => IconName::RepeatOff,
-        Repeat::All => IconName::Repeat,
-        Repeat::One => IconName::Repeat1,
-    };
-    let shuffle_player = player.clone();
-    let repeat_player = player.clone();
-    let play_player = player.clone();
-    let prev_player = player.clone();
-    let next_player = player.clone();
-    let gap = size * 0.5;
-    let small = size * 0.62;
-    let big = size * 0.85;
-    let play_icon = size * 1.25;
-    let hover = Hsla::from(Rgba {
-        r: 0.5,
-        g: 0.5,
-        b: 0.5,
-        a: 0.14,
-    });
-    h_flex()
-        .w_full()
-        .justify_center()
-        .gap(px(gap))
-        .items_center()
-        .child(
-            div()
-                .id("np-shuffle")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(small + 16.))
-                .rounded_full()
-                .cursor_pointer()
-                .hover(move |this| this.bg(hover))
-                .child(
-                    Icon::new(IconName::Shuffle)
-                        .size(px(small))
-                        .text_color(if snapshot.shuffle { accent } else { white(0.45) }),
-                )
-                .on_click(move |_, _, _| shuffle_player.toggle_shuffle()),
-        )
-        .child(
-            div()
-                .id("np-prev")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(big + 16.))
-                .rounded_full()
-                .cursor_pointer()
-                .hover(move |this| this.bg(hover))
-                .child(
-                    Icon::new(IconName::SkipBack)
-                        .size(px(big))
-                        .text_color(white(1.0)),
-                )
-                .on_click(move |_, _, _| prev_player.prev()),
-        )
-        .child(
-            div()
-                .id("np-toggle")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(play_icon + 16.))
-                .rounded_full()
-                .cursor_pointer()
-                .hover(move |this| this.bg(hover))
-                .child(
-                    Icon::new(if snapshot.playing {
-                        IconName::Pause
-                    } else {
-                        IconName::Play
-                    })
-                    .size(px(play_icon))
-                    .text_color(white(1.0)),
-                )
-                .on_click(move |_, _, _| play_player.toggle_play()),
-        )
-        .child(
-            div()
-                .id("np-next")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(big + 16.))
-                .rounded_full()
-                .cursor_pointer()
-                .hover(move |this| this.bg(hover))
-                .child(
-                    Icon::new(IconName::SkipForward)
-                        .size(px(big))
-                        .text_color(white(1.0)),
-                )
-                .on_click(move |_, _, _| next_player.next()),
-        )
-        .child(
-            div()
-                .id("np-repeat")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(small + 16.))
-                .rounded_full()
-                .cursor_pointer()
-                .hover(move |this| this.bg(hover))
-                .child(
-                    Icon::new(repeat_icon)
-                        .size(px(small))
-                        .text_color(if snapshot.repeat != Repeat::Off {
-                            accent
-                        } else {
-                            white(0.45)
-                        }),
-                )
-                .on_click(move |_, _, _| repeat_player.cycle_repeat()),
-        )
-
-        .into_any_element()
-}
-
-/// The volume, centered under the transport: the speaker, which mutes, and a
-/// slim slider.
-fn volume_row(snapshot: &Snapshot, view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
-    let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
-    let down_bounds = bounds.clone();
-    let move_bounds = bounds.clone();
-    let paint_bounds = bounds;
-    let level = snapshot.volume;
-    let mute_icon = if level <= 0.0 {
-        IconName::VolumeOff
-    } else {
-        IconName::Volume2
-    };
-    let mute_label = crate::i18n::tr(view.lang, "Mute");
-    let volume_label = crate::i18n::tr(view.lang, "Volume");
-    h_flex()
-        .w_full()
-        .justify_center()
-        .gap(px(4.))
-        .items_center()
-        .child(
-            div()
-                .id("np-mute")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(16.))
-                .cursor_pointer()
-                .aria_label(mute_label)
-                .child(
-                    Icon::new(mute_icon)
-                        .size(px(16.))
-                        .text_color(white(0.7)),
-                )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    let current = view.player.snapshot().volume;
-                    let next = if current > 0.0 {
-                        view.muted_from = current;
-                        0.0
-                    } else {
-                        view.muted_from.max(0.5)
-                    };
-                    view.set_volume(next, cx);
-                })),
-        )
-        .child(
-            div()
-                .id("np-volume")
-                .relative()
-                .w(px(180.))
-                .h(px(16.))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .aria_label(volume_label)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                        if let Some(area) = down_bounds.get() {
-                            view.set_volume(ratio_at(event.position, area), cx);
-                        }
-                    }),
-                )
-                .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
-                    if event.dragging() {
-                        if let Some(area) = move_bounds.get() {
-                            view.set_volume(ratio_at(event.position, area), cx);
-                        }
-                    }
-                }))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(white(0.18))
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(white(0.7))
-                                .w(relative(level)),
-                        ),
-                )
-                .child(
-                    canvas(
-                        move |area, _, _| paint_bounds.set(Some(area)),
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top(px(0.))
-                    .left(px(0.))
-                    .size_full(),
-                ),
-        )
-
-        .into_any_element()
-}
-
-/// Where on a bar a pointer is, 0 to 1.
-fn ratio_at(position: Point<Pixels>, area: Bounds<Pixels>) -> f32 {
-    let width = f32::from(area.size.width);
-    if width <= 0.0 {
-        return 0.0;
-    }
-    ((f32::from(position.x) - f32::from(area.origin.x)) / width).clamp(0.0, 1.0)
-}
-
-/// The panes Now Playing has, in MyGo's order, as `npTabs` in
-/// `ui_nowplaying.go` lists them: an episode has About and what plays next,
-/// a song the words, the stage, what plays next and the wall.
-pub(crate) fn panes(episode: bool, comments: bool) -> Vec<(NowPane, &'static str)> {
-    let mut tabs = if episode {
-        vec![(NowPane::Show, "About"), (NowPane::Queue, "Up Next")]
-    } else {
-        vec![
-            (NowPane::Lyrics, "Lyrics"),
-            (NowPane::Stage, "Stage"),
-            (NowPane::Queue, "Up Next"),
-            (NowPane::Wall, "Wall"),
-        ]
-    };
-    if comments {
-        tabs.push((NowPane::Comments, "Comments"));
-    }
-    tabs
-}
-
-/// The tabs over the panes, in the order `panes` gives them, the comments
-/// carrying the count of what they hold.
-fn pane_tabs(
-    episode: bool,
-    comments: bool,
-    comment_count: i64,
-    view: &AppView,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    let lang = view.lang;
-    let tabs: Vec<(NowPane, String)> = panes(episode, comments)
-        .into_iter()
-        .map(|(pane, key)| {
-            let mut label = view.t(key).to_string();
-            if pane == NowPane::Comments && comment_count > 0 {
-                label.push(' ');
-                label.push_str(&i18n::count_short(lang, comment_count));
-            }
-            (pane, label)
-        })
-        .collect();
-    let hover = white(0.06);
-    h_flex()
-        .gap(px(6.))
-        .items_center()
-        .children(tabs.into_iter().enumerate().map(|(index, (pane, label))| {
-            let selected = view.now_pane == pane
-                || (pane == NowPane::Stage && view.pending_heavy_stage);
-            div()
-                .id(("np-tab", index))
-                .h(px(NP_TABS_HEIGHT))
-                .px(px(14.))
-                .flex()
-                .items_center()
-                .rounded_full()
-                .cursor_pointer()
-                .when(selected, |tab| tab.bg(white(0.14)))
-                .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
-                .text_size(px(13.))
-                .font_medium()
-                .text_color(if selected { white(1.0) } else { white(0.55) })
-                .child(label)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.choose_pane(pane, cx);
-                }))
-                .into_any_element()
-        }))
-
-        .into_any_element()
-}
-
-/// What an episode is about, in place of a song's lyrics, as `showPane` in
-/// `ui_podcast.go` draws it.
-fn show_pane(snapshot: &Snapshot, lang: Language, view: &AppView) -> AnyElement {
-    let description = snapshot
-        .track
-        .as_ref()
-        .and_then(|track| track.description.as_deref())
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| i18n::tr(lang, "This episode has no description").to_string());
-    // `ui.ScrollView().Key(tr.ID).Style(style.Grow(1), style.Padding(4, 12, 48, 0))`.
-    div()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .child(
-            v_flex()
-                .id("np-show")
-                .size_full()
-                .pt(px(4.))
-                .pr(px(crate::scrollbar::GUTTER))
-                .pb(px(48.))
-                .track_scroll(&view.show_scroll)
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .line_height(px(25.5))
-                        .text_color(white(0.75))
-                        .child(description),
-                ),
-        )
-        .child(
-            crate::scrollbar::vertical(
-                "np-show-bar",
-                &view.show_scroll,
-                crate::scrollbar::BarInsets::default(),
-            )
-            .on_dark(true),
-        )
-
-        .into_any_element()
-}
-
-/// The comments of what plays: a box to write one where the source takes
-/// them, the list loading a page at a time, and its foot, as `commentsPane`
-/// and `commentRow` in `ui_comments.go` draw them.
-/// How tall a comment row will draw at `width`, so the comments list can show
-/// only the rows in view: a single line plus padding, plus a line for every
-/// line its text wraps onto, and one for its age when it has one.
-fn comment_height(comment: &jiyin_core::Comment, width: f32) -> f32 {
-    let per_line = (width / 15.0).floor().max(8.0);
-    let mut lines = 0.0f32;
-    for paragraph in comment.text.split('\n') {
-        let units: f32 = paragraph
-            .chars()
-            .map(|ch| if ch.is_ascii() { 0.58 } else { 1.0 })
-            .sum();
-        lines += (units / per_line).ceil().max(1.0);
-    }
-    let mut height = 24.0 + 22.0 + 6.0 + lines.max(1.0) * 23.0;
-    if comment.time > 0 {
-        height += 6.0 + 16.0;
-    }
-    height + 1.0
-}
-
-/// Ends a pull-down gesture once the pointer is released, wherever it is.
-fn release_now_pull(view: &mut AppView, window: &Window, cx: &mut Context<AppView>) {
-    if view.now_pull_start.take().is_none() && !view.now_held {
-        return;
-    }
-    let held = view.now_held;
-    view.now_held = false;
-    if held && view.now_playing {
-        let height = f32::from(window.viewport_size().height);
-        let pull = view.now_pull;
-        let velocity = view.now_pull_v;
-        if pull > height * 0.2 || (pull > 24.0 && velocity > 700.0) {
-            view.now_playing = false;
-        }
-    }
-    view.now_pull_v = 0.0;
-    if held {
-        view.start_now_animation(cx);
-        cx.notify();
-    }
-}
-
-fn comments_pane(
-    view: &mut AppView,
-    theme: &Theme,
-    lang: Language,
-    window: &Window,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    let source_index = view.comments.source;
-    let source = view.sources.get(source_index);
-    let can_post = source.is_some_and(|source| source.can("postComment"));
-    let can_like = source.is_some_and(|source| source.can("likeComment"));
-    let has_list = !view.comments.list.is_empty();
-    let loading = view.comments.loading;
-    let loaded = view.comments.loaded;
-    let err = view.comments.err.clone();
-    let more = view.comments.more;
-    let posting = view.comments.posting;
-    let mut column = v_flex().flex_1().min_h_0().w_full().pt(px(4.));
-    // Always show the comment composer: it belongs to the page even when
-    // the current source has no postComment export. The send button is what
-    // reflects whether posting is available.
-    {
-        let draft_empty = view.comment_draft.read(cx).value().trim().is_empty();
-        let disabled = draft_empty || posting || !can_post;
-        let input = Input::new(&view.comment_draft)
-            .appearance(false)
-            .bordered(false)
-            .focus_bordered(false)
-            .w_full()
-            .text_size(px(13.5))
-            .text_color(white(0.96));
-        let field = div()
-            .flex_1()
-            .min_w_0()
-            .h(px(32.))
-            .px(px(12.))
-            .rounded_full()
-            .border_1()
-            .border_color(white(0.16))
-            .bg(white(0.10))
-            .flex()
-            .items_center()
-            .child(input);
-        let send = div()
-            .id("comment-post")
-            .h(px(32.))
-            .px(px(14.))
-            .flex_shrink_0()
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(white(0.14))
-            .text_color(white(1.0))
-            .text_size(px(13.))
-            .font_semibold()
-            .when(disabled, |button| button.opacity(0.5))
-            .when(!disabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|button| button.bg(white(0.22)))
-                    .on_click(cx.listener(|view, _, _, cx| view.post_comment(cx)))
-            })
-            .child(i18n::tr(lang, "Post"));
-        column = column.child(
-            h_flex()
-                .w_full()
-                .pb(px(8.))
-                .pr(px(8.))
-                .gap(px(8.))
-                .items_center()
-                .child(field)
-                .child(send),
-        );
-    }
-    if has_list {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis() as i64)
-            .unwrap_or(0);
-        // The width the text of a comment wraps into, from the window's own
-        // size, so only the rows in view (plus a few either side) are built
-        // and asked for avatars: a song with hundreds of comments no longer
-        // builds every row on each frame.
-        let width = f32::from(window.viewport_size().width);
-        let pad_x = ((width - NP_MAX_WIDTH) / 2.).max(72.);
-        let side = ((width * 0.36).min(440.)).max(280.);
-        let pane_w = (width - 2. * pad_x - side - NP_GAP).max(260.);
-        let text_w = (pane_w - 8. - 24. - 34. - 12.).max(160.);
-        let heights: Vec<f32> = view
-            .comments
-            .list
-            .iter()
-            .map(|comment| comment_height(comment, text_w) + 2.)
-            .collect();
-        let rows_total: f32 = heights.iter().sum();
-        let foot_h = if loading {
-            2.0 * (86.0 + 2.0)
-        } else if !err.is_empty() || more {
-            56.0
-        } else {
-            48.0
-        };
-        // The whole scroll's content: top padding, rows, the foot (or
-        // skeletons) and the 48 px tail.
-        view.comments.estimated_height = 4.0 + rows_total + foot_h + 48.0;
-        let scroll_offset = (-f32::from(view.comments.scroll.offset().y)).max(0.0);
-        let viewport_h = f32::from(view.comments.scroll.bounds().size.height);
-        let viewport_h = if viewport_h > 0.0 { viewport_h } else { 560.0 };
-        let overscan = 6;
-        let mut visible_start = 0usize;
-        let mut visible_end = view.comments.list.len();
-        {
-            let mut y = 4.0f32;
-            let top = (scroll_offset - 140.0).max(0.0);
-            let bottom = scroll_offset + viewport_h + 140.0;
-            let mut started = false;
-            for (index, height) in heights.iter().enumerate() {
-                let next = y + *height;
-                if !started && next >= top {
-                    visible_start = index.saturating_sub(overscan);
-                    started = true;
-                }
-                if next >= bottom {
-                    visible_end = (index + 1 + overscan).min(heights.len());
-                    break;
-                }
-                y = next;
-            }
-            if !started {
-                visible_start = heights.len();
-                visible_end = heights.len();
-            }
-        }
-        let top_space: f32 = heights[..visible_start].iter().sum();
-        let bottom_rows: f32 = heights[visible_end..].iter().sum();
-        let mut rows: Vec<AnyElement> = Vec::with_capacity(visible_end - visible_start + 4);
-        if visible_start > 0 {
-            rows.push(div().w_full().h(px(top_space)).flex_shrink_0().into_any_element());
-        }
-        for comment in &view.comments.list[visible_start..visible_end] {
-            rows.push(comment_row(comment, theme, lang, now_ms, can_like, text_w, cx));
-        }
-        // Space for the rows below the built ones, so the scrollbar tracks the
-        // whole list and scrolling down brings the next rows into view.
-        if bottom_rows > 0.0 {
-            rows.push(div().w_full().h(px(bottom_rows)).flex_shrink_0().into_any_element());
-        }
-        if loading {
-            rows.extend(crate::skeleton::comments(2, cx.reduce_motion()));
-        } else if !err.is_empty() {
-            rows.push(
-                h_flex()
-                    .h(px(56.))
-                    .items_center()
-                    .justify_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(white(0.55))
-                            .child(err.clone()),
-                    )
-                    .child(comments_pill(
-                        "comments-retry",
-                        lang,
-                        "Retry",
-                        cx,
-                        |view, cx| view.load_comments(cx),
-                    ))
-                    .into_any_element(),
-            );
-        } else if more {
-            rows.push(
-                div()
-                    .h(px(56.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(comments_pill(
-                        "comments-more",
-                        lang,
-                        "Load more",
-                        cx,
-                        |view, cx| view.load_comments(cx),
-                    ))
-                    .into_any_element(),
-            );
-        } else {
-            rows.push(
-                div()
-                    .h(px(48.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.))
-                    .text_color(white(0.35))
-                    .child(i18n::tr(lang, "That's all the comments"))
-                    .into_any_element(),
-            );
-        }
-        column = column.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(
-                    v_flex()
-                        .id("np-comments")
-                        .size_full()
-                        .gap(px(2.))
-                        .pt(px(4.))
-                        .pr(px(crate::scrollbar::GUTTER))
-                        .pb(px(48.))
-                        .track_scroll(&view.comments.scroll)
-                        .overflow_y_scroll()
-                        .children(rows),
-                )
-                .child(
-                    crate::scrollbar::vertical(
-                        "np-comments-bar",
-                        &view.comments.scroll,
-                        crate::scrollbar::BarInsets::default(),
-                    )
-                    .on_dark(true),
-                ),
-        );
-    } else if loading || (!loaded && err.is_empty()) {
-        column = column.child(
-            v_flex()
-                .id("np-comments-loading")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .pt(px(4.))
-                .pr(px(crate::scrollbar::GUTTER))
-                .pb(px(48.))
-                .overflow_y_scrollbar()
-                .children(crate::skeleton::comments(6, cx.reduce_motion())),
-        );
-    } else if !err.is_empty() {
-        column = column.child(
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .gap(px(14.))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .text_color(white(0.5))
-                        .child(err.clone()),
-                )
-                .child(comments_pill(
-                    "comments-retry-empty",
-                    lang,
-                    "Retry",
-                    cx,
-                    |view, cx| view.load_comments(cx),
-                )),
-        );
-    } else {
-        column = column.child(
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .gap(px(14.))
-                .child(
-                    Icon::new(IconName::MessageCircle)
-                        .size(px(40.))
-                        .text_color(white(0.3)),
-                )
-                .child(
-                    div()
-                        .text_size(px(17.))
-                        .font_semibold()
-                        .text_color(white(0.45))
-                        .child(i18n::tr(lang, "No comments yet")),
-                ),
-        );
-    }
-    column.into_any_element()
-}
-
-/// A pill button in the comments pane: Retry, or Load more.
-fn comments_pill(
-    id: &'static str,
-    lang: Language,
-    label: &'static str,
-    cx: &mut Context<AppView>,
-    act: fn(&mut AppView, &mut Context<AppView>),
-) -> AnyElement {
-    div()
-        .id(id)
-        .h(px(30.))
-        .px(px(14.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .bg(white(0.14))
-        .text_color(white(1.0))
-        .text_size(px(12.5))
-        .font_semibold()
-        .cursor_pointer()
-        .hover(|button| button.bg(white(0.22)))
-        .on_click(cx.listener(move |view, _, _, cx| act(view, cx)))
-        .child(i18n::tr(lang, label))
-
-        .into_any_element()
-}
-
-/// One comment: who wrote it, what, when, and how many liked it, with a thumb
-/// to like it too, as `commentRow` in `ui_comments.go` draws it.
-fn comment_row(
-    comment: &jiyin_core::Comment,
-    theme: &Theme,
-    lang: Language,
-    now_ms: i64,
-    can_like: bool,
-    text_width: f32,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    let avatar = match comment
-        .avatar_url
-        .as_deref()
-        .filter(|url| !url.is_empty())
-    {
-        Some(url) => crate::lazy::art(
-            format!("comment-{}", comment.id),
-            url,
-            96,
-            crate::lazy::ArtSize::Square(34.),
-            |src| img(src).size_full().rounded_full().into_any_element(),
-        ),
-        None => div()
-            .size(px(34.))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(white(0.1))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                Icon::new(IconName::User)
-                    .size(px(16.))
-                    .text_color(white(0.45)),
-            )
-            .into_any_element(),
-    };
-    let liked_color = lighten(theme.primary, 0.35);
-    let fg = if comment.liked {
-        liked_color
-    } else {
-        white(0.42)
-    };
-    let likes = comment.likes;
-    let like: Option<AnyElement> = if !can_like && likes <= 0 {
-        None
-    } else {
-        let id = comment.id.clone();
-        let hover = white(0.08);
-        Some(
-            h_flex()
-                .id(SharedString::from(format!("comment-like-{}", comment.id)))
-                .gap(px(4.))
-                .items_center()
-                .px(px(6.))
-                .py(px(3.))
-                .rounded_full()
-                .when(can_like, |button| {
-                    button
-                        .cursor_pointer()
-                        .hover(move |button| button.bg(hover))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.toggle_comment_like(id.clone(), cx);
-                        }))
-                })
-                .when(!can_like, |button| button.opacity(0.6))
-                .child(
-                    Icon::new(IconName::ThumbsUp)
-                        .size(px(13.))
-                        .text_color(fg),
-                )
-                .when(likes > 0, |button| {
-                    button.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(fg)
-                            .child(i18n::count_short(lang, likes)),
-                    )
-                })
-                .into_any_element(),
-        )
-    };
-    h_flex()
-        .w_full()
-        .min_h(px(comment_height(comment, text_width)))
-        .p(px(12.))
-        .gap(px(12.))
-        .items_start()
-        .child(avatar)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(6.))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap(px(8.))
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .font_semibold()
-                                .text_color(white(0.6))
-                                .child(comment.author.clone()),
-                        )
-                        .children(like),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .text_size(px(15.))
-                        .line_height(px(23.))
-                        .text_color(white(0.92))
-                        .child(comment.text.clone()),
-                )
-                .when(comment.time > 0, |column| {
-                    column.child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(white(0.38))
-                            .child(i18n::ago(lang, comment.time, now_ms)),
-                    )
-                }),
-        )
-
-        .into_any_element()
-}
-
-/// Whether a stream is lossless, as `isLossless` in `ui_nowplaying.go` asks:
-/// what its source says it is, or a format that has no loss to speak of.
-fn is_lossless(stream: Option<&jiyin_core::Stream>) -> bool {
-    stream.is_some_and(|stream| {
-        stream.quality.as_deref() == Some("lossless")
-            || stream.kind == "flac"
-            || stream.kind == "wav"
-    })
-}
-
-/// Marks a lossless stream, as it plays, as `qualityBadge` in
-/// `ui_nowplaying.go` draws it.
-fn quality_badge(lang: Language) -> AnyElement {
-    let gold = Hsla::from(Rgba {
-        r: 0xf5 as f32 / 255.0,
-        g: 0xd5 as f32 / 255.0,
-        b: 0x8a as f32 / 255.0,
-        a: 1.0,
-    });
-    div()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(gold.opacity(0.55))
-        .text_size(px(9.5))
-        .font_weight(FontWeight::EXTRA_BOLD)
-        .text_color(gold)
-        .child(i18n::tr(lang, "Lossless"))
-
-        .into_any_element()
-}
-
-/// The chip over what plays while the radio is on: the station's name, which
-/// a click leaves, as `radioChip` in `ui_nowplaying.go` draws it.
-fn radio_chip(snapshot: &Snapshot, lang: Language, cx: &mut Context<AppView>) -> AnyElement {
-    let label = crate::radio_parts(&snapshot.radio)
-        .map(|(_, _, label)| label.to_string())
-        .unwrap_or_default();
-    let leave = i18n::leave_radio(lang, &label);
-    v_flex()
-        .w_full()
-        .items_start()
-        .child(
-            h_flex()
-                .id("radio-chip")
-                .aria_label(leave)
-                .mb(px(2.))
-                .px(px(8.))
-                .py(px(3.))
-                .gap(px(5.))
-                .items_center()
-                .rounded_full()
-                .cursor_pointer()
-                .text_color(white(0.65))
-                .hover(|chip| chip.bg(white(0.12)).text_color(white(0.9)))
-                .on_click(cx.listener(|view, _, _, cx| view.exit_radio(cx)))
-                .child(Icon::new(IconName::Radio).size(px(12.)))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(label),
-                )
-                .child(Icon::new(IconName::X).size(px(11.))),
-        )
-
-        .into_any_element()
-}
-
-/// The words, all of them, scrolling under the tabs: the line sung lit, the
-/// rest dim, a click on one seeking to it.
-fn lyrics_pane(
-    view: &mut AppView,
-    snapshot: &Snapshot,
-    lang: Language,
-    height: f32,
-    window: &Window,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    // A quiet part gives the pane to a hot comment, as `quietComment` in
-    // `ui_quiet.go` does.
-    if let Some(comment) = snapshot.track.as_ref().and_then(|track| {
-        view.quiet_comment(
-            track,
-            snapshot.lyrics.as_ref().map(|lines| lines.as_slice()),
-            snapshot.lyrics_loaded,
-            snapshot.position,
-        )
-    }) {
-        return v_flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .pt(px(24.))
-            .pr(px(8.))
-            .child(quiet_card(&comment, lang, 22., 640., cx))
-            .into_any_element();
-    }
-    // While the lyrics are on their way, the lines stand in as blocks.
-    if snapshot.track.is_some() && !snapshot.lyrics_loaded {
-        return crate::skeleton::lyrics(cx.reduce_motion());
-    }
-    let Some(lines) = snapshot.lyrics.clone() else {
-        return message(i18n::tr(lang, "Lyrics will show here."));
-    };
-    if lines.is_empty() {
-        return message(i18n::tr(lang, "No lyrics. Enjoy the music."));
-    }
-    let at = usize::try_from(jiyin_lyrics::index(&lines, snapshot.position)).ok();
-    // A new song starts its words over.
-    let key = snapshot
-        .track
-        .as_ref()
-        .map(|track| format!("{}\0{}", track.source.clone().unwrap_or_default(), track.id))
-        .unwrap_or_default();
-    if view.now_lyric_track != key {
-        view.now_lyric_track = key;
-        view.now_lyric_at = None;
-        view.now_lyric_target = None;
-        view.now_scroll.set_offset(Point {
-            x: px(0.),
-            y: px(0.),
-        });
-    }
-    let player = view.player.clone();
-    let lyric_font = crate::fonts::lyrics();
-    let rows: Vec<AnyElement> = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            lyric_line(
-                line,
-                index,
-                Some(index) == at,
-                snapshot.position,
-                &player,
-                &lyric_font,
-            )
-        })
-        .collect();
-    // The lines are the scroll's own children, so it knows where each of
-    // them lies, and can bring the one sung down.
-    let scroll = v_flex()
-        .id("np-lyrics")
-        .size_full()
-        .gap(px(6.))
-        .overflow_y_scroll()
-        .track_scroll(&view.now_scroll)
-        .pr(px(crate::scrollbar::GUTTER))
-        .pb(px(height * 0.5))
-        .children(rows);
-    // Bring the line sung a third of the way down, once it changed.
-    if let Some(at) = at {
-        if view.now_lyric_at != Some(at) {
-            let bounds = view.now_scroll.bounds();
-            if bounds.size.height > px(0.) {
-                match view.now_scroll.bounds_for_item(at) {
-                    Some(item) => {
-                        let base = view.now_scroll.offset();
-                        let max = view.now_scroll.max_offset().y;
-                        // Both bounds and the item already carry the scroll offset, so their
-                        // difference is where the line lies inside the scrolled
-                        // content. Pull it up to a third of the way down the pane.
-                        let top = item.origin.y - bounds.origin.y;
-                        let y = (bounds.size.height * 0.3 - top).max(-max).min(px(0.));
-                        if cx.reduce_motion() || !snapshot.playing {
-                            view.now_scroll.set_offset(Point { x: base.x, y });
-                            view.now_lyric_target = None;
-                        } else {
-                            view.now_lyric_target = Some(y.as_f32());
-                            cx.notify();
-                        }
-                        view.now_lyric_at = Some(at);
-                    }
-                    // The lines are not laid out yet: the next frame finds
-                    // where the one sung lies.
-                    None => cx.defer_in(window, |_, _, cx| cx.notify()),
-                }
-            }
-        }
-    } else {
-        view.now_lyric_at = None;
-        view.now_lyric_target = None;
-    }
-    div()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .child(scroll)
-        .child(
-            crate::scrollbar::vertical(
-                "np-lyrics-bar",
-                &view.now_scroll,
-                crate::scrollbar::BarInsets::default(),
-            )
-            .on_dark(true),
-        )
-
-        .into_any_element()
-}
-
-/// One line of the words: sung lit and large, the rest dim, with its
-/// translation under it.
-fn lyric_line(
-    line: &Line,
-    index: usize,
-    singing: bool,
-    position: Duration,
-    player: &Player,
-    font: &crate::fonts::Choice,
-) -> AnyElement {
-    let seek_player = player.clone();
-    let at = line.at;
-    // The line being sung lights its words one by one as each is reached, as
-    // `lyricsPane` in `ui_nowplaying.go` fills them in steps of a twentieth.
-    let text: AnyElement = if singing && !line.words.is_empty() {
-        let words: Vec<AnyElement> = line
-            .words
-            .iter()
-            .map(|word| {
-                let span = word
-                    .end
-                    .saturating_sub(word.start)
-                    .as_secs_f32()
-                    .max(0.05);
-                let lit = ((position.as_secs_f64() - word.start.as_secs_f64()) as f32 / span)
-                    .clamp(0.0, 1.0);
-                let lit = (lit * 20.0).round() / 20.0;
-                let alpha = 0.38 + 0.62 * lit;
-                div()
-                    .text_size(px(30.))
-                    .when(!font.family.is_empty(), |d| d.font_family(font.family.clone()))
-                    .font_weight(font.font_weight())
-                    .line_height(px(37.5))
-                    .text_color(white(alpha))
-                    .child(word.text.clone())
-                    .into_any_element()
-            })
-            .collect();
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .items_start()
-            .children(words)
-            .into_any_element()
-    } else {
-        div()
-            .w_full()
-            .text_size(px(30.))
-            .when(!font.family.is_empty(), |d| d.font_family(font.family.clone()))
-            .font_weight(font.font_weight())
-            .line_height(px(37.5))
-            .text_color(if singing { white(1.0) } else { white(0.28) })
-            .child(line.text.clone())
-            .into_any_element()
-    };
-    v_flex()
-        .id(("np-lyric", index))
-        .w_full()
-        .px(px(12.))
-        .py(px(10.))
-        .gap(px(6.))
-        .rounded(px(12.))
-        .cursor_pointer()
-        .hover(move |line| line.bg(white(0.06)))
-        .child(text)
-        .children((!line.translation.is_empty()).then(|| {
-            div()
-                .w_full()
-                .text_size(px(17.))
-                .when(!font.family.is_empty(), |d| d.font_family(font.family.clone()))
-                .font_weight(font.font_weight())
-                .text_color(white(0.7))
-                .child(line.translation.clone())
-        }))
-        .on_click(move |_, _, _| seek_player.seek(at))
-
-        .into_any_element()
-}
-
-/// What Now Playing says with no words to show.
-fn message(text: &'static str) -> AnyElement {
-    v_flex()
-        .flex_1()
-        .w_full()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .text_size(px(24.))
-                .font_bold()
-                .text_color(white(0.4))
-                .child(text.to_string()),
-        )
-
-        .into_any_element()
-}
 
 /// The stage: the words over the whole pane, a line at a time as MyGo shows
 /// them, the translation and the line coming next along the foot, and the
 /// slim bar under them. A quiet part gives the words' place to a hot comment.
-fn stage(
+pub(crate) fn stage(
     view: &mut AppView,
     snapshot: &Snapshot,
     player: &Player,
@@ -3096,7 +1412,7 @@ fn stage(
                     .items_center()
                     .justify_center()
                     .px(px(48.))
-                    .child(quiet_card(&comment, lang, text, (width * 0.6).min(760.), cx))
+                    .child(quiet_card(&comment, lang, text, (width * 0.6).min(760.), |view: &mut AppView, _, cx| { view.now_pane = NowPane::Comments; cx.notify(); }, cx))
                     .into_any_element()
             }
             // 与 v0.1.0 备份一致：轻型舞台只用内置歌词编排 + 底部细条。
@@ -3122,9 +1438,11 @@ fn stage(
         .into_any_element()
 }
 
+
 /// Small pill on the player stage that always says what the mounted heavy
 /// stage is doing: loading, mounted, or why it failed with a retry action.
-fn heavy_status_badge(
+#[allow(dead_code)]
+pub(crate) fn heavy_status_badge(
     status: StageStatus,
     error: String,
     lang: Language,
@@ -3176,7 +1494,7 @@ fn heavy_status_badge(
         .child(div().size(px(6.)).rounded_full().bg(dot))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(FONT_CAPTION))
                 .text_color(white(0.82))
                 .child(label),
         );
@@ -3194,12 +1512,14 @@ fn heavy_status_badge(
     pill.into_any_element()
 }
 
+
 /// Heavy player stage: the same lyric choreography drawn over a mounted
 /// effect runtime. Three real layers, painted in order:
 ///   background -> soft hue-cycling light orbs (the heavy background)
 ///   ornament  -> drifting spark field + beat pulse rings
 ///   lyrics    -> the stage_words choreography on top
-fn heavy_stage_words(
+#[allow(dead_code)]
+pub(crate) fn heavy_stage_words(
     snapshot: &Snapshot,
     lang: Language,
     width: f32,
@@ -3221,14 +1541,18 @@ fn heavy_stage_words(
         .child(words)
 }
 
+
 /// Folia-adapted heavy stage: one of 19 built-in lyric performance styles
 /// (ornament + choreography + size/speed/intensity tuning) rendered natively
 /// on top of the 3D layer runtime. Every style has its own recognisable
 /// ornament language, adapted from Folia's local performance presets.
-fn soft_stage_blob(window: &mut Window, cx: f32, cy: f32, radius: f32, col: Hsla) {
+#[allow(dead_code)]
+pub(crate) fn soft_stage_blob(window: &mut Window, cx: f32, cy: f32, radius: f32, col: Hsla) {
     paint_soft_blob(window, cx, cy, radius, col.h * 360.0, col.s, col.a);
 }
-fn heavy_folia_stage(
+
+#[allow(dead_code)]
+pub(crate) fn heavy_folia_stage(
     view: &AppView,
     snapshot: &Snapshot,
     lang: Language,
@@ -3989,7 +2313,7 @@ fn heavy_folia_stage(
                     soft_stage_blob(window, lx, ly, w.min(h) * (0.22 + 0.06 * lumiere_bloom) * resp, tint(0.0, 0.30 * beat * lumiere_light * lit));
                     let n_rays = (9.0 + lumiere_motes * 5.0 + lumiere_fog * 3.0) as i32;
                     for i in 0..n_rays {
-                        let sweep = (1.0 - 0.6 * lumiere_dark);
+                        let sweep = 1.0 - 0.6 * lumiere_dark;
                         let a = 0.28 + i as f32 * 0.16 + (time * 0.12).sin() * 0.05 * sweep;
                         let len = w * 0.9 * resp;
                         let sp = 0.045 * (1.0 - 0.4 * lumiere_dark);
@@ -4370,6 +2694,7 @@ fn heavy_folia_stage(
     let _ = zh;
     area
 }
+
 /// Theme colours derived from the actual cover thumbnail when its cache is
 /// warm, falling back to the stable per-cover hash palette otherwise.
 pub(crate) fn cover_theme(image: Option<&str>) -> (Hsla, Hsla, Hsla) {
@@ -4381,6 +2706,7 @@ pub(crate) fn cover_theme(image: Option<&str>) -> (Hsla, Hsla, Hsla) {
     };
     palette_from_rgb(r, g, b)
 }
+
 
 pub(crate) fn palette_from_rgb(r: u8, g: u8, b: u8) -> (Hsla, Hsla, Hsla) {
     let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
@@ -4409,7 +2735,9 @@ pub(crate) fn palette_from_rgb(r: u8, g: u8, b: u8) -> (Hsla, Hsla, Hsla) {
     (mk(0.13, 0.0), mk(0.34, -0.04), mk(0.62, 0.06))
 }
 
-fn paint_poly(window: &mut Window, pts: &[Point<Pixels>], color: Hsla) {
+
+#[allow(dead_code)]
+pub(crate) fn paint_poly(window: &mut Window, pts: &[Point<Pixels>], color: Hsla) {
     let mut path = PathBuilder::fill();
     path.add_polygon(pts, true);
     if let Ok(path) = path.build() {
@@ -4417,7 +2745,9 @@ fn paint_poly(window: &mut Window, pts: &[Point<Pixels>], color: Hsla) {
     }
 }
 
-fn paint_circle(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla) {
+
+#[allow(dead_code)]
+pub(crate) fn paint_circle(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla) {
     if r <= 0.5 {
         return;
     }
@@ -4429,7 +2759,9 @@ fn paint_circle(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla) {
     paint_poly(window, &pts, color);
 }
 
-fn paint_soft_blob(
+
+#[allow(dead_code)]
+pub(crate) fn paint_soft_blob(
     window: &mut Window,
     cx: f32,
     cy: f32,
@@ -4450,13 +2782,15 @@ fn paint_soft_blob(
     }
 }
 
+
 /// Folia-aligned native backdrops. Five local built-ins are reproduced with
 /// the same character as the Folia project's WebGL implementations, using
 /// only `paint_quad`/`paint_path` so every GPU works without a shader.
 /// `ambient` is the whole-window overlay on non-player pages (mostly light
 /// tint + particles so UI stays readable); on the player it paints the full
 /// opaque backdrop.
-fn paint_folia_backdrop(
+#[allow(dead_code)]
+pub(crate) fn paint_folia_backdrop(
     window: &mut Window,
     ox: f32,
     oy: f32,
@@ -4486,7 +2820,7 @@ fn paint_folia_backdrop(
             ));
         }
     };
-    let base = |h: f32, s: f32, l: f32, a: f32| Hsla { h: h.rem_euclid(360.0) / 360.0, s, l, a };
+    let _base = |h: f32, s: f32, l: f32, a: f32| Hsla { h: h.rem_euclid(360.0) / 360.0, s, l, a };
     let seed = (deep.h * 0.13 + 1.0).max(0.1);
     if ambient {
         // Whole-window ambient pass over normal pages: translucent wash only.
@@ -4841,8 +3175,10 @@ fn paint_folia_backdrop(
     }
 }
 
+
 /// Full-window heavy stage backdrop. Used by AppView on every page (ambient
 /// wash) and by Now Playing as its actual full-window background (opaque).
+#[allow(dead_code)]
 pub(crate) fn heavy_global_backdrop(
     frame: StageFrame,
     style: &str,
@@ -4873,7 +3209,9 @@ pub(crate) fn heavy_global_backdrop(
     .into_any_element()
 }
 
-fn heavy_layer_canvas(frame: StageFrame, base_hue: f32, layer: StageLayers) -> AnyElement {
+
+#[allow(dead_code)]
+pub(crate) fn heavy_layer_canvas(frame: StageFrame, base_hue: f32, layer: StageLayers) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |area, _, window, _| {
@@ -4994,15 +3332,17 @@ fn heavy_layer_canvas(frame: StageFrame, base_hue: f32, layer: StageLayers) -> A
     .into_any_element()
 }
 
+
 /// A song's hot comment in a quiet part, as `quietCard` in `ui_quiet.go`
 /// draws it: what it says, who said it and how liked it was; a click shows
 /// the pane of comments.
-fn quiet_card(
+pub(crate) fn quiet_card<T: 'static>(
     comment: &jiyin_core::Comment,
     lang: Language,
     text_size: f32,
     max_width: f32,
-    cx: &mut Context<AppView>,
+    on_open: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
 ) -> AnyElement {
     let avatar = match comment
         .avatar_url
@@ -5038,13 +3378,10 @@ fn quiet_card(
         .max_w(px(max_width))
         .p(px(14.))
         .gap(px(12.))
-        .rounded(px(16.))
+        .rounded(px(RADIUS_4))
         .cursor_pointer()
         .hover(|card| card.bg(white(0.06)))
-        .on_click(cx.listener(|view, _, _, cx| {
-            view.now_pane = NowPane::Comments;
-            cx.notify();
-        }))
+        .on_click(cx.listener(move |this, _, window, cx| on_open(this, window, cx)))
         .child(
             h_flex()
                 .gap(px(7.))
@@ -5056,7 +3393,7 @@ fn quiet_card(
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(FONT_META))
                         .font_bold()
                         .text_color(white(0.5))
                         .child(i18n::tr(lang, "Top Comment")),
@@ -5081,7 +3418,7 @@ fn quiet_card(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(px(FONT_BODY_SM))
                         .text_color(white(0.62))
                         .child(comment.author.clone()),
                 )
@@ -5097,7 +3434,7 @@ fn quiet_card(
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(FONT_META))
                                     .text_color(white(0.48))
                                     .child(i18n::count_short(lang, comment.likes)),
                             ),
@@ -5108,12 +3445,13 @@ fn quiet_card(
         .into_any_element()
 }
 
+
 /// The line sung, or the dots through a break, with the translation and the
 /// line coming next along the foot.
 /// Shared word-level tunables resolved from `heavy_stage_params` for the
 /// heavy stage. The plain stage uses `StageTune::default()`.
 #[derive(Clone, Copy)]
-struct StageTune {
+pub(crate) struct StageTune {
     spacing: f32,
     float_amp: f32,
     handwriting: bool,
@@ -5152,6 +3490,7 @@ struct StageTune {
     text_bloom: f32,
 }
 
+
 impl Default for StageTune {
     fn default() -> Self {
         Self {
@@ -5182,7 +3521,8 @@ impl Default for StageTune {
     }
 }
 
-fn stage_words(
+
+pub(crate) fn stage_words(
     snapshot: &Snapshot,
     lang: Language,
     width: f32,
@@ -5299,7 +3639,7 @@ fn stage_words(
             foot.push(
                 div()
                     .truncate()
-                    .text_size(px(14.))
+                    .text_size(px(FONT_BODY_SM))
                     .text_color(white(0.32))
                     .child(next.text.clone())
                     .into_any_element(),
@@ -5320,9 +3660,10 @@ fn stage_words(
     })
 }
 
+
 /// The stage's style button: the name of the style showing, and the menu of
 /// the others, as `stageStyleButton` in `ui_stage_styles.go` draws it.
-fn stage_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+pub(crate) fn stage_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let lang = view.lang;
     let active = view.settings.stage_style;
     let sparks = view.settings.stage_sparks;
@@ -5379,9 +3720,10 @@ fn stage_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .into_any_element()
 }
 
+
 /// One-click switch between the native light stage and the mounted Folia
 /// heavy stage. Shown in the Stage tab row in both states.
-fn stage_mode_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+pub(crate) fn stage_mode_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let zh = view.lang == Language::Chinese;
     let available = crate::style_pack::stage_available();
     let heavy = view.settings.floating.heavy_stage && available;
@@ -5437,10 +3779,11 @@ fn stage_mode_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .into_any_element()
 }
 
+
 /// Stage-page quality menu: render resolution, antialias and frame-rate cap
 /// applied live to the mounted Folia WebView2 (the same values stay editable
 /// numerically in Settings -> Stage -> Performance).
-fn heavy_quality_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+pub(crate) fn heavy_quality_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let zh = view.lang == Language::Chinese;
     let open = view.heavy_menu_open == Some(4);
     let btn = Button::new("heavy-quality")
@@ -5454,7 +3797,8 @@ fn heavy_quality_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement
         .into_any_element();
     heavy_menu_host(view, 4, btn, cx)
 }
-fn heavy_lyric_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+
+pub(crate) fn heavy_lyric_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let lang = view.lang;
     let zh = lang == Language::Chinese;
     let active = view.settings.floating.heavy_stage_lyrics_style.clone();
@@ -5481,7 +3825,8 @@ fn heavy_lyric_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyEle
         .into_any_element();
     heavy_menu_host(view, 2, btn, cx)
 }
-fn heavy_bg_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+
+pub(crate) fn heavy_bg_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let zh = view.lang == Language::Chinese;
     let active = view.settings.floating.heavy_stage_style.clone();
     let label = match active.as_str() {
@@ -5506,7 +3851,8 @@ fn heavy_bg_style_button(view: &AppView, cx: &mut Context<AppView>) -> AnyElemen
     heavy_menu_host(view, 1, btn, cx)
 }
 
-fn heavy_toggle_menu(view: &mut AppView, which: u8, cx: &mut Context<AppView>) {
+
+pub(crate) fn heavy_toggle_menu(view: &mut AppView, which: u8, cx: &mut Context<AppView>) {
     view.np_move_at = Instant::now();
     if let Some(at) = view.heavy_menu_closed_at.take() {
         let same = view.heavy_menu_closed_for == Some(which);
@@ -5525,10 +3871,11 @@ fn heavy_toggle_menu(view: &mut AppView, which: u8, cx: &mut Context<AppView>) {
     cx.notify();
 }
 
+
 /// Anchor a custom translucent menu to the trigger that opened it. The menu
 /// lives inside a tight relative wrapper so it always drops directly below its
 /// own button instead of overlapping the chrome or the stage content.
-fn heavy_menu_host(view: &AppView, which: u8, btn: AnyElement, cx: &mut Context<AppView>) -> AnyElement {
+pub(crate) fn heavy_menu_host(view: &AppView, which: u8, btn: AnyElement, cx: &mut Context<AppView>) -> AnyElement {
     let open = view.heavy_menu_open == Some(which);
     div().relative().child(btn).when(open, |host| {
         host.child(
@@ -5553,14 +3900,15 @@ fn heavy_menu_host(view: &AppView, which: u8, btn: AnyElement, cx: &mut Context<
         )
     }).into_any_element()
 }
-fn heavy_tab_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+
+pub(crate) fn heavy_tab_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let zh = view.lang == Language::Chinese;
     let f = view.settings.floating.clone();
     let mut rows: Vec<AnyElement> = Vec::new();
-    let mut add = |rows: &mut Vec<AnyElement>, label: String, selected: bool, action: &'static str, value: String| {
+    let add = |rows: &mut Vec<AnyElement>, label: String, selected: bool, action: &'static str, value: String| {
         let id = SharedString::from(format!("hmenu-{action}-{value}"));
         rows.push(div().id(id.clone()).w_full().px(px(8.)).py(px(5.)).rounded(px(6.)).cursor_pointer()
-            .text_size(px(12.)).text_color(if selected { white(0.98) } else { white(0.82) })
+            .text_size(px(FONT_META)).text_color(if selected { white(0.98) } else { white(0.82) })
             .when(selected, |d| d.bg(white(0.14)))
             .hover(|d| d.bg(white(0.10)))
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -5599,7 +3947,7 @@ fn heavy_tab_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         }
         Some(4) => {
             rows.push(div().px(px(8.)).pt(px(2.)).text_size(px(10.5)).text_color(white(0.55)).child(if zh { "渲染分辨率" } else { "Resolution" }).into_any_element());
-            for (v, en, z) in [("0.5", "50%", "50%"), ("0.75", "75%", "75%"), ("1", "100%", "100%"), ("1.5", "150%", "150%")] {
+            for (v, en, z) in [("0.5", "50%", "50%"), ("0.75", "75%", "75%"), ("1", "100%", "100%"), ("1.5", "150%", "150%"), ("2", "200%", "200%")] {
                 add(&mut rows, t_ratio(en, z, zh), (f.heavy_stage_render_scale - v.parse::<f32>().unwrap_or(1.0)).abs() < 0.01, "scale", v.to_string());
             }
             rows.push(div().px(px(8.)).pt(px(4.)).text_size(px(10.5)).text_color(white(0.55)).child(if zh { "抗锯齿" } else { "Antialias" }).into_any_element());
@@ -5639,8 +3987,10 @@ fn heavy_tab_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .into_any_element()
 }
 
-fn t_ratio(en: &str, z: &str, zh: bool) -> String { if zh { z.to_string() } else { en.to_string() } }
-fn heavy_tune_button(view: &mut AppView, height: f32, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
+
+pub(crate) fn t_ratio(en: &str, z: &str, zh: bool) -> String { if zh { z.to_string() } else { en.to_string() } }
+
+pub(crate) fn heavy_tune_button(view: &mut AppView, height: f32, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
     let zh = view.lang == Language::Chinese;
     let open = view.heavy_tune_panel;
     let btn = Button::new("heavy-tune")
@@ -5695,7 +4045,8 @@ fn heavy_tune_button(view: &mut AppView, height: f32, window: &mut Window, cx: &
     }).into_any_element()
 }
 
-fn tune_num_row<F>(
+
+pub(crate) fn tune_num_row<F>(
     edit_key: &Option<String>,
     input: &gpui::Entity<gpui_kit::component::input::InputState>,
     window: &mut Window,
@@ -5704,7 +4055,7 @@ fn tune_num_row<F>(
     min: f32,
     max: f32,
     step: f32,
-    zh: bool,
+    _zh: bool,
     on_set: F,
     cx: &mut Context<AppView>,
 ) -> AnyElement
@@ -5736,7 +4087,7 @@ where
             .bg(white(0.18))
             .border(px(1.))
             .border_color(white(0.45))
-            .child(gpui_kit::component::input::Input::new(&input).w_full().text_size(px(12.)).text_align(gpui::TextAlign::Center))
+            .child(gpui_kit::component::input::Input::new(&input).w_full().text_size(px(FONT_META)).text_align(gpui::TextAlign::Center))
             .into_any_element()
     } else {
         let set_edit = set_edit.clone();
@@ -5748,7 +4099,7 @@ where
             .rounded(px(5.))
             .bg(white(0.24))
             .text_center()
-            .text_size(px(12.))
+            .text_size(px(FONT_META))
             .text_color(white(0.98))
             .cursor_pointer()
             .hover(|s| s.bg(white(0.24)))
@@ -5772,7 +4123,7 @@ where
         .gap(px(6.))
         .items_center()
         .justify_between()
-        .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(white(0.86)).child(SharedString::from(label.to_string())))
+        .child(div().flex_1().min_w_0().text_size(px(FONT_META)).text_color(white(0.86)).child(SharedString::from(label.to_string())))
         .child(
             Button::new(SharedString::from(format!("tune-dec-{label}")))
                 .custom(bright(cx))
@@ -5803,7 +4154,8 @@ where
         .into_any_element()
 }
 
-fn tune_text_row<F>(
+
+pub(crate) fn tune_text_row<F>(
     edit_key: &Option<String>,
     input: &gpui::Entity<gpui_kit::component::input::InputState>,
     window: &mut Window,
@@ -5828,7 +4180,7 @@ where
             .bg(white(0.18))
             .border(px(1.))
             .border_color(white(0.45))
-            .child(gpui_kit::component::input::Input::new(&input).w_full().text_size(px(12.)).text_align(gpui::TextAlign::Center))
+            .child(gpui_kit::component::input::Input::new(&input).w_full().text_size(px(FONT_META)).text_align(gpui::TextAlign::Center))
             .into_any_element()
     } else {
         let set_edit = set_edit.clone();
@@ -5842,7 +4194,7 @@ where
             .rounded(px(5.))
             .bg(white(0.24))
             .text_center()
-            .text_size(px(12.))
+            .text_size(px(FONT_META))
             .text_color(white(0.98))
             .cursor_pointer()
             .hover(|s| s.bg(white(0.24)))
@@ -5865,11 +4217,12 @@ where
         .gap(px(6.))
         .items_center()
         .justify_between()
-        .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(white(0.86)).child(SharedString::from(label.to_string())))
+        .child(div().flex_1().min_w_0().text_size(px(FONT_META)).text_color(white(0.86)).child(SharedString::from(label.to_string())))
         .child(value_el)
         .into_any_element()
 }
-fn tune_switch_row<F>(
+
+pub(crate) fn tune_switch_row<F>(
     label: &str,
     value: bool,
     zh: bool,
@@ -5885,7 +4238,7 @@ where
         .gap(px(6.))
         .items_center()
         .justify_between()
-        .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(white(0.92)).child(SharedString::from(label.to_string())))
+        .child(div().flex_1().min_w_0().text_size(px(FONT_META)).text_color(white(0.92)).child(SharedString::from(label.to_string())))
         .child(
             Button::new(SharedString::from(format!("tune-on-{label}")))
                 .when(value, |b| b.primary())
@@ -5911,7 +4264,8 @@ where
         .into_any_element()
 }
 
-fn tune_choice_row<F>(
+
+pub(crate) fn tune_choice_row<F>(
     label: &str,
     value: &str,
     options: &[(&'static str, &'static str, &'static str)],
@@ -5941,12 +4295,13 @@ where
     }
     v_flex()
         .gap(px(4.))
-        .child(div().text_size(px(12.)).text_color(white(0.92)).child(SharedString::from(label.to_string())))
+        .child(div().text_size(px(FONT_META)).text_color(white(0.92)).child(SharedString::from(label.to_string())))
         .child(h_flex().flex_wrap().gap(px(4.)).items_center().children(buttons))
         .into_any_element()
 }
 
-fn tune_def_row(
+
+pub(crate) fn tune_def_row(
     def: crate::settings::HvParamDef,
     style: &str,
     f: &crate::settings::FloatingSettings,
@@ -5991,17 +4346,18 @@ fn tune_def_row(
     }
     v_flex()
         .gap(px(4.))
-        .child(div().text_size(px(12.)).text_color(white(0.92)).child(SharedString::from(label.to_string())))
+        .child(div().text_size(px(FONT_META)).text_color(white(0.92)).child(SharedString::from(label.to_string())))
         .child(h_flex().flex_wrap().gap(px(4.)).items_center().children(buttons))
         .into_any_element()
 }
+
 
 /// In-stage Folia parameter panel. Shown over the transparent Now Playing viewport
 /// when the "Tune" button in the tab bar is toggled on; every control writes the same
 /// per-style settings the heavy stage pushes to Folia's visualizerTunings.
 /// Rows for tuning descriptors contributed by Folia community mods (either a
 /// visualizer mod's own settings or a tuning mod targeting a builtin style).
-fn tune_mod_param_rows(
+pub(crate) fn tune_mod_param_rows(
     params: Vec<crate::folia_mods::ModParam>,
     style: &str,
     f: &crate::settings::FloatingSettings,
@@ -6016,7 +4372,7 @@ fn tune_mod_param_rows(
     rows.push(
         div()
             .pt(px(4.))
-            .text_size(px(11.))
+            .text_size(px(FONT_CAPTION))
             .font_semibold()
             .text_color(white(0.7))
             .child(SharedString::from(if zh { "插件扩展参数" } else { "Plugin tuning" }))
@@ -6063,7 +4419,7 @@ fn tune_mod_param_rows(
                 rows.push(
                     v_flex()
                         .gap(px(4.))
-                        .child(div().text_size(px(12.)).text_color(white(0.92)).child(SharedString::from(label)))
+                        .child(div().text_size(px(FONT_META)).text_color(white(0.92)).child(SharedString::from(label)))
                         .child(h_flex().flex_wrap().gap(px(4.)).items_center().children(buttons))
                         .into_any_element(),
                 );
@@ -6090,7 +4446,8 @@ fn tune_mod_param_rows(
     rows
 }
 
-fn heavy_tune_panel(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
+
+pub(crate) fn heavy_tune_panel(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
     let edit_key = view.heavy_tune_key.clone();
     let text_edit_key = view.heavy_tune_text_key.clone();
     let tune_input = view.heavy_tune_input.clone();
@@ -6112,7 +4469,7 @@ fn heavy_tune_panel(view: &mut AppView, window: &mut Window, cx: &mut Context<Ap
             .unwrap_or_else(|| "Folia".to_string()),
     };
     let mut rows: Vec<AnyElement> = Vec::new();
-    rows.push(div().text_size(px(13.)).text_color(white(0.95)).child(SharedString::from(format!("{} · {}", if zh { "调节" } else { "Tune" }, style_title))).into_any_element());
+    rows.push(div().text_size(px(FONT_BODY_SM)).text_color(white(0.95)).child(SharedString::from(format!("{} · {}", if zh { "调节" } else { "Tune" }, style_title))).into_any_element());
     rows.push(tune_num_row(&edit_key, &tune_input, window, if zh { "整体缩放" } else { "Scale" }, f.heavy_stage_scale, 0.6, 1.8, 0.05, zh, |s, v| s.heavy_stage_scale = v, cx));
     rows.push(tune_choice_row(if zh { "动画强度" } else { "Animation" }, &f.heavy_stage_animation, &[("calm", "Calm", "平静"), ("normal", "Normal", "标准"), ("chaotic", "Active", "活跃")], zh, |s, v| s.heavy_stage_animation = v, cx));
     rows.push(tune_switch_row(if zh { "显示翻译" } else { "Translation" }, f.heavy_stage_translation, zh, |s, v| s.heavy_stage_translation = v, cx));
@@ -6203,13 +4560,13 @@ fn heavy_tune_panel(view: &mut AppView, window: &mut Window, cx: &mut Context<Ap
             if style.starts_with("mod:") {
                 let params = crate::folia_mods::mod_params(&style);
                 if params.is_empty() {
-                    rows.push(div().text_size(px(11.)).text_color(white(0.55)).child(SharedString::from(if zh { "该社区样式没有声明可调参数；整体缩放、动画强度与翻译仍然生效。" } else { "This community style declares no tunables; shared scale, animation and translation still apply." })).into_any_element());
+                    rows.push(div().text_size(px(FONT_CAPTION)).text_color(white(0.55)).child(SharedString::from(if zh { "该社区样式没有声明可调参数；整体缩放、动画强度与翻译仍然生效。" } else { "This community style declares no tunables; shared scale, animation and translation still apply." })).into_any_element());
                 } else {
                     rows.extend(tune_mod_param_rows(params, &style, &f, &edit_key, &text_edit_key, &tune_input, window, zh, cx));
                 }            } else {
                 let defs = crate::settings::hv_mode_defs(&style);
                 if defs.is_empty() {
-                    rows.push(div().text_size(px(11.)).text_color(white(0.55)).child(SharedString::from(if zh { "该样式没有独立专属参数；此处可调整体缩放、动画强度与翻译。" } else { "This style has no dedicated tuning; shared scale, animation and translation work here." })).into_any_element());
+                    rows.push(div().text_size(px(FONT_CAPTION)).text_color(white(0.55)).child(SharedString::from(if zh { "该样式没有独立专属参数；此处可调整体缩放、动画强度与翻译。" } else { "This style has no dedicated tuning; shared scale, animation and translation work here." })).into_any_element());
                 } else {
                     for def in defs {
                         rows.push(tune_def_row(def, &style, &f, &edit_key, &tune_input, window, zh, cx));
@@ -6225,7 +4582,7 @@ fn heavy_tune_panel(view: &mut AppView, window: &mut Window, cx: &mut Context<Ap
 
     v_flex()
         .size_full()
-        .rounded(px(12.))
+        .rounded(px(RADIUS_3))
         .bg(crate::sidebar::ink(40, 40, 44, 0.64))
         .border(px(1.))
         .border_color(white(0.16))
@@ -6237,10 +4594,11 @@ fn heavy_tune_panel(view: &mut AppView, window: &mut Window, cx: &mut Context<Ap
         .into_any_element()
 }
 
+
 /// The units a line breaks into on the stage, as `stageUnits` splits a line:
 /// its timed words, or, for a line with none, its words or a run of Chinese
 /// or Japanese in pieces of about four characters.
-fn stage_units(line: &Line) -> Vec<String> {
+pub(crate) fn stage_units(line: &Line) -> Vec<String> {
     if !line.words.is_empty() {
         return line.words.iter().map(|word| word.text.clone()).collect();
     }
@@ -6272,22 +4630,26 @@ fn stage_units(line: &Line) -> Vec<String> {
         .collect()
 }
 
+
 /// The timed words of a line, owned so a canvas closure can carry them.
 #[derive(Clone)]
-struct StageWord {
+pub(crate) struct StageWord {
     text: String,
     start: Duration,
     end: Duration,
 }
 
+
 #[derive(Clone)]
-struct StageLine {
+pub(crate) struct StageLine {
     at: Duration,
+    #[allow(dead_code)]
     end: Duration,
     words: Vec<StageWord>,
 }
 
-fn stage_line_data(line: &Line) -> StageLine {
+
+pub(crate) fn stage_line_data(line: &Line) -> StageLine {
     let words: Vec<StageWord> = if !line.words.is_empty() {
         line.words
             .iter()
@@ -6318,9 +4680,10 @@ fn stage_line_data(line: &Line) -> StageLine {
     }
 }
 
+
 /// Where the stage canvas is, how large and where playback is.
 #[derive(Clone, Copy)]
-struct StageArea {
+pub(crate) struct StageArea {
     ox: f32,
     oy: f32,
     width: f32,
@@ -6336,7 +4699,8 @@ struct StageArea {
     tune: StageTune,
 }
 
-fn stage_layer(
+
+pub(crate) fn stage_layer(
     line: &Line,
     style: StageStyle,
     size: f32,
@@ -6388,26 +4752,31 @@ fn stage_layer(
     }
 }
 
+
 /// A small number from 0 to 1, as `lineRandom` in `ui_stage.go` takes it.
-fn line_random(seed: f64, offset: f64) -> f32 {
+pub(crate) fn line_random(seed: f64, offset: f64) -> f32 {
     let x = (seed + offset).sin() * 10000.0;
     (x - x.floor()) as f32
 }
 
-fn clamp01(v: f32) -> f32 {
+
+pub(crate) fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
-fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
+
+pub(crate) fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
+
+pub(crate) fn ease_out_cubic(t: f32) -> f32 {
     let t = clamp01(t);
     1.0 - (1.0 - t).powi(3)
 }
 
-fn spring_step(t: f32) -> f32 {
+
+pub(crate) fn spring_step(t: f32) -> f32 {
     if t <= 0.0 {
         return 0.0;
     }
@@ -6415,7 +4784,8 @@ fn spring_step(t: f32) -> f32 {
     1.0 - e * ((10.0 * t).cos() + (10.0 * t).sin())
 }
 
-fn font_of(weight: FontWeight, italic: bool) -> Font {
+
+pub(crate) fn font_of(weight: FontWeight, italic: bool) -> Font {
     let stage = crate::fonts::stage();
     let mut font = Font::default();
     let _ = weight;
@@ -6429,7 +4799,8 @@ fn font_of(weight: FontWeight, italic: bool) -> Font {
     font
 }
 
-fn shape_text(
+
+pub(crate) fn shape_text(
     text: &str,
     size: f32,
     weight: FontWeight,
@@ -6480,13 +4851,15 @@ fn shape_text(
     line
 }
 
+
 /// Rasterizing stage glyphs at a larger size and drawing them back down
     /// through the same transform keeps words crisp at their biggest, gliding
     /// poses instead of blurring when a word swells up on screen. One ratio is
     /// used for every pass so layout and glow agree.
-    const STAGE_SUPERSAMPLE: f32 = 1.75;
+    pub(crate) const STAGE_SUPERSAMPLE: f32 = 1.75;
 
-    fn measure_text(text: &str, size: f32, weight: FontWeight, italic: bool, window: &Window) -> f32 {
+
+    pub(crate) fn measure_text(text: &str, size: f32, weight: FontWeight, italic: bool, window: &Window) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
@@ -6517,12 +4890,14 @@ fn shape_text(
         width
     }
 
+
     thread_local! {
         static STAGE_MEASURE: std::cell::RefCell<std::collections::HashMap<(String, u32, String, bool), f32>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
         static STAGE_SHAPES: std::cell::RefCell<std::collections::HashMap<(String, u32, String, u8, u8, u8, u8), Rc<ShapedLine>>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
     }
+
 
     /// Lets go of everything the stage made for itself — the measured word
     /// widths and every cached layer — as the listener leaves the stage or
@@ -6544,16 +4919,18 @@ fn shape_text(
         });
     }
 
-fn scaled_point(x: f32, y: f32) -> Point<ScaledPixels> {
+
+pub(crate) fn scaled_point(x: f32, y: f32) -> Point<ScaledPixels> {
     Point {
         x: ScaledPixels(x),
         y: ScaledPixels(y),
     }
 }
 
+
 /// A transform that turns or scales about `origin` and puts it at `target`,
 /// in the window's scaled pixels.
-fn matrix_about(
+pub(crate) fn matrix_about(
     origin: (f32, f32),
     target: (f32, f32),
     rotate_deg: f32,
@@ -6572,11 +4949,13 @@ fn matrix_about(
     }
 }
 
+
 /// How long a word's sparks fly after it is sung, as `sparkTime` in
 /// `ui_stage_styles.go` keeps it.
-const SPARK_TIME: f32 = 0.6;
+pub(crate) const SPARK_TIME: f32 = 0.6;
 
-fn paint_shaped(
+
+pub(crate) fn paint_shaped(
     line: &ShapedLine,
     x: f32,
     y: f32,
@@ -6610,10 +4989,11 @@ fn paint_shaped(
     }
 }
 
+
 /// Sparks thrown off a word as it lands, as `stageSparks` in
 /// `ui_stage_styles.go` draws them.
 #[allow(clippy::too_many_arguments)]
-fn paint_sparks(
+pub(crate) fn paint_sparks(
     center_x: f32,
     center_y: f32,
     word_w: f32,
@@ -6657,10 +5037,11 @@ fn paint_sparks(
     }
 }
 
+
 /// Where a word of the stage sits and leans, as `wordShape` in
 /// `ui_stage.go` has it.
 #[derive(Clone, Copy)]
-struct FlowShape {
+pub(crate) struct FlowShape {
     x: f32,
     y: f32,
     rotate: f32,
@@ -6670,7 +5051,8 @@ struct FlowShape {
     last: bool,
 }
 
-fn space_words(shapes: &mut [FlowShape], widths: &[f32], gap: f32) {
+
+pub(crate) fn space_words(shapes: &mut [FlowShape], widths: &[f32], gap: f32) {
     for i in 0..shapes.len() {
         let grow = widths[i] * (shapes[i].scale * 1.4 - 1.0) / 2.0;
         let mut next = 0.0;
@@ -6683,7 +5065,8 @@ fn space_words(shapes: &mut [FlowShape], widths: &[f32], gap: f32) {
     }
 }
 
-fn flow_shapes(line: &StageLine, f: f32, widths: &[f32]) -> Vec<FlowShape> {
+
+pub(crate) fn flow_shapes(line: &StageLine, f: f32, widths: &[f32]) -> Vec<FlowShape> {
     let seed = line.at.as_millis() as f64;
     let mut shapes: Vec<FlowShape> = (0..line.words.len())
         .map(|i| {
@@ -6706,7 +5089,8 @@ fn flow_shapes(line: &StageLine, f: f32, widths: &[f32]) -> Vec<FlowShape> {
     shapes
 }
 
-struct WordPose {
+
+pub(crate) struct WordPose {
     x: f32,
     y: f32,
     scale: f32,
@@ -6717,10 +5101,11 @@ struct WordPose {
     since: f32,
 }
 
+
 /// How a word looks at `pos`, as `evalStageWord` in `ui_stage.go` works it
 /// out: waiting small and off to a side, springing to its place and filling
 /// with light as it is sung, then settling, dimming and drifting.
-fn eval_word(word: &StageWord, shape: &FlowShape, pos: Duration, motion: bool) -> WordPose {
+pub(crate) fn eval_word(word: &StageWord, shape: &FlowShape, pos: Duration, motion: bool) -> WordPose {
     if !motion {
         return WordPose {
             x: shape.x,
@@ -6776,9 +5161,10 @@ fn eval_word(word: &StageWord, shape: &FlowShape, pos: Duration, motion: bool) -
     }
 }
 
+
 /// One line in the stage's Flow style, as `stageLine` and `stageWord` in
 /// `ui_stage.go` draw it.
-fn paint_flow(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
+pub(crate) fn paint_flow(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
     if line.words.is_empty() || stage.size <= 0.0 {
         return;
     }
@@ -6948,8 +5334,9 @@ fn paint_flow(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut
     }
 }
 
+
 /// Whether a character breaks a line on the stage: a space or punctuation.
-fn is_mark(c: char) -> bool {
+pub(crate) fn is_mark(c: char) -> bool {
     c.is_whitespace()
         || c.is_ascii_punctuation()
         || matches!(
@@ -6981,16 +5368,18 @@ fn is_mark(c: char) -> bool {
         )
 }
 
-fn all_marks(text: &str) -> bool {
+
+pub(crate) fn all_marks(text: &str) -> bool {
     !text.is_empty() && text.chars().all(is_mark)
 }
 
+
 /// The units a line breaks between on Steps and Tilt, as `stageUnits` in
 /// `ui_stage_styles.go` splits it, as spans of words.
-fn stage_unit_spans(words: &[StageWord]) -> Vec<(usize, usize)> {
+pub(crate) fn stage_unit_spans(words: &[StageWord]) -> Vec<(usize, usize)> {
     let mut units: Vec<(usize, usize)> = Vec::new();
     let mut from = 0usize;
-    let mut push_phrase = |units: &mut Vec<(usize, usize)>, from: usize, to: usize| {
+    let push_phrase = |units: &mut Vec<(usize, usize)>, from: usize, to: usize| {
         let len = to - from;
         let mut n = (len + 3) / 4;
         if len <= 6 {
@@ -7022,14 +5411,16 @@ fn stage_unit_spans(words: &[StageWord]) -> Vec<(usize, usize)> {
     units
 }
 
-fn words_chars(words: &[StageWord]) -> usize {
+
+pub(crate) fn words_chars(words: &[StageWord]) -> usize {
     words
         .iter()
         .map(|word| word.text.trim().chars().count())
         .sum()
 }
 
-struct PartitaRow {
+
+pub(crate) struct PartitaRow {
     from: usize,
     to: usize,
     x: f32,
@@ -7038,9 +5429,10 @@ struct PartitaRow {
     left: bool,
 }
 
+
 /// A line broken into uneven staggered rows, as `partitaRows` in
 /// `ui_stage_styles.go` breaks it.
-fn partita_rows(
+pub(crate) fn partita_rows(
     line: &StageLine,
     units: &[(usize, usize)],
     h: f32,
@@ -7090,10 +5482,11 @@ fn partita_rows(
     rows
 }
 
+
 /// One line in the stage's Steps style, 云阶, as `partitaLine` in
 /// `ui_stage_styles.go` draws it: staggered rows sliding in from their
 /// guides, their words springing in as they are sung.
-fn paint_steps(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
+pub(crate) fn paint_steps(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
     if line.words.is_empty() || stage.size <= 0.0 {
         return;
     }
@@ -7367,17 +5760,19 @@ fn paint_steps(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mu
     }
 }
 
+
 #[derive(Clone, Copy)]
-struct TiltPart {
+pub(crate) struct TiltPart {
     from: usize,
     to: usize,
     lean: bool,
     tail: bool,
 }
 
+
 /// A line broken into parts for Tilt, as `tiltParts` in
 /// `ui_stage_styles.go` breaks it.
-fn tilt_parts(
+pub(crate) fn tilt_parts(
     line: &StageLine,
     units: &[(usize, usize)],
     split_prob: f32,
@@ -7428,7 +5823,8 @@ fn tilt_parts(
     parts
 }
 
-fn split_parts(words: &[StageWord], units: &[(usize, usize)], n: usize) -> Vec<TiltPart> {
+
+pub(crate) fn split_parts(words: &[StageWord], units: &[(usize, usize)], n: usize) -> Vec<TiltPart> {
     let total = words_chars(words) as f32;
     let mut before = vec![0.0f32; units.len() + 1];
     for (i, unit) in units.iter().enumerate() {
@@ -7474,9 +5870,11 @@ fn split_parts(words: &[StageWord], units: &[(usize, usize)], n: usize) -> Vec<T
     parts
 }
 
-const TILT_LEAD: Duration = Duration::from_millis(250);
 
-fn tilt_weight_spacing(part: &TiltPart) -> (FontWeight, f32) {
+pub(crate) const TILT_LEAD: Duration = Duration::from_millis(250);
+
+
+pub(crate) fn tilt_weight_spacing(part: &TiltPart) -> (FontWeight, f32) {
     if part.lean {
         (FontWeight::LIGHT, 0.15)
     } else {
@@ -7484,7 +5882,8 @@ fn tilt_weight_spacing(part: &TiltPart) -> (FontWeight, f32) {
     }
 }
 
-fn tilt_text(line: &StageLine, part: &TiltPart) -> String {
+
+pub(crate) fn tilt_text(line: &StageLine, part: &TiltPart) -> String {
     line.words[part.from..part.to]
         .iter()
         .map(|word| word.text.as_str())
@@ -7493,7 +5892,8 @@ fn tilt_text(line: &StageLine, part: &TiltPart) -> String {
         .to_string()
 }
 
-fn tilt_part_width(
+
+pub(crate) fn tilt_part_width(
     line: &StageLine,
     part: &TiltPart,
     size: f32,
@@ -7506,10 +5906,11 @@ fn tilt_part_width(
     base + text.chars().count() as f32 * size * (spacing + extra_spacing)
 }
 
+
 /// One line in the stage's Tilt style, 倾诉, as `tiltLine` and
 /// `tiltPartView` in `ui_stage_styles.go` draw it: a few large parts, one
 /// leaning in the accent, their characters fading and swelling in turn.
-fn paint_tilt(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
+pub(crate) fn paint_tilt(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut App) {
     if line.words.is_empty() || stage.width <= 0.0 {
         return;
     }
@@ -7623,7 +6024,7 @@ fn paint_tilt(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut
         }
         let row_cy = layout.center_y;
         let row_h = layout.row_h;
-        let text_top = row_cy - row_h / 2.0;
+        let _text_top = row_cy - row_h / 2.0;
         // Characters of the part, one cell each, spaces as gaps.
         struct Cell {
             ch: char,
@@ -7794,9 +6195,10 @@ fn paint_tilt(stage: &StageArea, line: &StageLine, window: &mut Window, cx: &mut
     }
 }
 
+
 /// Three dots breathing through a break, filling as the next line nears, as
 /// `interlude` in `ui_stage.go` draws them.
-fn interlude(position: Duration, from: Duration, to: Duration) -> Div {
+pub(crate) fn interlude(position: Duration, from: Duration, to: Duration) -> Div {
     let span = to.saturating_sub(from).as_secs_f32().max(0.1);
     let progress = (position.saturating_sub(from).as_secs_f32() / span).clamp(0., 1.);
     let breath = 1.0 + 0.12 * (position.as_secs_f32() / 0.42).sin();
@@ -7829,9 +6231,10 @@ fn interlude(position: Duration, from: Duration, to: Duration) -> Div {
         .child(drawing)
 }
 
+
 /// The slim bar along the foot of the stage: what plays, where it is, and the
 /// controls.
-fn stage_bar(
+pub(crate) fn stage_bar(
     view: &AppView,
     snapshot: &Snapshot,
     player: &Player,
@@ -7864,12 +6267,12 @@ fn stage_bar(
             &url,
             96,
             crate::lazy::ArtSize::Square(44.),
-            |src| img(src).size_full().rounded(px(8.)).into_any_element(),
+            |src| img(src).size_full().rounded(px(RADIUS_2)).into_any_element(),
         ),
         None => div()
             .size(px(44.))
             .flex_shrink_0()
-            .rounded(px(8.))
+            .rounded(px(RADIUS_2))
             .bg(white(0.08))
             .into_any_element(),
     };
@@ -7912,7 +6315,7 @@ fn stage_bar(
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(14.))
+                                        .text_size(px(FONT_BODY_SM))
                                         .font_bold()
                                         .text_color(white(1.0))
                                         .child(title),
@@ -7949,7 +6352,7 @@ fn stage_bar(
                         .justify_end()
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(px(FONT_CAPTION))
                                 .font_features(crate::tabular())
                                 .text_color(white(0.5))
                                 .child(time),
@@ -7960,16 +6363,20 @@ fn stage_bar(
         .into_any_element()
 }
 
+
 /// The wall's covers, the gaps between them, and how far one is from the
 /// next, as MyGo lays them out.
-const WALL_TILE: f32 = 112.;
-const WALL_GAP: f32 = 14.;
-const WALL_PITCH: f32 = WALL_TILE + WALL_GAP;
+pub(crate) const WALL_TILE: f32 = 112.;
+
+pub(crate) const WALL_GAP: f32 = 14.;
+
+pub(crate) const WALL_PITCH: f32 = WALL_TILE + WALL_GAP;
+
 
 /// The wall: the song playing over every cover in the queue, which the
 /// pointer moves every way.
 #[allow(clippy::too_many_arguments)]
-fn wall(
+pub(crate) fn wall(
     view: &mut AppView,
     snapshot: &Snapshot,
     player: &Player,
@@ -8150,9 +6557,10 @@ fn wall(
         .into_any_element()
 }
 
+
 /// How many covers wide the wall is: enough to fill the window without ever
 /// growing wider than it, so columns stay aligned and never clip at an edge.
-fn wall_columns(count: usize, width: f32) -> usize {
+pub(crate) fn wall_columns(count: usize, width: f32) -> usize {
     if count == 0 {
         return 1;
     }
@@ -8160,19 +6568,12 @@ fn wall_columns(count: usize, width: f32) -> usize {
     count.min(fit).max(1)
 }
 
-/// The cover of the song playing in the queue, if any.
-fn playing_index(snapshot: &Snapshot) -> Option<usize> {
-    if snapshot.at < 0 {
-        return None;
-    }
-    snapshot.order.get(snapshot.at as usize).copied()
-}
 
 /// Brings the cover playing to the middle of the wall, once for each song,
 /// as near as the wall goes. This is pure arithmetic over the grid's geometry
 /// so it still works when most of the wall's tiles are not built.
 #[allow(clippy::too_many_arguments)]
-fn center_wall(
+pub(crate) fn center_wall(
     view: &mut AppView,
     snapshot: &Snapshot,
     cols: usize,
@@ -8220,9 +6621,10 @@ fn center_wall(
     view.wall_at = Some(key);
 }
 
+
 /// The song playing, over the wall: its cover, its name, and the line sung
 /// with the one coming next.
-fn wall_song(
+pub(crate) fn wall_song(
     view: &AppView,
     snapshot: &Snapshot,
     theme: &Theme,
@@ -8257,14 +6659,14 @@ fn wall_song(
                 &url,
                 600,
                 crate::lazy::ArtSize::Square(cover),
-                |src| img(src).size_full().rounded(px(16.)).into_any_element(),
+                |src| img(src).size_full().rounded(px(RADIUS_4)).into_any_element(),
             )
         })
         .unwrap_or_else(|| {
             div()
                 .size(px(cover))
                 .flex_shrink_0()
-                .rounded(px(16.))
+                .rounded(px(RADIUS_4))
                 .bg(white(0.08))
                 .into_any_element()
         });
@@ -8301,7 +6703,7 @@ fn wall_song(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(26.))
+                        .text_size(px(FONT_HERO))
                         .when(!crate::fonts::stage().family.is_empty(), |d| {
                             d.font_family(crate::fonts::stage().family)
                         })
@@ -8330,7 +6732,7 @@ fn wall_song(
             div()
                 .w_full()
                 .mt(px(14.))
-                .text_size(px(17.))
+                .text_size(px(FONT_TITLE))
                 .font_bold()
                 .text_color(white(0.85))
                 .child(sung),
@@ -8340,7 +6742,7 @@ fn wall_song(
         column = column.child(
             div()
                 .truncate()
-                .text_size(px(14.))
+                .text_size(px(FONT_BODY_SM))
                 .font_semibold()
                 .text_color(white(0.38))
                 .child(next),
@@ -8360,9 +6762,10 @@ fn wall_song(
         .into_any_element()
 }
 
+
 /// The controls along the foot of the wall: where the song is, the transport
 /// between how far it has gone and how far it has left.
-fn wall_bar(
+pub(crate) fn wall_bar(
     view: &AppView,
     snapshot: &Snapshot,
     player: &Player,
@@ -8388,7 +6791,7 @@ fn wall_bar(
                 .child(
                     h_flex().flex_1().min_w_0().child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(FONT_CAPTION))
                             .font_features(crate::tabular())
                             .text_color(white(0.5))
                             .child(crate::clock(position.as_millis() as i64)),
@@ -8402,7 +6805,7 @@ fn wall_bar(
                 .child(
                     h_flex().flex_1().min_w_0().justify_end().child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(FONT_CAPTION))
                             .font_features(crate::tabular())
                             .text_color(white(0.5))
                             .child(format!("-{}", crate::clock(remaining.as_millis() as i64))),
@@ -8413,8 +6816,9 @@ fn wall_bar(
         .into_any_element()
 }
 
+
 /// One cover on the wall: a click plays it, and the one playing is ringed.
-fn wall_tile(
+pub(crate) fn wall_tile(
     snapshot: &Snapshot,
     index: usize,
     player: &Player,
@@ -8435,11 +6839,11 @@ fn wall_tile(
             url,
             224,
             crate::lazy::ArtSize::Square(WALL_TILE),
-            |src| img(src).size_full().rounded(px(12.)).into_any_element(),
+            |src| img(src).size_full().rounded(px(RADIUS_3)).into_any_element(),
         ),
         None => div()
             .size(px(WALL_TILE))
-            .rounded(px(12.))
+            .rounded(px(RADIUS_3))
             .bg(white(0.08))
             .flex()
             .items_center()
@@ -8454,7 +6858,7 @@ fn wall_tile(
     div()
         .id(("np-wall-tile", index))
         .flex_shrink_0()
-        .rounded(px(12.))
+        .rounded(px(RADIUS_3))
         .when(playing, |tile| tile.border_2().border_color(white(0.9)))
         .when(!playing, |tile| {
             tile.cursor_pointer().hover(|tile| tile.opacity(0.82))
@@ -8476,239 +6880,449 @@ fn wall_tile(
         .into_any_element()
 }
 
-/// The whole queue in play order, the track playing marked among the others:
-/// a click plays one there, and the list stays as it is.
-fn queue(
-    snapshot: &Snapshot,
-    player: &Player,
-    lang: Language,
-    view: &mut AppView,
-    window: &Window,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    if snapshot.order.is_empty() {
-        view.queue_at = -1;
-        return message(i18n::tr(lang, "Nothing queued yet."));
+
+#[cfg(test)]
+mod backdrop_clock_tests {
+    use super::{
+        advance_backdrop_seconds, backdrop_motion_sample, backdrop_wave, fog_blob_sample,
+        snap_backdrop_edge, snap_backdrop_rect, snap_backdrop_square_rect,
+        ticker_should_tick_backdrop_clock, BackdropClock, BACKDROP_CLOCK_MAX_STEP,
+    };
+    use crate::settings::{
+        PlaybackBackgroundMotion as Motion, PlaybackMotionEasing as Easing,
+    };
+    use std::collections::BTreeSet;
+    use std::time::{Duration, Instant};
+
+    fn gpui_device_px(logical: f32, scale: f32) -> f32 {
+        let scaled = logical * scale;
+        (scaled.abs() - 0.5).ceil().copysign(scaled)
     }
-    // Opened, it shows the track playing at its top; after, it follows it
-    // as little as keeps it in view, as `queuePane` in `ui_nowplaying.go`
-    // scrolls it. Rows are a constant pitch of 60 (58 high plus a 2 gap),
-    // so where the playing track lies is arithmetic — the list is windowed
-    // and the row may not be built.
-    const TOP_PAD: f32 = 8.;
-    const ROW_PITCH: f32 = 60.;
-    const ROW_BODY: f32 = 58.;
-    let total = snapshot.order.len();
-    let at = snapshot.at;
-    if at < 0 {
-        view.queue_at = -1;
-    } else if view.queue_at != at {
-        let bounds = view.queue_scroll.bounds();
-        if bounds.size.height > px(0.) {
-            let reach = view.queue_scroll.max_offset().y;
-            let expected = (total as f32 * ROW_PITCH + TOP_PAD + 40. - f32::from(bounds.size.height)).max(0.);
-            if (f32::from(reach) - expected).abs() > 4. {
-                // The content height has not caught up with the queue yet:
-                // the next frame knows how far it can scroll.
-                cx.defer_in(window, |_, _, cx| cx.notify());
-            } else {
-                let row_top = TOP_PAD + at as f32 * ROW_PITCH;
-                let base = view.queue_scroll.offset();
-                let cur = -f32::from(base.y);
-                let view_h = f32::from(bounds.size.height);
-                let target = if view.queue_at < 0 {
-                    -(row_top - TOP_PAD)
-                } else if row_top < cur {
-                    -(row_top - TOP_PAD)
-                } else if row_top + ROW_BODY > cur + view_h {
-                    -(row_top + ROW_BODY + TOP_PAD - view_h)
-                } else {
-                    f32::from(base.y)
-                };
-                view.queue_scroll.set_offset(Point {
-                    x: base.x,
-                    y: px(target).max(-reach).min(px(0.)),
-                });
-                view.queue_at = at;
+
+    #[test]
+    fn snap_backdrop_edge_matches_gpui_rounding_at_fractional_dpi() {
+        // 125% Windows scaling: one logical px is 1.25 device px.
+        for v in [-13.37f32, -0.4, 0.0, 0.39, 0.4, 10.24, 12.8, 1459.2, 2560.0] {
+            let snapped = snap_backdrop_edge(v, 1.25);
+            assert_eq!(
+                gpui_device_px(snapped, 1.25),
+                gpui_device_px(v, 1.25),
+                "snapped value {snapped} must map to the same device pixel as {v}"
+            );
+            // Idempotent: snapping the result again changes nothing.
+            assert_eq!(snap_backdrop_edge(snapped, 1.25), snapped);
+        }
+        // Invalid scale degrades to a 1:1 logical/device pixel grid, never NaN.
+        assert_eq!(snap_backdrop_edge(10.4, 0.0), 10.0);
+        assert_eq!(snap_backdrop_edge(10.4, f32::NAN), 10.0);
+    }
+
+    #[test]
+    fn slow_pan_keeps_a_constant_device_width_instead_of_edge_flicker() {
+        // A 16:9-ish window at 125% scaling; Pan motion holds the zoom (side)
+        // fixed while left glides smoothly through fractional pixels.
+        let scale = 1.25f32;
+        let side = 1459.3f32;
+        let mut old_widths = BTreeSet::new();
+        let mut new_widths = BTreeSet::new();
+        for frame in 0..240 {
+            let left = -80.0 + frame as f32 * 0.37;
+            // What GPUI's independent left/right snapping did before the fix:
+            // the image quad alternated between N and N±1 device px wide,
+            // resampling the whole texture every frame (the left-right shiver).
+            let old_right = gpui_device_px(left + side, scale);
+            let old_left = gpui_device_px(left, scale);
+            old_widths.insert((old_right - old_left) as i32);
+            // After: position and size are pre-snapped on the same grid.
+            let rect = snap_backdrop_rect(left, -90.0, side, side, scale);
+            let new_right = gpui_device_px(rect.left + rect.width, scale);
+            let new_left = gpui_device_px(rect.left, scale);
+            new_widths.insert((new_right - new_left) as i32);
+        }
+        assert!(
+            old_widths.len() > 1,
+            "test must exercise the independent-edge rounding bug, got {old_widths:?}"
+        );
+        assert_eq!(
+            new_widths.len(),
+            1,
+            "snapped cover width must stay constant during pure pan, got {new_widths:?}"
+        );
+    }
+
+    #[test]
+    fn slow_zoom_grows_in_whole_pixels_and_never_shrinks_back() {
+        let scale = 1.25f32;
+        let mut last_device_width: Option<i32> = None;
+        let mut steps = 0;
+        for frame in 0..600 {
+            // Continuous monotonic push-in, fast enough to cross a device
+            // pixel every frame or two so every step is exercised.
+            let side = 1500.0 + frame as f32 * 0.5;
+            let left = -(side - 1280.0) * 0.5;
+            let rect = snap_backdrop_rect(left, 0.0, side, side, scale);
+            let width = (gpui_device_px(rect.left + rect.width, scale)
+                - gpui_device_px(rect.left, scale)) as i32;
+            if let Some(prev) = last_device_width {
+                assert!(width >= prev, "zooming in must not flicker narrower: {prev} -> {width}");
+                assert!(width - prev <= 1, "zoom must step by at most one physical pixel");
+                if width != prev {
+                    steps += 1;
+                }
             }
-        } else {
-            cx.defer_in(window, |_, _, cx| cx.notify());
+            last_device_width = Some(width);
+        }
+        assert!(steps >= 250, "test must exercise frequent whole-pixel zoom steps, got {steps}");
+        assert!(last_device_width.unwrap() > 1800);
+    }
+
+    #[test]
+    fn fog_blobs_are_square_and_pixel_aligned_while_they_drift() {
+        use super::fog_blob_sample;
+        let scale = 1.25f32;
+        let (w, h) = (2560.0f32, 1440.0f32);
+        let mut prev_width_dev: Option<i32> = None;
+        let mut prev_top_dev: Option<i32> = None;
+        for frame in 0..240 {
+            let phase = 0.2 + frame as f64 / 120.0;
+            let blob = fog_blob_sample(0, phase);
+            let x = blob.x as f64;
+            let y = blob.y as f64;
+            let radius_w = blob.radius_w as f64;
+            let radius_h = radius_w * (w / h) as f64;
+            let rect = snap_backdrop_square_rect(
+                ((x - radius_w) * w as f64) as f32,
+                ((y - radius_h) * h as f64) as f32,
+                (radius_w * 2.0 * w as f64) as f32,
+                scale,
+            );
+            // Exact square: the old independent width/height snapping could
+            // differ by one device pixel, making ObjectFit::Contain flip its
+            // limiting side and shift the painted cloud by half a pixel.
+            assert_eq!(rect.width, rect.height, "fog sprite box must stay square");
+            let left_dev = gpui_device_px(rect.left, scale);
+            let top_dev = gpui_device_px(rect.top, scale);
+            let right_dev = gpui_device_px(rect.left + rect.width, scale);
+            let bottom_dev = gpui_device_px(rect.top + rect.height, scale);
+            let width_dev = (right_dev - left_dev) as i32;
+            let height_dev = (bottom_dev - top_dev) as i32;
+            let top_dev_i = top_dev.round() as i32;
+            assert_eq!(width_dev, height_dev, "device width and height must match");
+            assert_eq!(
+                width_dev,
+                gpui_device_px(rect.width, scale) as i32,
+                "fog blob width must match its pre-snapped size"
+            );
+            if let Some(prev) = prev_width_dev {
+                // Constant radius per cloud: the snapped width must never
+                // breathe or toggle between frames.
+                assert_eq!(width_dev, prev, "fog width must stay constant while drifting");
+            }
+            if let Some(prev) = prev_top_dev {
+                // Rising is monotonic upward and steps by at most one device px.
+                assert!(top_dev_i <= prev, "fog must only move upward: {prev} -> {top_dev_i}");
+                assert!(prev - top_dev_i <= 1, "fog must not jump by more than one pixel");
+            }
+            prev_width_dev = Some(width_dev);
+            prev_top_dev = Some(top_dev_i);
         }
     }
-    let token = format!(
-        "np-queue:{}",
-        snapshot
-            .order
-            .first()
-            .map(|&index| snapshot.queue[index].id.as_str())
-            .unwrap_or("")
-    );
-    let viewport = view.queue_scroll.bounds();
-    let (start, end) = crate::list_window::range(
-        &token,
-        f32::from(view.queue_scroll.offset().y),
-        f32::from(viewport.origin.y),
-        f32::from(viewport.size.height),
-        ROW_PITCH,
-        total,
-        4,
-        TOP_PAD,
-    );
-    let mut rows: Vec<AnyElement> = Vec::with_capacity(end - start + 3);
-    rows.push(crate::list_window::Probe::new(token).into_any_element());
-    if start > 0 {
-        rows.push(
-            div()
-                .w_full()
-                .h(px(TOP_PAD + start as f32 * ROW_PITCH))
-                .flex_shrink_0()
-                .into_any_element(),
-        );
-    } else {
-        // The scroller's own top padding sits below the probe.
-        rows.push(
-            div()
-                .w_full()
-                .h(px(TOP_PAD))
-                .flex_shrink_0()
-                .into_any_element(),
-        );
-    }
-    for row in start..end {
-        let index = snapshot.order[row];
-        rows.push(
-            v_flex()
-                .w_full()
-                .h(px(ROW_PITCH))
-                .pb(px(ROW_PITCH - ROW_BODY))
-                .flex_shrink_0()
-                .child(queue_row(snapshot, row, index, player, view, cx))
-                .into_any_element(),
-        );
-    }
-    if end < total {
-        rows.push(
-            div()
-                .w_full()
-                .h(px((total - end) as f32 * ROW_PITCH))
-                .flex_shrink_0()
-                .into_any_element(),
-        );
-    }
-    let scroller = v_flex()
-        .id("np-queue")
-        .relative()
-        .size_full()
-        .pr(px(crate::scrollbar::GUTTER))
-        .pb(px(40.))
-        .track_scroll(&view.queue_scroll)
-        .children(rows)
-        .overflow_y_scroll();
-    div()
-        .relative()
-        .w_full()
-        .flex_1()
-        .min_h_0()
-        .child(scroller)
-        .child(
-            crate::scrollbar::vertical(
-                "np-queue-bar",
-                &view.queue_scroll,
-                crate::scrollbar::BarInsets::default(),
-            )
-            .on_dark(true),
-        )
 
-        .into_any_element()
-}
+    #[test]
+    fn timer_does_not_move_the_clock_while_the_vsync_loop_drives_it() {
+        // Active backdrop driven by on_next_frame: the 100 ms poll timer must
+        // not sample/advance the clock between vsync draws.
+        assert!(!ticker_should_tick_backdrop_clock(true, true));
+        // Paused: the timer clears the sample anchor even if the loop flag was
+        // still set for this tick, so resuming never counts paused time.
+        assert!(ticker_should_tick_backdrop_clock(true, false));
+        // Frame loop not driving (reduced motion, heavy stage, motion off):
+        // the timer owns the clock again.
+        assert!(ticker_should_tick_backdrop_clock(false, true));
+        assert!(ticker_should_tick_backdrop_clock(false, false));
+    }
 
-fn queue_row(
-    snapshot: &Snapshot,
-    row: usize,
-    index: usize,
-    player: &Player,
-    view: &AppView,
-    cx: &mut Context<AppView>,
-) -> AnyElement {
-    let track = &snapshot.queue[index];
-    let playing = snapshot.at >= 0 && row == snapshot.at as usize;
-    let jump = !playing && !track.unavailable;
-    let player = player.clone();
-    let hover = white(0.08);
-    let cover = match track
-        .album
-        .image_url
-        .as_deref()
-        .filter(|url| !url.is_empty())
-    {
-        Some(url) => crate::lazy::art(
-            format!("queue-{index}"),
-            url,
-            96,
-            crate::lazy::ArtSize::Square(42.),
-            |src| img(src).size_full().rounded(px(7.)).into_any_element(),
-        ),
-        None => div()
-            .size(px(42.))
-            .flex_shrink_0()
-            .rounded(px(7.))
-            .bg(white(0.08))
-            .into_any_element(),
-    };
-    let menu = crate::song_menu::SongMenu::new(track, "", view, cx);
-    h_flex()
-        .id(("np-queue-row", row))
-        .w_full()
-        .h(px(58.))
-        .flex_shrink_0()
-        .px(px(10.))
-        .gap(px(14.))
-        .items_center()
-        .rounded(px(12.))
-        .when(playing, |row| row.bg(white(0.12)))
-        .when(!playing, |row| {
-            row.cursor_pointer().hover(move |row| row.bg(hover))
-        })
-        .when(track.unavailable, |row| row.opacity(0.4))
-        .child(cover)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(14.))
-                        .font_medium()
-                        .text_color(white(1.0))
-                        .child(track.name.clone()),
-                )
-                .child(home::artist_links(
-                    &format!("queue-{row}-credits"),
-                    track,
-                    12.5,
-                    white(0.55),
-                    white(1.0),
-                    false,
-                    view,
-                    cx,
-                )),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .font_features(crate::tabular())
-                .text_color(white(0.4))
-                .child(crate::clock(track.duration)),
-        )
-        .on_click(move |_, _, _| {
-            if jump {
-                player.jump(index);
+    #[test]
+    fn advance_is_monotonic_and_ignores_invalid_steps() {
+        assert_eq!(advance_backdrop_seconds(1.0, 0.0), 1.0);
+        assert_eq!(advance_backdrop_seconds(1.0, -0.5), 1.0);
+        assert_eq!(advance_backdrop_seconds(1.0, f64::NAN), 1.0);
+        assert_eq!(advance_backdrop_seconds(f64::NAN, 0.016), 0.016);
+        assert_eq!(advance_backdrop_seconds(1.0, 0.016), 1.016);
+        // 超长停顿只推进封顶步长，不追赶出一次相位跳变。
+        assert_eq!(
+            advance_backdrop_seconds(1.0, 10.0),
+            1.0 + BACKDROP_CLOCK_MAX_STEP
+        );
+    }
+
+    #[test]
+    fn clock_accumulates_irregular_frame_deltas_without_drift() {
+        let start = Instant::now();
+        let mut clock = BackdropClock::default();
+        // 模拟不均匀帧间隔（含抖动与掉帧），总时长应等于各步之和。
+        let steps_ms = [16u64, 34, 11, 50, 20, 17, 48, 12];
+        clock.tick(start, true); // 首帧只采样，不推进
+        let mut t = start;
+        let mut expected = 0.0f64;
+        for ms in steps_ms {
+            t += Duration::from_millis(ms);
+            let got = clock.tick(t, true);
+            expected += ms as f64 / 1000.0;
+            assert!((got - expected).abs() < 1e-9, "got {got}, expected {expected}");
+            assert!(got >= 0.0);
+        }
+        assert!((clock.seconds_f64() - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn clock_phase_survives_pause_resume_and_engine_sync_ticks() {
+        let start = Instant::now();
+        let mut clock = BackdropClock::default();
+        clock.tick(start, true);
+        let mut t = start;
+        for _ in 0..30 {
+            t += Duration::from_millis(33);
+            clock.tick(t, true);
+        }
+        let paused = clock.seconds_f64();
+        assert!((paused - 0.99).abs() < 1e-9);
+
+        // 暂停期间多次 tick 不推进、不归零；模拟引擎 100ms sync 也不影响。
+        for _ in 0..10 {
+            t += Duration::from_millis(100);
+            assert_eq!(clock.tick(t, false), paused);
+            assert_eq!(clock.seconds_f64(), paused);
+        }
+        // 恢复播放首帧只重新采样，不因暂停时长跳相位。
+        t += Duration::from_millis(300);
+        clock.tick(t, true);
+        assert_eq!(clock.seconds_f64(), paused);
+        // 之后继续平滑推进，与暂停前相位连续。
+        t += Duration::from_millis(33);
+        let resumed = clock.tick(t, true);
+        assert!(resumed > paused && resumed - paused <= 0.034);
+    }
+
+    #[test]
+    fn motion_sample_is_deterministic_for_the_same_time() {
+        for motion in [
+            Motion::Off,
+            Motion::Zoom,
+            Motion::Pan,
+            Motion::Rotate,
+            Motion::ZoomPan,
+            Motion::Random,
+        ] {
+            for easing in [Easing::Linear, Easing::EaseInOut, Easing::EaseOut, Easing::Elastic] {
+                let a = backdrop_motion_sample(motion, 12.3456789, 1.0, easing, 1.0);
+                let b = backdrop_motion_sample(motion, 12.3456789, 1.0, easing, 1.0);
+                assert_eq!(a, b, "same time must give the same transform ({motion:?}/{easing:?})");
             }
-        })
-        .context_menu(menu.open())
+        }
+    }
 
-        .into_any_element()
+    #[test]
+    fn backdrop_wave_is_smooth_bounded_and_seamless() {
+        let dt = 1.0 / 120.0;
+        for easing in [Easing::Linear, Easing::EaseInOut, Easing::EaseOut, Easing::Elastic] {
+            let start = backdrop_wave(0.0, easing);
+            let mut prev = backdrop_wave(dt, easing);
+            let mut prev_slope = prev - start;
+            for i in 2..=120 * 120 {
+                let t = i as f64 * dt;
+                let cur = backdrop_wave(t, easing);
+                assert!(cur.is_finite() && cur.abs() <= 1.0 + 1e-9);
+                let slope = cur - prev;
+                assert!(
+                    (slope - prev_slope).abs() < 2e-4,
+                    "wave acceleration jumped at t={t} ({easing:?}): {prev_slope} -> {slope}"
+                );
+                prev = cur;
+                prev_slope = slope;
+            }
+            let c = backdrop_wave(0.0, easing);
+            let before = backdrop_wave(std::f64::consts::TAU - 1e-6, easing);
+            let after = backdrop_wave(std::f64::consts::TAU + 1e-6, easing);
+            assert!((before - c).abs() < 1e-5 && (after - c).abs() < 1e-5, "{easing:?} period jump");
+            assert_eq!(backdrop_wave(f64::NAN, easing), 0.0);
+        }
+    }
+
+    #[test]
+    fn motion_path_is_smooth_bounded_and_loops_seamlessly() {
+        let dt = 1.0 / 120.0;
+        for motion in [Motion::Zoom, Motion::Pan, Motion::Rotate, Motion::ZoomPan, Motion::Random] {
+            for easing in [Easing::Linear, Easing::EaseInOut, Easing::EaseOut, Easing::Elastic] {
+                let mut prev = backdrop_motion_sample(motion, 0.0, 1.0, easing, 1.0);
+                let first = prev;
+                let mut prev_slope = [0.0f64; 3];
+                let mut max_step = 0.0f64;
+                let mut max_accel = 0.0f64;
+                let mut max_x = 0.0f64;
+                let mut max_y = 0.0f64;
+                let mut max_zoom = 0.0f64;
+                for i in 1..=120 * 120 {
+                    let t = i as f64 * dt;
+                    let cur = backdrop_motion_sample(motion, t, 1.0, easing, 1.0);
+                    let slope = [
+                        cur.zoom_extra as f64 - prev.zoom_extra as f64,
+                        cur.nx as f64 - prev.nx as f64,
+                        cur.ny as f64 - prev.ny as f64,
+                    ];
+                    for idx in 0..3 {
+                        max_step = max_step.max(slope[idx].abs());
+                        if i > 1 {
+                            max_accel = max_accel.max((slope[idx] - prev_slope[idx]).abs());
+                        }
+                    }
+                    max_x = max_x.max((cur.nx as f64 - first.nx as f64).abs());
+                    max_y = max_y.max((cur.ny as f64 - first.ny as f64).abs());
+                    max_zoom = max_zoom.max((cur.zoom_extra as f64 - first.zoom_extra as f64).abs());
+                    assert!(cur.zoom_extra.is_finite() && cur.nx.is_finite() && cur.ny.is_finite());
+                    assert!(cur.nx.abs() <= 0.92 && cur.ny.abs() <= 0.92);
+                    prev = cur;
+                    prev_slope = slope;
+                }
+                assert!(max_step < 0.01, "{motion:?}/{easing:?} frame step too large: {max_step}");
+                assert!(max_accel < 1e-4, "{motion:?}/{easing:?} velocity jumped: {max_accel}");
+                if motion == Motion::Zoom {
+                    assert_eq!(prev.nx, 0.0);
+                    assert_eq!(prev.ny, 0.0);
+                    assert!(max_zoom > 0.1, "{easing:?} zoom too small");
+                } else {
+                    assert!(max_x > 0.5 && max_y > 0.3, "{motion:?}/{easing:?} orbit too small");
+                }
+            }
+        }
+        let p0 = backdrop_motion_sample(Motion::Pan, 0.0, 1.0, Easing::EaseInOut, 1.0);
+        let p1 = backdrop_motion_sample(Motion::Pan, 40.0, 1.0, Easing::EaseInOut, 1.0);
+        assert!((p0.nx - p1.nx).abs() < 1e-5 && (p0.ny - p1.ny).abs() < 1e-5);
+        let mut quadrants = [false; 4];
+        for step in 0..40 {
+            let s = backdrop_motion_sample(Motion::Pan, step as f64, 1.0, Easing::Linear, 1.0);
+            let q = match (s.nx >= 0.0, s.ny >= 0.0) {
+                (true, true) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+                (true, false) => 3,
+            };
+            quadrants[q] = true;
+        }
+        assert!(quadrants.iter().all(|&seen| seen), "Pan must sweep all 360 degrees");
+        let off = backdrop_motion_sample(Motion::Off, 42.0, 1.0, Easing::Elastic, 1.0);
+        assert_eq!(off, super::BackdropMotionSample { zoom_extra: 0.0, nx: 0.0, ny: 0.0 });
+        assert_eq!(
+            backdrop_motion_sample(Motion::Random, 3.0, 1.0, Easing::EaseInOut, 1.0),
+            backdrop_motion_sample(Motion::ZoomPan, 3.0, 1.0, Easing::EaseInOut, 1.0)
+        );
+    }
+    #[test]
+    fn clock_trajectory_is_frame_rate_independent() {
+        // Simulate 60/120/240 Hz ticks over the same wall-clock duration and
+        // compare both the accumulated time and the sampled transform.
+        let start = Instant::now();
+        let total_ms = 5000u64;
+        let motion = Motion::ZoomPan;
+        let easing = Easing::EaseInOut;
+        let mut finals = Vec::new();
+        for hz in [60u64, 120, 240] {
+            let step = Duration::from_micros(1_000_000 / hz);
+            let mut clock = BackdropClock::default();
+            let mut now = start;
+            clock.tick(now, true);
+            let end = start + Duration::from_millis(total_ms);
+            while now < end {
+                now = (now + step).min(end);
+                clock.tick(now, true);
+            }
+            let t = clock.seconds_f64();
+            assert!((t - total_ms as f64 / 1000.0).abs() < 1e-6, "{hz} Hz time drifted: {t}");
+            finals.push((t, backdrop_motion_sample(motion, t, 1.0, easing, 1.0)));
+        }
+        for pair in finals.windows(2) {
+            assert!((pair[0].0 - pair[1].0).abs() < 1e-6);
+            assert!((pair[0].1.zoom_extra - pair[1].1.zoom_extra).abs() < 1e-5);
+            assert!((pair[0].1.nx - pair[1].1.nx).abs() < 1e-5);
+            assert!((pair[0].1.ny - pair[1].1.ny).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn motion_moves_visibly_every_frame_without_a_frozen_ease_in() {
+        let motion = Motion::ZoomPan;
+        let easing = Easing::EaseInOut;
+        let mut prev = backdrop_motion_sample(motion, 0.0, 1.0, easing, 1.0);
+        let mut first_step = 0.0f64;
+        for frame in 1..=30 * 15 {
+            let t = frame as f64 / 30.0;
+            let cur = backdrop_motion_sample(motion, t, 1.0, easing, 1.0);
+            let dx = cur.nx as f64 - prev.nx as f64;
+            let dy = cur.ny as f64 - prev.ny as f64;
+            let dz = cur.zoom_extra as f64 - prev.zoom_extra as f64;
+            let planar = (dx * dx + dy * dy).sqrt();
+            assert!(planar > 0.001, "frozen orbit frame at t={t}: {planar}");
+            assert!(planar < 0.01, "orbit frame jumped at t={t}: {planar}");
+            assert!(dz.abs() < 0.005, "zoom frame jumped at t={t}: {dz}");
+            if frame == 1 {
+                first_step = planar;
+            }
+            prev = cur;
+        }
+        assert!(first_step > 0.001, "motion does not start on the first frame");
+        let after_half = backdrop_motion_sample(motion, 0.5, 1.0, easing, 1.0);
+        let start = backdrop_motion_sample(motion, 0.0, 1.0, easing, 1.0);
+        let half_move = ((after_half.nx - start.nx).powi(2) + (after_half.ny - start.ny).powi(2)).sqrt();
+        assert!(half_move > 0.02, "first half second barely moves: {half_move}");
+        let at_9 = backdrop_motion_sample(motion, 9.0, 1.0, easing, 1.0);
+        let at_10 = backdrop_motion_sample(motion, 10.0, 1.0, easing, 1.0);
+        let late = ((at_10.nx - at_9.nx).powi(2) + (at_10.ny - at_9.ny).powi(2)).sqrt();
+        assert!(late > 0.02, "motion stalled after 9 s: {late}");
+    }
+    #[test]
+    fn fog_drift_is_one_way_with_constant_size_and_clean_wrap() {
+        for index in 0..7 {
+            let period = [22.0, 26.0, 20.0, 29.0, 24.0, 31.0, 25.0][index] as f64;
+            let offset = [0.0, 0.33, 0.61, 0.17, 0.72, 0.48, 0.88][index] as f64;
+            // Find the start of the current cycle (u = 0) and sample 20 s
+            // forward (all periods are > 20 s so we stay inside one cycle).
+            // Add one full period so `cycle - epsilon` stays at a positive
+            // time for the zero-offset cloud.
+            let cycle = ((1.0 - offset).rem_euclid(1.0) + 1.0) * period;
+            let span_seconds = (period - 1.0).round() as usize;
+            let frames = 120 * span_seconds;
+            let mut prev_x = -1.0f32;
+            let mut prev_y = 2.0f32;
+            let mut prev_radius = -1.0f32;
+            for frame in 0..=frames {
+                let t = cycle + frame as f64 / 120.0;
+                let a = fog_blob_sample(index, t);
+                let b = fog_blob_sample(index, t);
+                assert_eq!(a, b, "fog must be deterministic");
+                if frame > 0 {
+                    assert!(a.x >= prev_x - 1e-6, "fog {} must drift one way in x", index);
+                    assert!(a.y <= prev_y + 1e-6, "fog {} must drift only upward", index);
+                }
+                if frame == 0 {
+                    assert!(a.opacity < 1e-5, "fog must fade in from zero opacity");
+                }
+                assert_eq!(a.radius_w, prev_radius.max(a.radius_w));
+                if prev_radius >= 0.0 {
+                    assert_eq!(a.radius_w, prev_radius, "fog radius must stay constant");
+                }
+                prev_radius = a.radius_w;
+                prev_x = a.x;
+                prev_y = a.y;
+            }
+            // At the wrap point the opacity envelope is zero on both sides, so
+            // the jump back to the bottom is invisible and never flashes.
+            let u0 = fog_blob_sample(index, cycle);
+            let just_before = fog_blob_sample(index, cycle - 1.0 / 240.0);
+            let just_after = fog_blob_sample(index, cycle + 1.0 / 240.0);
+            assert!(u0.opacity < 1e-6);
+            assert!(just_before.opacity < 0.005);
+            assert!(just_after.opacity < 0.005);
+            assert!(u0.y > just_before.y, "cloud should rise before wrapping");
+        }
+    }
 }
-

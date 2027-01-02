@@ -3783,7 +3783,6 @@ dependencies = [
  "jiyin-platform",
  "jiyin-player",
  "jiyin-plugin",
- "jiyin-speech",
  "jiyin-ui",
  "raw-window-handle",
  "winresource",

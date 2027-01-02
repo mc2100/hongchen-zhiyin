@@ -388,7 +388,6 @@ fn listing_card(
     };
     let url = listing.url.clone();
     let label = i18n::install_plugin(lang, &name);
-    let repo = listing.repo.clone();
     let action = if installed {
         h_flex()
             .gap(px(4.))

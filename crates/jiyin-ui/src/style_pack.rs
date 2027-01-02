@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 /// 默认在线索引地址：随项目仓库发布的 `style-packs/` 目录（含 `index.json`
 /// 与各 `.jpack` 文件）。可在设置里改成本地镜像或自建社区地址。
@@ -45,6 +46,7 @@ pub const CATALOG: &[PackInfo] = &[
     PackInfo { id: "stage-folia", name_en: "Stage · Folia Live Show", name_zh: "舞台 · Folia 演出", kind: "stage", version: "1.0.0", author: "红尘之音", desc_en: "Heavy live stage backdrop and lyric effects (Folia).", desc_zh: "重型舞台背景与歌词演出效果（Folia）。" },
 ];
 
+#[allow(dead_code)] // 目录按 id 查询元信息，供插件卡片详情复用
 pub fn info(id: &str) -> Option<&'static PackInfo> {
     CATALOG.iter().find(|p| p.id == id)
 }
@@ -219,6 +221,7 @@ pub fn is_installed(id: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[allow(dead_code)] // 已安装目录 id 列表，供已安装管理列表复用
 pub fn installed_ids() -> Vec<&'static str> {
     CATALOG
         .iter()
@@ -244,6 +247,7 @@ pub fn has_local(id: &str) -> bool {
 }
 
 /// 本地统一目录的显示路径（用于插件页提示）。
+#[allow(dead_code)] // 插件页存储位置提示，供设置/插件页复用
 pub fn local_dir_display() -> String {
     local_dirs()
         .into_iter()
@@ -474,6 +478,7 @@ pub fn install_local(id: &str) -> Result<(), String> {
 }
 
 /// 从任意本地文件导入插件包，返回其 id。
+#[allow(dead_code)] // 从文件导入安装，待“从文件安装”入口接入
 pub fn install_file(path: &Path) -> Result<String, String> {
     let id = read_pack_id(path)?;
     if id == "stage-folia" || is_component_archive(path) {
@@ -648,6 +653,97 @@ fn default_github_index_url() -> String {
     "https://raw.githubusercontent.com/mc2100/hongchen-zhiyin/HEAD/style-packs/index.json".to_string()
 }
 
+/// Peel a mirror proxy prefix off a URL, recovering the nested original address.
+/// Pure string parsing; never touches the network.
+///
+/// Mirrors commonly wrap GitHub as `<mirror>/<original>` (e.g.
+/// `https://gh-proxy.org/https://github.com/owner/repo/raw/main/x.jpack`), or
+/// omit the prefix scheme (`gh-proxy.org/https://...`). If the trimmed string
+/// itself starts with an http/https scheme, the nested original is the second
+/// scheme occurrence; otherwise the first scheme occurrence is the nested one.
+/// Anything that does not resolve to an http/https address returns `None`.
+fn underlying_url(url: &str) -> Option<&str> {
+    let s = url.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if jiyin_net::is_github_url(s) {
+        return Some(s);
+    }
+    let starts_scheme = (s.len() >= 8 && s[..8].eq_ignore_ascii_case("https://"))
+        || (s.len() >= 7 && s[..7].eq_ignore_ascii_case("http://"));
+    let lower = s.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut occ: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i + 7 <= bytes.len() {
+        if i + 8 <= bytes.len() && &bytes[i..i + 8] == b"https://" {
+            occ.push(i);
+            i += 8;
+        } else if &bytes[i..i + 7] == b"http://" {
+            occ.push(i);
+            i += 7;
+        } else {
+            i += 1;
+        }
+    }
+    if occ.is_empty() {
+        return None;
+    }
+    let idx = if starts_scheme { *occ.get(1)? } else { occ[0] };
+    // The prefix before the nested scheme must be an origin/path proxy head,
+    // not a query/fragment that merely mentions another URL.
+    let scheme_len = if s.len() >= 8 && s[..8].eq_ignore_ascii_case("https://") { 8 } else { 7 };
+    let head = if starts_scheme { &s[scheme_len..idx] } else { &s[..idx] };
+    if head.contains('?') || head.contains('#') {
+        return None;
+    }
+    let nested = &s[idx..];
+    let looks_http = nested.len() >= 8 && nested[..8].eq_ignore_ascii_case("https://")
+        || nested.len() >= 7 && nested[..7].eq_ignore_ascii_case("http://");
+    if looks_http { Some(nested) } else { None }
+}
+
+/// The nested original address when the resource (possibly wrapped in a mirror
+/// proxy prefix) ultimately points at a GitHub-owned host; otherwise `None`.
+pub(crate) fn underlying_github_url(url: &str) -> Option<&str> {
+    underlying_url(url).filter(|nested| jiyin_net::is_github_url(nested))
+}
+
+/// Whether the resource (possibly wrapped in a mirror proxy prefix) ultimately
+/// points at a GitHub-owned host. The tight `is_github_url` only sees the outer
+/// mirror host, so proxy-wrapped GitHub links would otherwise fall back to a
+/// plain direct GET and lose the mirror race/fallback channel.
+pub(crate) fn is_github_resource(url: &str) -> bool {
+    underlying_github_url(url).is_some()
+}
+
+/// Fetch a catalog/text resource through the channel matching its real target.
+///
+/// - Plain GitHub URL: shared GitHub channel (mirror race + direct fallback).
+/// - Mirror-prefixed GitHub URL: keep the configured mirror first, then retry
+///   the underlying raw address through the shared GitHub channel. The net
+///   layer's `github_download_urls` never adds another mirror prefix to an
+///   already-prefixed URL (its strict check rejects the outer mirror host), so
+///   no double-prefixing can occur.
+/// - Everything else: plain direct GET.
+pub(crate) fn fetch_text_channel(
+    url: &str,
+    timeout: Duration,
+    max_bytes: u64,
+) -> Result<String, jiyin_net::NetError> {
+    if jiyin_net::is_github_url(url) {
+        return jiyin_net::get_github_text(url, timeout, max_bytes);
+    }
+    if let Some(nested) = underlying_github_url(url) {
+        match jiyin_net::get_text(url, timeout, max_bytes) {
+            Ok(text) => return Ok(text),
+            Err(_) => return jiyin_net::get_github_text(nested, timeout, max_bytes),
+        }
+    }
+    jiyin_net::get_text(url, timeout, max_bytes)
+}
+
 /// 美化插件索引（在线列表）里的一项。
 #[derive(Clone, Debug)]
 pub struct RemotePack {
@@ -743,13 +839,7 @@ pub fn fetch_indices(sources: &[String]) -> (Vec<(RemotePack, String)>, Vec<Stri
 pub fn fetch_index(source: &str) -> Result<Vec<RemotePack>, String> {
     let url = index_url(source);
     let timeout = std::time::Duration::from_secs(15);
-    let fetch = |target: &str| {
-        if jiyin_net::is_github_url(target) {
-            jiyin_net::get_github_text(target, timeout, 4 << 20)
-        } else {
-            jiyin_net::get_text(target, timeout, 4 << 20)
-        }
-    };
+    let fetch = |target: &str| fetch_text_channel(target, timeout, 4 << 20);
     let mut fetched = fetch(&url);
     if fetched.is_err() && uses_default_source(source) {
         fetched = fetch(&default_github_index_url());
@@ -796,7 +886,48 @@ mod tests {
         let mut seen = HashSet::new();
         for p in CATALOG {
             assert!(seen.insert(p.id), "duplicate {}", p.id);
-            assert!(p.id.chars().all(|c| c.is_ascii_lowercase() || c == '-'));
+            assert!(p
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
         }
+    }
+
+    #[test]
+    fn github_resource_recognizes_plain_and_proxy_wrapped() {
+        assert!(is_github_resource("https://github.com/owner/repo/raw/main/x.jpack"));
+        assert!(is_github_resource("https://raw.githubusercontent.com/owner/repo/main/x"));
+        assert!(is_github_resource("https://gh-proxy.org/https://github.com/a/b/raw/main/x.jpack"));
+        assert!(is_github_resource("https://mirror.example/https://raw.githubusercontent.com/a/b/main/x"));
+        assert!(is_github_resource("gh-proxy.org/https://github.com/a/b/raw/main/x.jpack"));
+        assert!(is_github_resource("https://gh-proxy.com//https://gist.githubusercontent.com/a/b/main/x"));
+        assert!(is_github_resource("HTTPS://gh-proxy.org/HTTPS://github.com/a/b/raw/main/x.jpack"));
+    }
+
+    #[test]
+    fn github_resource_rejects_disguised_and_non_github() {
+        assert!(!is_github_resource("https://evil.example/github.com/x"));
+        assert!(!is_github_resource("https://example.com/a.zip"));
+        assert!(!is_github_resource("ftp://github.com/x"));
+        assert!(!is_github_resource(""));
+        assert!(!is_github_resource("not a url"));
+        assert!(!is_github_resource("https://github.com.evil.com/"));
+        assert!(!is_github_resource("https://evil-githubusercontent.com/"));
+        assert!(!is_github_resource("https://github.com@evil.com/"));
+        assert!(!is_github_resource("https://example.com/?next=https://github.com/x"));
+    }
+
+    #[test]
+    fn underlying_github_url_peels_proxy_prefix() {
+        assert_eq!(
+            underlying_github_url("https://gh-proxy.org/https://github.com/a/b/raw/main/x.jpack"),
+            Some("https://github.com/a/b/raw/main/x.jpack")
+        );
+        assert_eq!(
+            underlying_github_url("https://mirror.example/https://raw.githubusercontent.com/a/b/main/x"),
+            Some("https://raw.githubusercontent.com/a/b/main/x")
+        );
+        assert_eq!(underlying_github_url("https://example.com/a.zip"), None);
+        assert_eq!(underlying_github_url("https://evil.example/github.com/x"), None);
     }
 }

@@ -4,7 +4,6 @@
 //! plays, smoothed between frames: rising fast, falling slowly, and resting
 //! low when nothing is measured.
 
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::*;
 use gpui_kit::*;

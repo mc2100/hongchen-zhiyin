@@ -3,12 +3,14 @@
 //! `ui_main.go`, `ui_pages.go`, `ui_browse.go`, `ui_album.go`, `ui_artist.go`,
 //! `ui_podcast.go` and `ui_search.go` keep them.
 
+use crate::disk_writer;
 use crate::{PageData, Route};
 use jiyin_core::{Playlist, Track};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long the listener's playlists and liked songs, and a page the source
@@ -45,6 +47,10 @@ pub(crate) struct CachedPage {
     day: i64,
     refreshing: bool,
     rev: u64,
+    /// Monotonic LRU stamp: the most recently used page carries the largest
+    /// value. `Cell` keeps the `&self` get() able to refresh it; the cache
+    /// lives on the single UI thread.
+    last_access: Cell<u64>,
 }
 
 /// How long a page of `route` stays as it is before it is asked for anew, or
@@ -69,14 +75,38 @@ pub(crate) fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// The local (UTC+8) calendar day number for `secs`, used to keep daily
-/// pages for one day and expire them at the next.
+/// The local calendar day number for `secs`, used to keep daily
+/// pages for one day and expire them at the next. The day is read in the
+/// listener's own timezone, not a fixed offset.
 pub(crate) fn day_of(secs: u64) -> i64 {
-    ((secs as i64) + 8 * 3600).div_euclid(86400)
+    let offset = local_offset_days();
+    ((secs as i64) + offset * 86400).div_euclid(86400)
 }
 
 pub(crate) fn today() -> i64 {
-    day_of(now_secs())
+    let now = jiyin_platform::local_time();
+    days_from_civil(now.year as i64, now.month, now.day)
+}
+
+/// Whole-day difference between the local calendar date and the UTC date:
+/// the local zone's offset from UTC rounded to whole days. Computed once and
+/// cached, since the zone's whole-day offset only changes at a DST switch; a
+/// ±1 day edge error around that instant is acceptable.
+fn local_offset_days() -> i64 {
+    static OFFSET: OnceLock<i64> = OnceLock::new();
+    *OFFSET.get_or_init(|| today() - (now_secs() as i64).div_euclid(86400))
+}
+
+/// Howard Hinnant's civil date to days since 1970-01-01.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let m = m as i64;
+    let d = d as i64;
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (d - 1);
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// Whether a page of `route` kept on `day` at `saved` seconds is too old to
@@ -101,18 +131,67 @@ struct DiskPage {
     data: PageData,
 }
 
-static DISK_DIR: OnceLock<PathBuf> = OnceLock::new();
+static DISK_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Pages whose background disk read has finished and are waiting to be picked
+/// up on the UI thread; the read ran off the UI thread on the IO pool.
+static DISK_READY: OnceLock<Mutex<HashMap<PageKey, ReadyPage>>> = OnceLock::new();
+/// Pages whose background disk read is already on its way, so a second call
+/// does not kick off a duplicate read.
+static DISK_INFLIGHT: OnceLock<Mutex<HashSet<PageKey>>> = OnceLock::new();
+
+struct ReadyPage {
+    data: PageData,
+    day: i64,
+    saved: u64,
+}
+
+/// Per-key generation, bumped when a page is removed/evicted, so an in-flight
+/// background read that finishes afterwards can tell its result is stale and
+/// discard it instead of resurrecting a deleted page.
+static DISK_GEN: OnceLock<Mutex<HashMap<PageKey, u64>>> = OnceLock::new();
+
+fn generation(key: &PageKey) -> u64 {
+    DISK_GEN
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(key)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn bump_generation(key: &PageKey) {
+    let map = DISK_GEN.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = map.lock().unwrap();
+    let next = map.get(key).copied().unwrap_or(0) + 1;
+    map.insert(key.clone(), next);
+}
+
+fn bump_source_generation(source: &str) {
+    let map = DISK_GEN.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = map.lock().unwrap();
+    let keys: Vec<PageKey> = map
+        .keys()
+        .filter(|key| key.source == source)
+        .cloned()
+        .collect();
+    for key in keys {
+        let next = map.get(&key).copied().unwrap_or(0) + 1;
+        map.insert(key, next);
+    }
+}
 
 /// Sets the folder pages are kept in across runs and drops files that have
 /// outlived their kind's lifetime.
 pub(crate) fn init_disk(dir: PathBuf) {
     let _ = std::fs::create_dir_all(&dir);
-    let _ = DISK_DIR.set(dir.clone());
+    *DISK_DIR.lock().unwrap() = Some(dir.clone());
     cleanup_disk(&dir);
 }
 
-fn disk_dir() -> Option<&'static Path> {
-    DISK_DIR.get().map(PathBuf::as_path)
+fn disk_dir() -> Option<PathBuf> {
+    DISK_DIR.lock().unwrap().clone()
 }
 
 fn fnv(text: &str) -> u64 {
@@ -176,19 +255,26 @@ fn cleanup_disk(dir: &Path) {
 #[derive(Default)]
 pub(crate) struct PageCache {
     pages: HashMap<PageKey, CachedPage>,
-    /// Keys in the order they were put, oldest first, for trimming.
-    order: Vec<PageKey>,
+    /// Monotonic clock feeding each page's `last_access` LRU stamp.
+    access_clock: Cell<u64>,
 }
 
 impl PageCache {
     pub(crate) fn get(&self, key: &PageKey) -> Option<&PageData> {
-        self.pages.get(key).map(|page| &page.data)
+        let page = self.pages.get(key)?;
+        // A hit refreshes the LRU stamp only; the freshness timer `at` is
+        // untouched, so a read does not push a playlist's 30s freshness out.
+        self.access_clock.set(self.access_clock.get() + 1);
+        page.last_access.set(self.access_clock.get());
+        Some(&page.data)
     }
 
+    #[allow(dead_code)] // 缓存 introspection 访问器，供页面状态查询复用
     pub(crate) fn contains(&self, key: &PageKey) -> bool {
         self.pages.contains_key(key)
     }
 
+    #[allow(dead_code)] // 缓存 introspection 访问器，供页面状态查询复用
     pub(crate) fn len(&self) -> usize {
         self.pages.len()
     }
@@ -197,19 +283,25 @@ impl PageCache {
     /// window is minimized, keeping that page and the two most recent ones.
     /// The rest stay on disk and come back when opened again.
     pub(crate) fn shrink_memory(&mut self, current: &PageKey) {
+        let mut recent: Vec<(u64, PageKey)> = self
+            .pages
+            .iter()
+            .map(|(key, page)| (page.last_access.get(), key.clone()))
+            .collect();
+        recent.sort_by_key(|(access, _)| std::cmp::Reverse(*access));
         let mut keep: HashSet<PageKey> = HashSet::new();
         keep.insert(current.clone());
-        for key in self.order.iter().rev() {
+        for (_, key) in recent {
             if keep.len() >= 3 {
                 break;
             }
-            keep.insert(key.clone());
+            keep.insert(key);
         }
         self.pages.retain(|key, _| keep.contains(key));
-        self.order.retain(|key| keep.contains(key));
     }
 
     /// Whether a refresh of `key` is already on its way.
+    #[allow(dead_code)] // 缓存 introspection 访问器，供页面状态查询复用
     pub(crate) fn is_refreshing(&self, key: &PageKey) -> bool {
         self.pages
             .get(key)
@@ -249,6 +341,8 @@ impl PageCache {
             .get(&key)
             .map(|page| page.rev + 1)
             .unwrap_or(1);
+        self.access_clock.set(self.access_clock.get() + 1);
+        let last_access = self.access_clock.get();
         self.pages.insert(
             key.clone(),
             CachedPage {
@@ -257,34 +351,79 @@ impl PageCache {
                 day,
                 refreshing: false,
                 rev,
+                last_access: Cell::new(last_access),
             },
         );
-        self.order.retain(|kept| kept != &key);
-        self.order.push(key.clone());
         self.trim(&key);
     }
 
     /// Reads a page kept from an earlier run, if it is still fresh for its
-    /// kind, and keeps it in memory from now on. This is what makes home and
-    /// daily picks open at once for the rest of the day without downloading,
-    /// and refreshes them once the day turns.
+    /// kind, and keeps it in memory from now on. The file read and JSON parse
+    /// run off the UI thread on the IO pool; a call before the read lands
+    /// answers `None`, and the finished page is picked up by a later call once
+    /// the background read has landed.
     pub(crate) fn disk_get(&mut self, key: &PageKey, now: Instant) -> Option<PageData> {
-        let path = page_file(key)?;
-        let text = std::fs::read_to_string(&path).ok()?;
-        let disk: DiskPage = match serde_json::from_str(&text) {
-            Ok(disk) => disk,
-            Err(_) => {
-                let _ = std::fs::remove_file(&path);
+        // A background read that finished already: take it and keep it in
+        // memory from now on.
+        if let Some(entry) = take_ready(key) {
+            if disk_expired(&key.route, entry.day, entry.saved, now_secs()) {
+                if let Some(path) = page_file(key) {
+                    let _ = std::fs::remove_file(path);
+                }
                 return None;
             }
-        };
-        if disk_expired(&key.route, disk.day, disk.saved, now_secs()) {
-            let _ = std::fs::remove_file(&path);
+            let data = entry.data;
+            self.insert_loaded(key.clone(), data.clone(), now, entry.day);
+            return Some(data);
+        }
+        // A read for this key is already on its way on an IO thread.
+        if inflight_contains(key) {
             return None;
         }
-        let data = disk.data;
-        self.insert_loaded(key.clone(), data.clone(), now, disk.day);
-        Some(data)
+        let Some(path) = page_file(key) else {
+            return None;
+        };
+        mark_inflight(key);
+        // Capture the generation on the submitting thread, before the job
+        // starts: a queued job that begins after a remove must still see
+        // the pre-remove baseline and discard its stale result.
+        let captured_gen = generation(key);
+        let key = key.clone();
+        disk_writer::spawn_io(move || {
+            // RAII guard drops the inflight marker on every exit path,
+            // including a panic inside this job, so the key is never stuck
+            // marked in-flight forever.
+            let _guard = InflightGuard { key: key.clone() };
+            let text = std::fs::read_to_string(&path).ok();
+            let disk: Option<DiskPage> =
+                text.and_then(|text| serde_json::from_str(&text).ok());
+            match disk {
+                Some(disk) => {
+                    if disk_expired(&key.route, disk.day, disk.saved, now_secs()) {
+                        let _ = std::fs::remove_file(&path);
+                    } else if generation(&key) != captured_gen {
+                        // Removed/evicted while this read was on its way: drop
+                        // the stale result so a deleted page is not brought
+                        // back from the ready map.
+                    } else {
+                        let ready = ReadyPage {
+                            data: disk.data,
+                            day: disk.day,
+                            saved: disk.saved,
+                        };
+                        DISK_READY
+                            .get_or_init(|| Mutex::new(HashMap::new()))
+                            .lock()
+                            .unwrap()
+                            .insert(key, ready);
+                    }
+                }
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        });
+        None
     }
 
     /// Keeps a change the app made to `key`'s page, so a refresh asked before
@@ -294,6 +433,8 @@ impl PageCache {
         if let Some(page) = self.pages.get_mut(key) {
             page.data = data;
             page.rev += 1;
+            self.access_clock.set(self.access_clock.get() + 1);
+            page.last_access.set(self.access_clock.get());
             day = Some(page.day);
         }
         if let Some(day) = day {
@@ -337,6 +478,8 @@ impl PageCache {
         page.at = now;
         page.day = today();
         page.rev += 1;
+        self.access_clock.set(self.access_clock.get() + 1);
+        page.last_access.set(self.access_clock.get());
         let day = page.day;
         let data = page.data.clone();
         self.trim(key);
@@ -347,7 +490,8 @@ impl PageCache {
     /// Drops the page of `key`.
     pub(crate) fn remove(&mut self, key: &PageKey) {
         self.pages.remove(key);
-        self.order.retain(|kept| kept != key);
+        evict_ready(key);
+        bump_generation(key);
         if let Some(path) = page_file(key) {
             let _ = std::fs::remove_file(path);
         }
@@ -356,7 +500,10 @@ impl PageCache {
     /// Drops every page a source answered, as `forget` in `sources.go` does.
     pub(crate) fn remove_source(&mut self, source: &str) {
         self.pages.retain(|key, _| key.source != source);
-        self.order.retain(|key| key.source != source);
+        if let Some(ready) = DISK_READY.get() {
+            ready.lock().unwrap().retain(|key, _| key.source != source);
+        }
+        bump_source_generation(source);
         if let Some(dir) = disk_dir() {
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
@@ -377,34 +524,38 @@ impl PageCache {
     }
 
     /// Caps the pages of `keep`'s kind to what they may take, keeping `keep`
-    /// itself, as `trimCache` in `sources.go` caps its maps.
+    /// itself, as `trimCache` in `sources.go` caps its maps. The LRU stamp
+    /// decides who goes: the least recently used of the kind is dropped first.
     fn trim(&mut self, keep: &PageKey) {
         let limit = if matches!(keep.route, Route::Search { .. }) {
             SEARCHES_LIMIT
         } else {
             PAGES_LIMIT
         };
-        let mut count = self
+        let mut stale: Vec<(u64, PageKey)> = self
             .pages
-            .keys()
-            .filter(|key| same_kind(&key.route, &keep.route))
-            .count();
-        while count > limit {
-            let Some(at) = self.order.iter().position(|key| {
-                key != keep && same_kind(&key.route, &keep.route)
-            }) else {
+            .iter()
+            .filter(|(key, _)| same_kind(&key.route, &keep.route))
+            .map(|(key, page)| (page.last_access.get(), key.clone()))
+            .collect();
+        stale.sort_by_key(|(access, _)| *access);
+        let mut remove = stale.len().saturating_sub(limit);
+        for (_, key) in stale {
+            if remove == 0 {
                 break;
-            };
-            let gone = self.order.remove(at);
-            self.pages.remove(&gone);
-            count -= 1;
+            }
+            if &key == keep {
+                continue;
+            }
+            self.pages.remove(&key);
+            remove -= 1;
         }
     }
 }
 
 /// Writes a page to the disk cache without holding the UI thread: the write
-/// runs on its own small thread and lands through a rename so a half-written
-/// file is never read.
+/// runs on the shared background writer thread and lands through a rename so a
+/// half-written file is never read. Repeated writes to the same file coalesce.
 fn persist(key: &PageKey, data: &PageData, day: i64) {
     let Some(path) = page_file(key) else {
         return;
@@ -416,22 +567,57 @@ fn persist(key: &PageKey, data: &PageData, day: i64) {
         saved: now_secs(),
         data: data.clone(),
     };
-    let Ok(text) = serde_json::to_string(&disk) else {
+    let Ok(bytes) = serde_json::to_vec(&disk) else {
         return;
     };
-    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let serial = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("tmp-{}-{serial}", std::process::id()));
-    std::thread::spawn(move || {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::write(&tmp, text).is_ok() {
-            if std::fs::rename(&tmp, &path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
-    });
+    disk_writer::submit(path.to_string_lossy().into_owned(), path, bytes);
+}
+
+/// Takes the finished background read for `key` out of the ready map, if any.
+fn take_ready(key: &PageKey) -> Option<ReadyPage> {
+    DISK_READY.get()?.lock().unwrap().remove(key)
+}
+
+/// Whether a background read for `key` is already on its way.
+fn inflight_contains(key: &PageKey) -> bool {
+    DISK_INFLIGHT
+        .get()
+        .map(|set| set.lock().unwrap().contains(key))
+        .unwrap_or(false)
+}
+
+fn mark_inflight(key: &PageKey) {
+    DISK_INFLIGHT
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap()
+        .insert(key.clone());
+}
+
+fn leave_inflight(key: &PageKey) {
+    if let Some(set) = DISK_INFLIGHT.get() {
+        set.lock().unwrap().remove(key);
+    }
+}
+
+/// RAII marker that removes its key from the in-flight set when dropped, so a
+/// panicked or early-returning IO job cannot leave the key stuck in-flight.
+struct InflightGuard {
+    key: PageKey,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        leave_inflight(&self.key);
+    }
+}
+
+/// Drops any finished background read and in-flight read for `key`.
+fn evict_ready(key: &PageKey) {
+    if let Some(ready) = DISK_READY.get() {
+        ready.lock().unwrap().remove(key);
+    }
+    leave_inflight(key);
 }
 
 /// Whether two routes show a page of the same kind, so they share a cap.
@@ -474,6 +660,7 @@ impl ListsCache {
         self.lists.get(source)
     }
 
+    #[allow(dead_code)] // 缓存 introspection 访问器，供页面状态查询复用
     pub(crate) fn contains(&self, source: &str) -> bool {
         self.lists.contains_key(source)
     }
@@ -584,6 +771,52 @@ mod tests {
         assert!(disk_expired(&Route::Home, day, noon, noon + 24 * 3600));
         assert!(!disk_expired(&Route::Browse("daily".into()), day, noon, noon + 6 * 3600));
         assert!(disk_expired(&Route::Browse("daily".into()), day, noon + 24 * 3600, noon + 30 * 3600));
+    }
+
+    #[test]
+    fn disk_expiry_follows_the_route_freshness_budget() {
+        let now: u64 = 86_400 * 200;
+        let day = day_of(now);
+        let fresh_day = day;
+        let next_day = day + 1;
+        // (label, route, saved seconds, stored day, expected expired)
+        let cases: [(&str, Route, u64, i64, bool); 16] = [
+            ("home same day", Route::Home, now, fresh_day, false),
+            ("home next day", Route::Home, now, next_day, true),
+            ("browse same day", Route::Browse("daily".into()), now, fresh_day, false),
+            ("browse next day", Route::Browse("daily".into()), now, next_day, true),
+            ("playlist fresh", Route::Playlist("1".into()), now - 12 * 3600, fresh_day, false),
+            ("playlist stale", Route::Playlist("1".into()), now - 25 * 3600, fresh_day, true),
+            ("liked fresh", Route::Liked, now - 12 * 3600, fresh_day, false),
+            ("liked stale", Route::Liked, now - 25 * 3600, fresh_day, true),
+            (
+                "search fresh",
+                Route::Search { query: "q".into(), kind: SearchKind::Tracks },
+                now - 12 * 3600,
+                fresh_day,
+                false,
+            ),
+            (
+                "search stale",
+                Route::Search { query: "q".into(), kind: SearchKind::Tracks },
+                now - 25 * 3600,
+                fresh_day,
+                true,
+            ),
+            ("album fresh", Route::Album("1".into()), now - 6 * 86_400, fresh_day, false),
+            ("album stale", Route::Album("1".into()), now - 8 * 86_400, fresh_day, true),
+            ("artist fresh", Route::Artist("1".into()), now - 6 * 86_400, fresh_day, false),
+            ("show stale", Route::Show("1".into()), now - 8 * 86_400, fresh_day, true),
+            ("saved albums fresh", Route::SavedAlbums, now - 6 * 86_400, fresh_day, false),
+            ("stations stale", Route::Stations, now - 8 * 86_400, fresh_day, true),
+        ];
+        for (label, route, saved, stored_day, want_expired) in cases {
+            assert_eq!(
+                disk_expired(&route, stored_day, saved, now),
+                want_expired,
+                "{label}"
+            );
+        }
     }
 
     #[test]
@@ -783,5 +1016,173 @@ mod tests {
         let (now, gone) = liked_changes(&old, &tracks);
         assert_eq!(now, vec!["3".to_string(), "1".to_string()]);
         assert_eq!(gone, vec!["2".to_string()]);
+    }
+
+    #[test]
+    fn days_from_civil_matches_epoch() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 1, 1), 10_957);
+        assert_eq!(days_from_civil(2026, 12, 31), 20_818);
+    }
+
+    #[test]
+    fn day_of_agrees_with_local_today() {
+        let lt = jiyin_platform::local_time();
+        assert_eq!(today(), days_from_civil(lt.year as i64, lt.month, lt.day));
+        // For the current instant the local day number is `today()` whatever
+        // zone the machine sits in.
+        assert_eq!(day_of(now_secs()), today());
+        // The epoch sits on the other side of the epoch according to the
+        // zone's whole-day offset, with no fixed +8 baked in.
+        let offset = local_offset_days();
+        assert_eq!(day_of(0), (0 + offset * 86_400).div_euclid(86_400));
+    }
+
+    #[test]
+    fn get_refreshes_lru_and_protects_page_from_trim() {
+        let mut cache = PageCache::default();
+        let now = Instant::now();
+        let keys: Vec<PageKey> = (0..PAGES_LIMIT)
+            .map(|i| playlist(&i.to_string()))
+            .collect();
+        for key in &keys {
+            cache.insert(key.clone(), page(&format!("{:?}", key.route)), now);
+        }
+        // The earliest inserted page is still there; a read marks it recent.
+        let oldest = keys[0].clone();
+        assert!(cache.get(&oldest).is_some());
+        // A new page pushes the kind over its cap; the read page survives
+        // while the untouched second-oldest is dropped.
+        let fresh = playlist("24");
+        cache.insert(fresh.clone(), page("fresh"), now);
+        assert!(cache.contains(&oldest));
+        assert!(!cache.contains(&keys[1]));
+        assert!(cache.contains(&fresh));
+        assert_eq!(cache.len(), PAGES_LIMIT);
+    }
+
+    #[test]
+    fn get_does_not_extend_freshness() {
+        let mut cache = PageCache::default();
+        let now = Instant::now();
+        let key = playlist("10");
+        cache.insert(key.clone(), page("通勤"), now);
+        let _ = cache.get(&key);
+        // The read must not push the playlist's 30s stopwatch forward.
+        assert!(cache.is_due(&key, now + LISTS_FRESH + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn shrink_memory_keeps_current_and_two_most_recently_used() {
+        let mut cache = PageCache::default();
+        let now = Instant::now();
+        let keys: Vec<PageKey> = (0..5).map(|i| playlist(&i.to_string())).collect();
+        for key in &keys {
+            cache.insert(key.clone(), page(&format!("{:?}", key.route)), now);
+        }
+        // Re-read the oldest page, so it becomes one of the most recent.
+        let oldest = keys[0].clone();
+        let _ = cache.get(&oldest);
+        let current = keys[4].clone();
+        cache.shrink_memory(&current);
+        // Kept: the current page, the re-read oldest, and the next most
+        // recent; the two middle pages are dropped.
+        assert!(cache.contains(&oldest));
+        assert!(cache.contains(&keys[3]));
+        assert!(cache.contains(&current));
+        assert!(!cache.contains(&keys[1]));
+        assert!(!cache.contains(&keys[2]));
+    }
+
+    fn temp_disk_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "jiyin-page-cache-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp disk dir");
+        dir
+    }
+
+    /// Serializes the tests that touch the on-disk cache, which shares one
+    /// global disk folder and ready map across the process.
+    #[cfg(test)]
+    static DISK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn persist_writes_on_the_background_writer_and_coalesces() {
+        let _guard = DISK_TEST_LOCK.lock().unwrap();
+        let dir = temp_disk_dir("persist");
+        init_disk(dir.clone());
+        let mut cache = PageCache::default();
+        let now = Instant::now();
+        let key = playlist("10");
+        cache.insert(key.clone(), page("one"), now);
+        cache.update(&key, page("two"));
+        assert!(disk_writer::flush_all(Duration::from_secs(2)));
+
+        let path = page_file(&key).expect("page file");
+        let text = std::fs::read_to_string(&path).expect("page persisted");
+        let disk: DiskPage = serde_json::from_str(&text).expect("valid page json");
+        assert_eq!(title(&disk.data), "two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_get_finishes_on_the_io_pool_and_then_lands_in_memory() {
+        let _guard = DISK_TEST_LOCK.lock().unwrap();
+        let dir = temp_disk_dir("diskget");
+        init_disk(dir.clone());
+        let now = Instant::now();
+        let key = PageKey::new("diskget", Route::Playlist("10".to_string()));
+        let mut first = PageCache::default();
+        first.insert(key.clone(), page("background"), now);
+        assert!(disk_writer::flush_all(Duration::from_secs(2)));
+        drop(first);
+
+        let mut cache = PageCache::default();
+        // The first call kicks off the background read; nothing lands yet.
+        assert!(cache.disk_get(&key, Instant::now()).is_none());
+        // Wait for the IO pool job to finish, then the read lands in memory.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut landed = None;
+        while Instant::now() < deadline {
+            if let Some(data) = cache.disk_get(&key, Instant::now()) {
+                landed = Some(data);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let data = landed.expect("background disk read landed");
+        assert_eq!(title(&data), "background");
+        assert!(cache.contains(&key));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removed_page_is_not_resurrected_by_an_inflight_read() {
+        let _guard = DISK_TEST_LOCK.lock().unwrap();
+        let dir = temp_disk_dir("race");
+        init_disk(dir.clone());
+        let now = Instant::now();
+        let key = PageKey::new("race", Route::Playlist("20".to_string()));
+        let mut first = PageCache::default();
+        first.insert(key.clone(), page("stale"), now);
+        assert!(disk_writer::flush_all(Duration::from_secs(2)));
+        drop(first);
+
+        let mut cache = PageCache::default();
+        // Kick off the background read while the page is still on disk.
+        assert!(cache.disk_get(&key, Instant::now()).is_none());
+        // Remove the page before the in-flight read finishes: evicts the
+        // ready entry and bumps the key generation.
+        cache.remove(&key);
+
+        // Wait for the in-flight IO job to have finished.
+        std::thread::sleep(Duration::from_millis(300));
+        // The stale read result must have been discarded on generation
+        // mismatch; disk_get must not bring the deleted page back.
+        assert!(cache.disk_get(&key, Instant::now()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

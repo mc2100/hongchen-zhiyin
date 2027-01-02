@@ -6,7 +6,7 @@ use jiyin_core::{Setting, SettingOption};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What the windows look like: light, dark, or whatever the system says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +378,77 @@ pub enum FloatingBarColorMode {
     /// Static pastel gradient built from the shared colour-flow HSL settings.
     Gradient,
 }
+
+/// 三组浮条的并列标识：进度条 / 音量条 / 律动条。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BarKind {
+    Progress,
+    Volume,
+    Rhythm,
+}
+
+impl BarKind {
+    /// 三组条的固定遍历顺序，供 `sanitize()` 等统一循环使用。
+    pub const ALL: [BarKind; 3] = [BarKind::Progress, BarKind::Volume, BarKind::Rhythm];
+}
+
+/// 进度/音量条与律动条样式枚举的统一包装（两组样式枚举原本各自独立）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarStyle {
+    Bar(FloatingBarStyle),
+    Rhythm(FloatingRhythmStyle),
+}
+
+impl BarStyle {
+    /// 进度/音量条样式；律动条返回 `None`。
+    pub fn bar(&self) -> Option<FloatingBarStyle> {
+        match self {
+            BarStyle::Bar(s) => Some(*s),
+            BarStyle::Rhythm(_) => None,
+        }
+    }
+    /// 律动条样式；进度/音量条返回 `None`。
+    pub fn rhythm(&self) -> Option<FloatingRhythmStyle> {
+        match self {
+            BarStyle::Rhythm(s) => Some(*s),
+            BarStyle::Bar(_) => None,
+        }
+    }
+}
+
+/// 单组浮条的并列配置：样式、粗细、动效、颜色模式、自定义色/渐变脚本、
+/// 轨道底色，以及每风格数值参数、配色覆盖与取色来源。
+///
+/// 视图借用 `FloatingSettings` 内既有的扁平字段；旧 `settings.json` 的键名
+/// 保持不变，反序列化与写回均沿用原有 serde 规则，旧配置无损读入。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarSpec<'a> {
+    pub style: BarStyle,
+    /// 条厚度（律动条为律动条高度），逻辑像素。
+    pub thickness: f32,
+    pub speed: f32,
+    pub intensity: f32,
+    /// 律动条幅度曲线（gamma）；进度/音量条恒为 1.0。
+    pub contrast: f32,
+    pub mode: FloatingBarColorMode,
+    pub custom: &'a str,
+    pub script: &'a str,
+    /// 轨道底色 `(颜色, 不透明度)`；律动条无轨道，恒为 `("", 0.0)`。
+    pub track: (&'a str, f32),
+    pub params: &'a std::collections::BTreeMap<String, f32>,
+    pub colors: &'a std::collections::BTreeMap<String, String>,
+    pub color_source: &'a std::collections::BTreeMap<String, u8>,
+}
+
+/// 可写视图：仅暴露一组浮条可变的参数表 / 配色表 / 取色来源表；标量仍由
+/// `FloatingSettings` 的既有字段持有，经既有入口修改，保持旧 JSON 结构不变。
+#[derive(Debug)]
+pub struct BarSpecMut<'a> {
+    pub params: &'a mut std::collections::BTreeMap<String, f32>,
+    pub colors: &'a mut std::collections::BTreeMap<String, String>,
+    pub color_source: &'a mut std::collections::BTreeMap<String, u8>,
+}
+
 /// Visual treatment of the progress / volume bars. Every style shares the
 /// same real value and hit area; only the drawing changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1458,6 +1529,75 @@ impl Default for FloatingSettings {
 }
 
 impl FloatingSettings {
+    /// 统一读取一组浮条的并列配置（进度条 / 音量条 / 律动条）。
+    pub fn bar_spec(&self, kind: BarKind) -> BarSpec<'_> {
+        match kind {
+            BarKind::Progress => BarSpec {
+                style: BarStyle::Bar(self.bar_style),
+                thickness: self.bar_thickness,
+                speed: self.bar_speed,
+                intensity: self.bar_intensity,
+                contrast: 1.0,
+                mode: self.bar_color_mode,
+                custom: &self.bar_custom_color,
+                script: &self.bar_color_script,
+                track: (&self.bar_track_color, self.bar_track_opacity),
+                params: &self.bar_params,
+                colors: &self.bar_colors,
+                color_source: &self.bar_color_source,
+            },
+            BarKind::Volume => BarSpec {
+                style: BarStyle::Bar(self.volume_style),
+                thickness: self.volume_thickness,
+                speed: self.volume_speed,
+                intensity: self.volume_intensity,
+                contrast: 1.0,
+                mode: self.volume_color_mode,
+                custom: &self.volume_custom_color,
+                script: &self.volume_color_script,
+                track: (&self.volume_track_color, self.volume_track_opacity),
+                params: &self.vol_params,
+                colors: &self.vol_colors,
+                color_source: &self.vol_color_source,
+            },
+            BarKind::Rhythm => BarSpec {
+                style: BarStyle::Rhythm(self.rhythm_style),
+                thickness: self.rhythm_height,
+                speed: self.rhythm_speed,
+                intensity: self.rhythm_intensity,
+                contrast: self.rhythm_contrast,
+                mode: self.rhythm_color_mode,
+                custom: &self.rhythm_custom_color,
+                script: &self.rhythm_color_script,
+                track: ("", 0.0),
+                params: &self.rhythm_params,
+                colors: &self.rhythm_colors,
+                color_source: &self.rhythm_color_source,
+            },
+        }
+    }
+
+    /// 统一取得一组浮条可变的参数表 / 配色表 / 取色来源表。
+    pub fn bar_spec_mut(&mut self, kind: BarKind) -> BarSpecMut<'_> {
+        match kind {
+            BarKind::Progress => BarSpecMut {
+                params: &mut self.bar_params,
+                colors: &mut self.bar_colors,
+                color_source: &mut self.bar_color_source,
+            },
+            BarKind::Volume => BarSpecMut {
+                params: &mut self.vol_params,
+                colors: &mut self.vol_colors,
+                color_source: &mut self.vol_color_source,
+            },
+            BarKind::Rhythm => BarSpecMut {
+                params: &mut self.rhythm_params,
+                colors: &mut self.rhythm_colors,
+                color_source: &mut self.rhythm_color_source,
+            },
+        }
+    }
+
     /// Copies the live colours back into the active colour scheme, so edits
     /// made with the hex / opacity fields are remembered per scheme.
     pub fn sync_active_scheme(&mut self) {
@@ -1695,9 +1835,6 @@ impl FloatingSettings {
                 }
             });
         };
-        sanitize_nums(&mut self.bar_params);
-        sanitize_nums(&mut self.vol_params);
-        sanitize_nums(&mut self.rhythm_params);
         let sanitize_cols = |map: &mut std::collections::BTreeMap<String, String>| {
             map.retain(|k, v| {
                 if v.trim().is_empty() || v.eq_ignore_ascii_case("auto") {
@@ -1707,9 +1844,6 @@ impl FloatingSettings {
                     && normalize_hex_color(v).is_some()
             });
         };
-        sanitize_cols(&mut self.bar_colors);
-        sanitize_cols(&mut self.vol_colors);
-        sanitize_cols(&mut self.rhythm_colors);
         let sanitize_src = |map: &mut std::collections::BTreeMap<String, u8>| {
             let ok = [
                 "solid", "square", "jelly", "wave", "wavem2", "mosaic", "seg", "neon",
@@ -1725,9 +1859,13 @@ impl FloatingSettings {
                 true
             });
         };
-        sanitize_src(&mut self.bar_color_source);
-        sanitize_src(&mut self.vol_color_source);
-        sanitize_src(&mut self.rhythm_color_source);
+        // 三组浮条（进度 / 音量 / 律动）统一走同一条清洗循环。
+        for kind in BarKind::ALL {
+            let spec = self.bar_spec_mut(kind);
+            sanitize_nums(spec.params);
+            sanitize_cols(spec.colors);
+            sanitize_src(spec.color_source);
+        }
         if self.rhythm_height <= 14.0 {
             // Migrate the old slim default to the wider, clearer visualiser.
             self.rhythm_height = 22.0;
@@ -2049,6 +2187,11 @@ pub struct Settings {
     /// into the app until turned back on.
     #[serde(rename = "disabledPlugins", default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_plugins: Vec<String>,
+    /// Whether the self-drawn scrollbar stays painted over every scrollable
+    /// area, instead of showing only while the pointer is over the box or the
+    /// thumb is held. Off by default, as the automatic hidden behavior keeps.
+    #[serde(rename = "alwaysShowScrollbars", default, skip_serializing_if = "is_false")]
+    pub always_show_scrollbar: bool,
     /// Desktop floating lyrics overlay and mounted heavy capabilities.
     #[serde(rename = "floatingLyrics", default)]
     pub floating: FloatingSettings,
@@ -2126,6 +2269,7 @@ impl Default for Settings {
             update_downloads: false,
             updates_checked: None,
             disabled_plugins: Vec::new(),
+            always_show_scrollbar: false,
             floating: FloatingSettings::default(),
             path: None,
         }
@@ -2147,10 +2291,15 @@ fn default_pb_overlay_opacity() -> f32 { 0.35 }
 fn default_pb_speed() -> f32 { 1.0 }
 fn default_pb_clarity() -> u32 { 100 }
 fn default_pb_strength() -> f32 { 1.0 }
+#[allow(dead_code)] // 播放器条外观默认值判定，供设置页“是否默认/重置”展示复用
 fn is_default_pb_blur(v: &f32) -> bool { (*v - 14.0).abs() < 0.01 }
+#[allow(dead_code)] // 播放器条外观默认值判定，供设置页“是否默认/重置”展示复用
 fn is_default_pb_custom(v: &String) -> bool { v == "#000000" }
+#[allow(dead_code)] // 播放器条外观默认值判定，供设置页“是否默认/重置”展示复用
 fn is_default_pb_cover_opacity(v: &f32) -> bool { (*v - 0.42).abs() < 0.01 }
+#[allow(dead_code)] // 播放器条外观默认值判定，供设置页“是否默认/重置”展示复用
 fn is_default_pb_overlay_opacity(v: &f32) -> bool { (*v - 0.35).abs() < 0.01 }
+#[allow(dead_code)] // 播放器条外观默认值判定，供设置页“是否默认/重置”展示复用
 fn is_default_pb_speed(v: &f32) -> bool { (*v - 0.6).abs() < 0.01 }
 
 /// The three weights every font picker offers: light, regular and bold.
@@ -2346,20 +2495,34 @@ impl Settings {
     }
 
     /// Keeps the settings where they were loaded from, whole or not at all.
+    /// The write is debounced (300 ms of silence) and lands on the background
+    /// writer thread through a temp file + rename; call [`Self::flush`] on the
+    /// normal exit path to make sure the last choices are persisted.
     pub fn save(&self) {
+        // Keep the in-memory agents switch in step with the saved choice,
+        // whether or not a path was set for this copy.
+        crate::agents::set_enabled(self.agents);
         let Some(path) = &self.path else {
             return;
         };
-        let Ok(json) = serde_json::to_string_pretty(self) else {
+        let Ok(bytes) = serde_json::to_vec(self) else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let part = path.with_extension("json.part");
-        if std::fs::write(&part, json).is_ok() {
-            let _ = std::fs::rename(&part, path);
-        }
+        crate::disk_writer::submit_debounced(
+            path.to_string_lossy().into_owned(),
+            path.clone(),
+            bytes,
+            Duration::from_millis(300),
+        );
+    }
+
+    /// Flushes every pending background write (including this settings file)
+    /// to disk, waiting at most 350 ms for the writer thread to catch up so
+    /// the app shutdown budget is not stretched. On timeout the pending
+    /// writes are kept in the background writer queue (not dropped) and land
+    /// later; called on the normal exit path so the last choices are flushed.
+    pub(crate) fn flush(&self) {
+        let _ = crate::disk_writer::flush_all(Duration::from_millis(350));
     }
 }
 
@@ -2731,8 +2894,310 @@ mod tests {
         assert!(json.contains(r#""updateChecks":false"#));
         assert!(json.contains(r#""updateDownloads":true"#));
     }
-}
 
+    #[test]
+    fn save_writes_atomically_with_unique_temp_names() {
+        let dir = std::env::temp_dir().join(format!("jiyin-settings-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temporary settings dir");
+
+        let mut settings = Settings::load(&dir);
+        settings.volume = 0.42;
+        settings.agents = true;
+        settings.save();
+        settings.volume = 0.37;
+        settings.save();
+        // The write is debounced and backgrounded: flush before reading back.
+        settings.flush();
+
+        let text = std::fs::read_to_string(dir.join("settings.json")).expect("settings.json written");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&text).expect("saved settings are valid JSON");
+        assert_eq!(parsed["volume"].as_f64(), Some(0.37));
+        assert_eq!(parsed["agents"].as_bool(), Some(true));
+
+        for entry in std::fs::read_dir(&dir).expect("read settings dir") {
+            let name = entry.expect("dir entry").file_name().to_string_lossy().to_string();
+            assert!(
+                !name.ends_with(".part") && !name.ends_with(".tmp"),
+                "leftover temporary file: {name}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_coalesces_repeated_choices_into_the_last_copy() {
+        let dir = std::env::temp_dir().join(format!(
+            "jiyin-settings-coalesce-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temporary settings dir");
+
+        let mut settings = Settings::load(&dir);
+        for i in 0..5u8 {
+            settings.volume = 0.2 + f32::from(i) * 0.05;
+            settings.save();
+        }
+        settings.flush();
+
+        let text = std::fs::read_to_string(dir.join("settings.json")).expect("settings.json written");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&text).expect("saved settings are valid JSON");
+        // The newest choice wins; the earlier debounced copies were merged.
+        assert_eq!(parsed["volume"].as_f64(), Some(0.40));
+        // Compact JSON: no pretty indentation newlines in the file.
+        assert!(!text.contains('\n'));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn always_show_scrollbar_defaults_off_and_round_trips() {
+        // The switch is off until the listener asks for it.
+        assert!(!Settings::default().always_show_scrollbar);
+        // An old settings file with no such key still reads as off.
+        let legacy: Settings = serde_json::from_str(r#"{"volume":0.35}"#).expect("settings");
+        assert!(!legacy.always_show_scrollbar);
+        let legacy: Settings = serde_json::from_str("{}").expect("settings");
+        assert!(!legacy.always_show_scrollbar);
+        // Off stays left out of the compact JSON, as the other omitempty bools do.
+        let json = serde_json::to_string(&Settings::default()).expect("settings");
+        assert!(!json.contains("alwaysShowScrollbars"));
+        // On writes the camelCase key, and reads back as on.
+        let on = Settings {
+            always_show_scrollbar: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&on).expect("settings");
+        assert!(json.contains(r#""alwaysShowScrollbars":true"#));
+        let read: Settings = serde_json::from_str(&json).expect("settings");
+        assert!(read.always_show_scrollbar);
+        // A round trip through the file keeps the choice.
+        let back: Settings =
+            serde_json::from_str(r#"{"alwaysShowScrollbars":true}"#).expect("settings");
+        assert!(back.always_show_scrollbar);
+        let json = serde_json::to_string(&back).expect("settings");
+        assert!(json.contains(r#""alwaysShowScrollbars":true"#));
+    }
+
+    #[test]
+    fn floating_bar_specs_read_legacy_json_and_roundtrip() {
+        // 旧格式 settings.json：进度 / 音量 / 律动三组条沿用旧扁平 camelCase 键。
+        let legacy = r##"{
+            "barStyle":"jelly","barThickness":10.0,"barSpeed":1.5,"barIntensity":1.2,
+            "barColorMode":"custom","barCustomColor":"#112233","barColorScript":"0:#FF0000,1:#0000FF",
+            "barTrackColor":"#FFFFFF","barTrackOpacity":0.4,
+            "barParams":{"jelly.texture":0.7},
+            "barColors":{"jelly.glow":"#AABBCC"},
+            "barColorSource":{"jelly":1},
+            "volumeStyle":"wave","volumeThickness":9.0,"volumeSpeed":0.8,"volumeIntensity":0.9,
+            "volumeColorMode":"script","volumeCustomColor":"#332211","volumeColorScript":"0:#00FF00,1:#0000FF",
+            "volumeTrackColor":"#EEEEEE","volumeTrackOpacity":0.2,
+            "volParams":{"wave.length":3.0},
+            "volColors":{"wave.thumb":"#123456"},
+            "volColorSource":{"wave":1},
+            "rhythmStyle":"bars","rhythmHeight":26.0,"rhythmSpeed":1.1,"rhythmIntensity":1.3,
+            "rhythmContrast":1.4,"rhythmColorMode":"custom",
+            "rhythmCustomColor":"#654321","rhythmColorScript":"0:#FFFFFF,1:#000000",
+            "rhythmParams":{"bars.count":32.0},
+            "rhythmColors":{"bars.glow":"#CCDDEE"},
+            "rhythmColorSource":{"bars":1}
+        }"##;
+        let settings: FloatingSettings =
+            serde_json::from_str(legacy).expect("legacy floating settings");
+
+        let bar = settings.bar_spec(BarKind::Progress);
+        assert_eq!(bar.style.bar(), Some(FloatingBarStyle::Jelly));
+        assert_eq!(bar.thickness, 10.0);
+        assert_eq!(bar.speed, 1.5);
+        assert_eq!(bar.intensity, 1.2);
+        assert_eq!(bar.mode, FloatingBarColorMode::Custom);
+        assert_eq!(bar.custom, "#112233");
+        assert_eq!(bar.script, "0:#FF0000,1:#0000FF");
+        assert_eq!(bar.track, ("#FFFFFF", 0.4));
+        assert_eq!(bar.params.get("jelly.texture"), Some(&0.7));
+        assert_eq!(bar.colors.get("jelly.glow").map(|s| s.as_str()), Some("#AABBCC"));
+        assert_eq!(bar.color_source.get("jelly"), Some(&1));
+
+        let vol = settings.bar_spec(BarKind::Volume);
+        assert_eq!(vol.style.bar(), Some(FloatingBarStyle::Wave));
+        assert_eq!(vol.thickness, 9.0);
+        assert_eq!(vol.speed, 0.8);
+        assert_eq!(vol.intensity, 0.9);
+        assert_eq!(vol.mode, FloatingBarColorMode::Script);
+        assert_eq!(vol.custom, "#332211");
+        assert_eq!(vol.params.get("wave.length"), Some(&3.0));
+        assert_eq!(vol.colors.get("wave.thumb").map(|s| s.as_str()), Some("#123456"));
+        assert_eq!(vol.color_source.get("wave"), Some(&1));
+
+        let rhy = settings.bar_spec(BarKind::Rhythm);
+        assert_eq!(rhy.style.rhythm(), Some(FloatingRhythmStyle::Bars));
+        assert_eq!(rhy.thickness, 26.0);
+        assert_eq!(rhy.speed, 1.1);
+        assert_eq!(rhy.intensity, 1.3);
+        assert_eq!(rhy.contrast, 1.4);
+        assert_eq!(rhy.mode, FloatingBarColorMode::Custom);
+        assert_eq!(rhy.custom, "#654321");
+        assert_eq!(rhy.params.get("bars.count"), Some(&32.0));
+        assert_eq!(rhy.colors.get("bars.glow").map(|s| s.as_str()), Some("#CCDDEE"));
+        assert_eq!(rhy.color_source.get("bars"), Some(&1));
+
+        // 写回仍是旧扁平键名（不出现新的嵌套分组键）。
+        let json = serde_json::to_string(&settings).expect("serialize floating settings");
+        for key in [
+            "barParams",
+            "volParams",
+            "rhythmParams",
+            "barColors",
+            "volColors",
+            "rhythmColors",
+            "barColorSource",
+            "volColorSource",
+            "rhythmColorSource",
+        ] {
+            assert!(json.contains(&format!("\"{key}\"")), "missing legacy key {key}");
+        }
+        assert!(!json.contains("\"barSpec\""));
+        assert!(!json.contains("\"rhythmSpec\""));
+
+        // 新结构 serialize 后再 deserialize，三组参数 / 配色 / 取色来源无损。
+        let back: FloatingSettings =
+            serde_json::from_str(&json).expect("roundtrip floating settings");
+        for kind in BarKind::ALL {
+            let a = settings.bar_spec(kind);
+            let b = back.bar_spec(kind);
+            assert_eq!(a.params, b.params);
+            assert_eq!(a.colors, b.colors);
+            assert_eq!(a.color_source, b.color_source);
+            assert_eq!(a.style, b.style);
+            assert_eq!(a.thickness, b.thickness);
+            assert_eq!(a.speed, b.speed);
+            assert_eq!(a.intensity, b.intensity);
+            assert_eq!(a.contrast, b.contrast);
+            assert_eq!(a.mode, b.mode);
+            assert_eq!(a.custom, b.custom);
+            assert_eq!(a.script, b.script);
+        }
+    }
+
+    #[test]
+    fn sanitize_clamps_out_of_range_numeric_and_opacity_fields() {
+        let mut f = FloatingSettings::default();
+        // Out-of-range / non-finite values the renderer must never see.
+        f.lines = 99;
+        f.font_size = 2.0;
+        f.font_weight = 40;
+        f.width = 20.0;
+        f.height = 5.0;
+        f.unlock_size = 4.0;
+        f.played_opacity = 2.0;
+        f.unplayed_opacity = -0.5;
+        f.shadow_opacity = 1.5;
+        f.bg_interactive_opacity = 2.0;
+        f.bg_idle_opacity = -1.0;
+        f.flow_hue = 540.0;
+        f.flow_pos = -90.0;
+        f.flow_sat = 140.0;
+        f.flow_light = -10.0;
+        f.flow_hue_speed = -1.0;
+        f.bar_gap = -2.0;
+        f.toolbar_gap = -2.0;
+        f.rhythm_gap = -2.0;
+        f.bar_thickness = 0.2;
+        f.volume_thickness = 0.2;
+        f.rhythm_height = 10.0;
+        f = f.sanitized();
+
+        assert_eq!(f.lines, 6);
+        assert!((f.font_size - 6.0).abs() < 1e-6);
+        assert_eq!(f.font_weight, 100);
+        assert!((f.width - 80.0).abs() < 1e-6);
+        assert!((f.height - 46.0).abs() < 1e-6);
+        assert!((f.unlock_size - 16.0).abs() < 1e-6);
+        // Opacity keeps a hard 100% upper bound and a 0 lower bound.
+        assert!((f.played_opacity - 1.0).abs() < 1e-6);
+        assert!((f.unplayed_opacity - 0.0).abs() < 1e-6);
+        assert!((f.shadow_opacity - 1.0).abs() < 1e-6);
+        assert!((f.bg_interactive_opacity - 1.0).abs() < 1e-6);
+        assert!((f.bg_idle_opacity - 0.0).abs() < 1e-6);
+        // Hue and phase wrap on 0..360; saturation/lightness clamp 0..100.
+        assert!((f.flow_hue - 180.0).abs() < 1e-6);
+        assert!((f.flow_pos - 270.0).abs() < 1e-6);
+        assert!((f.flow_sat - 100.0).abs() < 1e-6);
+        assert!((f.flow_light - 0.0).abs() < 1e-6);
+        assert!((f.flow_hue_speed - 0.0).abs() < 1e-6);
+        assert!((f.bar_gap - 0.0).abs() < 1e-6);
+        assert!((f.toolbar_gap - 0.0).abs() < 1e-6);
+        assert!((f.rhythm_gap - 0.0).abs() < 1e-6);
+        assert!((f.bar_thickness - 1.0).abs() < 1e-6);
+        assert!((f.volume_thickness - 1.0).abs() < 1e-6);
+        // Old slim rhythm default migrates to the wider 22 px.
+        assert!((f.rhythm_height - 22.0).abs() < 1e-6);
+        // Layout flags and scheme bookkeeping are normalised.
+        assert!(!f.auto_size);
+        assert_eq!(f.active_scheme, 0);
+        assert_eq!(f.color_schemes.len(), 6);
+    }
+
+    #[test]
+    fn sanitize_repairs_invalid_colors_and_keeps_the_three_bar_groups() {
+        let mut f = FloatingSettings::default();
+        f.bar_custom_color = "not a color".into();
+        f.volume_custom_color = "".into();
+        f.bar_track_color = "###".into();
+        f.volume_track_color = "nope".into();
+        f.rhythm_custom_color = "".into();
+        f.read_prev_color = "??".into();
+        // The three groups (progress / volume / rhythm) share one cleaning
+        // loop: numeric params, colour overrides and colour source tables.
+        f.bar_params.insert("bars.count".into(), 99_999.0);
+        f.bar_params.insert("bogus.param".into(), 1.0);
+        f.bar_colors.insert("jelly.top".into(), "#112233".into());
+        f.bar_colors.insert("bogus.color".into(), "#112233".into());
+        f.bar_colors.insert("jelly.bottom".into(), "also bad".into());
+        f.bar_color_source.insert("jelly".into(), 5);
+        f.bar_color_source.insert("bogus".into(), 0);
+        f.vol_params.insert("bars.count".into(), -5.0);
+        f.vol_colors.insert("wave.thumb".into(), "#AABBCC".into());
+        f.rhythm_params.insert("bars.count".into(), 40.0);
+
+        f = f.sanitized();
+
+        assert_eq!(f.bar_custom_color, "#FFFFFF");
+        assert_eq!(f.volume_custom_color, "#FFFFFF");
+        assert_eq!(f.bar_track_color, "#FFFFFF");
+        assert_eq!(f.volume_track_color, "#FFFFFF");
+        assert_eq!(f.rhythm_custom_color, "#FFFFFF");
+        assert!(normalize_hex_color(&f.read_prev_color).is_some());
+
+        // Progress group: the hard-bounded integer count clamps to its max;
+        // the unknown key and bad colour drop out; the source > 1 clamps to 1.
+        let bar = f.bar_spec(BarKind::Progress);
+        assert_eq!(bar.params.get("bars.count"), Some(&160.0));
+        assert!(!bar.params.contains_key("bogus.param"));
+        assert_eq!(
+            bar.colors.get("jelly.top").map(|s| s.as_str()),
+            Some("#112233")
+        );
+        assert!(!bar.colors.contains_key("bogus.color"));
+        assert!(!bar.colors.contains_key("jelly.bottom"));
+        assert_eq!(bar.color_source.get("jelly"), Some(&1));
+        assert!(!bar.color_source.contains_key("bogus"));
+
+        let vol = f.bar_spec(BarKind::Volume);
+        assert_eq!(vol.params.get("bars.count"), Some(&2.0));
+        assert_eq!(
+            vol.colors.get("wave.thumb").map(|s| s.as_str()),
+            Some("#AABBCC")
+        );
+
+        let rhy = f.bar_spec(BarKind::Rhythm);
+        assert_eq!(rhy.params.get("bars.count"), Some(&40.0));
+    }
+}
 
 // ---- Folia heavy-stage tuning catalogue -------------------------------
 // Every built-in Folia lyric mode exposes its own tunables. Values live in
@@ -2760,6 +3225,7 @@ const fn hc(key: &'static str, en: &'static str, zh: &'static str, default: f32,
 const fn hb(key: &'static str, en: &'static str, zh: &'static str, default: bool) -> HvParamDef {
     HvParamDef { key, en, zh, default: if default { 1.0 } else { 0.0 }, min: 0.0, max: 1.0, options: &["Off", "On"] }
 }
+#[allow(dead_code)] // 布尔选项标签集，供后续参数下拉复用
 const BOOL_OPTS: &[&str] = &["Off", "On"];
 
 /// Common parameters offered on every mode, matching Folia's shared stage /
@@ -3127,6 +3593,8 @@ pub fn hv_get(params: &std::collections::BTreeMap<String, f32>, mode: &str, key:
     0.0
 }
 
+/// 取参数缺省值（忽略当前自定义值），供舞台参数面板展示默认值复用。
+#[allow(dead_code)]
 pub fn hv_def(params_ignored: &std::collections::BTreeMap<String, f32>, mode: &str, key: &str) -> f32 {
     let _ = params_ignored;
     hv_get(&std::collections::BTreeMap::new(), mode, key)

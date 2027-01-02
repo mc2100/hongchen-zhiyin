@@ -25,6 +25,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,7 +34,29 @@ const MEMORY_LIMIT: usize = 256 << 20;
 
 #[derive(Clone)]
 pub(crate) struct Worker {
+    inner: Arc<WorkerInner>,
+}
+
+struct WorkerInner {
     tx: mpsc::Sender<Job>,
+    interrupt: Arc<AtomicBool>,
+}
+
+impl WorkerInner {
+    /// Raises the interrupt flag: the QuickJS interpreter sees it and bails
+    /// out of whatever script it is running, instead of blocking this thread
+    /// forever.
+    fn interrupt(&self) {
+        self.interrupt.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for WorkerInner {
+    fn drop(&mut self) {
+        // The last clone of the worker going away takes the runtime with it:
+        // interrupt whatever the script is doing so the worker thread exits.
+        self.interrupt.store(true, Ordering::SeqCst);
+    }
 }
 
 struct Job {
@@ -59,10 +82,12 @@ impl Worker {
         exports: Arc<std::collections::BTreeSet<String>>,
     ) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel::<Job>();
+        let interrupt = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let worker_interrupt = interrupt.clone();
         std::thread::Builder::new()
             .name(format!("plugin-{}", manifest.info.id))
-            .spawn(move || match RuntimeState::new(manifest, dir, data, shared) {
+            .spawn(move || match RuntimeState::new(manifest, dir, data, shared, worker_interrupt) {
                 Ok(mut state) => {
                     let _ = ready_tx.send(Ok(()));
                     while let Ok(job) = rx.recv() {
@@ -83,10 +108,27 @@ impl Worker {
             })
             .map_err(|e| e.to_string())?;
         match ready_rx.recv_timeout(Duration::from_secs(20)) {
-            Ok(Ok(())) => Ok(Self { tx }),
-            Ok(Err(err)) => Err(err),
-            Err(_) => Err("starting the plugin took too long".into()),
+            Ok(Ok(())) => Ok(Self {
+                inner: Arc::new(WorkerInner { tx, interrupt }),
+            }),
+            Ok(Err(err)) => {
+                // The worker thread may still be stuck in module evaluation;
+                // raise the flag so the interrupt handler / pump / native
+                // waiting paths can unwind it instead of leaking the thread.
+                interrupt.store(true, Ordering::SeqCst);
+                Err(err)
+            }
+            Err(_) => {
+                interrupt.store(true, Ordering::SeqCst);
+                Err("starting the plugin took too long".into())
+            }
         }
+    }
+
+    /// Raises the interrupt flag so the worker thread can leave whatever
+    /// blocking script it is stuck in.
+    pub(crate) fn interrupt(&self) {
+        self.inner.interrupt();
     }
 
     pub(crate) fn call(
@@ -96,7 +138,8 @@ impl Worker {
         timeout: Duration,
     ) -> Result<String, SourceError> {
         let (reply, got) = mpsc::channel();
-        self.tx
+        self.inner
+            .tx
             .send(Job {
                 method: method.to_string(),
                 params,
@@ -107,9 +150,14 @@ impl Worker {
         match got.recv_timeout(timeout) {
             Ok(CallOutcome::Json(json)) => Ok(json),
             Ok(CallOutcome::Failed(err)) => Err(err),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(SourceError::message(format!(
-                "the plugin didn't answer {method} in time"
-            ))),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // The script never answered: interrupt it before giving up so
+                // the worker thread does not stay stuck inside QuickJS.
+                self.interrupt();
+                Err(SourceError::message(format!(
+                    "the plugin didn't answer {method} in time"
+                )))
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 Err(SourceError::message("the plugin stopped; try again"))
             }
@@ -124,11 +172,17 @@ struct RuntimeState {
     ctx: Context,
     _rt: Runtime,
     programs: Arc<Mutex<Vec<Arc<Mutex<Child>>>>>,
+    _interrupt: Arc<AtomicBool>,
 }
 
 impl Drop for RuntimeState {
     fn drop(&mut self) {
-        for child in self.programs.lock().unwrap().drain(..) {
+        for child in self
+            .programs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
             if let Ok(mut child) = child.lock() {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -143,9 +197,14 @@ impl RuntimeState {
         dir: PathBuf,
         data: PathBuf,
         shared: Arc<Mutex<Shared>>,
+        interrupt: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(MEMORY_LIMIT);
+        let handler_flag = interrupt.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            handler_flag.load(Ordering::Relaxed)
+        })));
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         let programs = Arc::new(Mutex::new(Vec::new()));
         let ns = ctx.with(|ctx| {
@@ -156,6 +215,7 @@ impl RuntimeState {
                 &data,
                 &shared,
                 &programs,
+                &interrupt,
             )?;
             ctx.eval::<(), _>(PRELUDE).map_err(|e| e.to_string())?;
             let path = dir.join(&manifest.main);
@@ -167,7 +227,7 @@ impl RuntimeState {
             let module =
                 Module::declare(ctx.clone(), name, source).map_err(|e| e.to_string())?;
             let (module, promise) = module.eval().map_err(|e| e.to_string())?;
-            pump(&ctx, &promise, Duration::from_secs(10))?;
+            pump(&ctx, &promise, Duration::from_secs(10), &interrupt)?;
             let namespace = module.namespace().map_err(|e| e.to_string())?;
             Ok::<_, String>(Persistent::save(&ctx, namespace))
         })?;
@@ -176,6 +236,7 @@ impl RuntimeState {
             ctx,
             _rt: rt,
             programs,
+            _interrupt: interrupt,
         })
     }
 
@@ -185,6 +246,12 @@ impl RuntimeState {
         params: Option<&str>,
         timeout: Duration,
     ) -> Result<String, SourceError> {
+        // A previous timed-out call may have left the interrupt flag raised.
+        // This worker is being handed a fresh job, so clear it up front: a
+        // normal plugin's later calls must not be hit by a stale flag. The
+        // flag is only ever raised from the caller's side while a job is
+        // running, and the worker thread processes one job at a time.
+        self._interrupt.swap(false, Ordering::SeqCst);
         self.ctx.with(|ctx| {
             let ns = self.ns.clone().restore(&ctx).map_err(qerr)?;
             let function: Function = ns.get(method).map_err(qerr)?;
@@ -194,7 +261,8 @@ impl RuntimeState {
             };
             let host_call: Function = ctx.globals().get("__hostCall").map_err(qerr)?;
             let promise: Promise = host_call.call((function, arg)).map_err(qerr)?;
-            let settled = pump(&ctx, &promise, timeout).map_err(SourceError::message)?;
+            let settled = pump(&ctx, &promise, timeout, &self._interrupt)
+                .map_err(SourceError::message)?;
             let envelope = settled.into_object().ok_or_else(|| {
                 SourceError::message("the plugin answered what isn't an object")
             })?;
@@ -235,9 +303,13 @@ fn pump<'js>(
     ctx: &Ctx<'js>,
     promise: &Promise<'js>,
     timeout: Duration,
+    interrupt: &AtomicBool,
 ) -> Result<Value<'js>, String> {
     let start = Instant::now();
     loop {
+        if interrupt.load(Ordering::Relaxed) {
+            return Err("the plugin didn't answer in time".into());
+        }
         if let Some(result) = promise.result::<Value>() {
             return result.map_err(|e| e.to_string());
         }
@@ -271,6 +343,7 @@ fn install_host<'js>(
     data: &Path,
     shared: &Arc<Mutex<Shared>>,
     programs: &Arc<Mutex<Vec<Arc<Mutex<Child>>>>>,
+    interrupt: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let log_id = manifest.info.id.clone();
     ctx.globals()
@@ -297,7 +370,7 @@ fn install_host<'js>(
     storage.set(
         "get",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, key: String| -> Result<Value<'js>, rquickjs::Error> {
-            let value = shared_get.lock().unwrap().storage.get(&key).cloned();
+            let value = shared_get.lock().unwrap_or_else(|e| e.into_inner()).storage.get(&key).cloned();
             match value {
                 Some(value) => ctx
                     .json_parse(serde_json::to_vec(&value).unwrap_or_default()),
@@ -317,7 +390,7 @@ fn install_host<'js>(
             };
             let parsed: serde_json::Value =
                 serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
-            let mut shared = shared_set.lock().unwrap();
+            let mut shared = shared_set.lock().unwrap_or_else(|e| e.into_inner());
             shared.storage.insert(key, parsed);
             let snapshot = shared.storage.clone();
             let data = shared.data_dir.clone();
@@ -333,7 +406,7 @@ fn install_host<'js>(
     storage.set(
         "remove",
         Function::new(ctx.clone(), move |key: String| -> Result<(), rquickjs::Error> {
-            let mut shared = shared_remove.lock().unwrap();
+            let mut shared = shared_remove.lock().unwrap_or_else(|e| e.into_inner());
             shared.storage.remove(&key);
             let snapshot = shared.storage.clone();
             let data = shared.data_dir.clone();
@@ -356,7 +429,7 @@ fn install_host<'js>(
     host.set(
         "t",
         Function::new(ctx.clone(), move |text: String| -> String {
-            let shared = shared_t.lock().unwrap();
+            let shared = shared_t.lock().unwrap_or_else(|e| e.into_inner());
             let language = lang::language();
             shared
                 .locales
@@ -373,9 +446,8 @@ fn install_host<'js>(
     host.set(
         "setting",
         Function::new(ctx.clone(), move |key: String| -> String {
-            shared_setting
-                .lock()
-                .unwrap()
+            let shared = shared_setting.lock().unwrap_or_else(|e| e.into_inner());
+            shared
                 .settings
                 .get(&key)
                 .cloned()
@@ -398,7 +470,7 @@ fn install_host<'js>(
                     ))
                 }
             }
-            let open = crate::plugin::OPEN_URL.read().unwrap().clone();
+            let open = crate::plugin::OPEN_URL.read().unwrap_or_else(|e| e.into_inner()).clone();
             match open {
                 Some(open) => open(url)
                     .map_err(|e| rquickjs::Error::new_from_js_message("host", "openURL", e)),
@@ -422,7 +494,7 @@ fn install_host<'js>(
                 _ => String::new(),
             };
             if let Ok(prompt) = serde_json::from_str::<SignInPrompt>(&text) {
-                let show = shared_prompt.lock().unwrap().prompt.clone();
+                let show = shared_prompt.lock().unwrap_or_else(|e| e.into_inner()).prompt.clone();
                 if let Some(show) = show {
                     show(prompt);
                 }
@@ -492,6 +564,7 @@ fn install_host<'js>(
     .map_err(|e| e.to_string())?;
 
     let permissions = manifest.permissions.clone();
+    let redirect_interrupt = interrupt.clone();
     host.set(
         "waitForRedirect",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Value<'js>| -> Result<Value<'js>, rquickjs::Error> {
@@ -504,7 +577,7 @@ fn install_host<'js>(
             }
             let text = json_text(&ctx, options)?;
             let options: RedirectOptions = serde_json::from_str(&text).unwrap_or_default();
-            let query = await_redirect(&options)
+            let query = await_redirect(&options, &redirect_interrupt)
                 .map_err(|e| rquickjs::Error::new_from_js_message("host", "waitForRedirect", e))?;
             let obj = Object::new(ctx.clone())?;
             for (key, value) in query {
@@ -523,7 +596,7 @@ fn install_host<'js>(
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Value<'js>| -> Result<Value<'js>, rquickjs::Error> {
             let text = json_text(&ctx, options)?;
             let request: WebSignInRequest = serde_json::from_str(&text).unwrap_or_default();
-            let show = crate::plugin::WEB_SIGN_IN.read().unwrap().clone();
+            let show = crate::plugin::WEB_SIGN_IN.read().unwrap_or_else(|e| e.into_inner()).clone();
             let show = show.ok_or_else(|| {
                 rquickjs::Error::new_from_js_message(
                     "host",
@@ -553,6 +626,7 @@ fn install_host<'js>(
         dir: dir.to_path_buf(),
         shared: shared.clone(),
         programs: programs.clone(),
+        interrupt: interrupt.clone(),
     };
     host.set(
         "spawn",
@@ -567,7 +641,9 @@ fn install_host<'js>(
         .set("host", host)
         .map_err(|e| e.to_string())?;
 
-    let shared_fetch = shared.clone();    ctx.globals()
+    let shared_fetch = shared.clone();
+    let fetch_interrupt = interrupt.clone();
+    ctx.globals()
         .set(
             "__native_fetch",
             Function::new(
@@ -587,7 +663,11 @@ fn install_host<'js>(
                     let text = if text.is_empty() { "{}".to_string() } else { text };
                     let headers: BTreeMap<String, String> =
                         serde_json::from_str(&text).unwrap_or_default();
-                    let granted = shared_fetch.lock().unwrap().granted;
+                    let granted = shared_fetch.lock().unwrap_or_else(|e| e.into_inner()).granted;
+                    // The worker thread can't be woken from inside a blocking
+                    // ureq socket read; the overall timeout below still bounds
+                    // the block, and the chunked read loop checks the interrupt
+                    // flag between reads.
                     let result = native_fetch(
                         &shared_fetch,
                         &method,
@@ -595,7 +675,8 @@ fn install_host<'js>(
                         &headers,
                         body.as_deref(),
                         granted,
-                        Duration::from_secs(600),
+                        Duration::from_secs(60),
+                        Some(&fetch_interrupt),
                     );
                     match result {
                         Ok(response) => response_object(&ctx, response),
@@ -690,7 +771,10 @@ struct RedirectOptions {
     page: String,
 }
 
-fn await_redirect(options: &RedirectOptions) -> Result<HashMap<String, String>, String> {
+fn await_redirect(
+    options: &RedirectOptions,
+    interrupt: &Arc<AtomicBool>,
+) -> Result<HashMap<String, String>, String> {
     let page = if options.page.is_empty() {
         "You're signed in. You can close this page."
     } else {
@@ -708,6 +792,9 @@ fn await_redirect(options: &RedirectOptions) -> Result<HashMap<String, String>, 
         .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + wait;
     loop {
+        if interrupt.load(Ordering::Relaxed) {
+            return Err("the plugin was interrupted".into());
+        }
         match listener.accept() {
             Ok((mut stream, _)) => {
                 if let Some(query) = handle_redirect(&mut stream, &options.path, page)? {
@@ -806,6 +893,7 @@ struct SpawnHost {
     dir: PathBuf,
     shared: Arc<Mutex<Shared>>,
     programs: Arc<Mutex<Vec<Arc<Mutex<Child>>>>>,
+    interrupt: Arc<AtomicBool>,
 }
 
 impl SpawnHost {
@@ -819,7 +907,7 @@ impl SpawnHost {
         if programs.is_empty() {
             return Err(js_err("spawn needs the process permission"));
         }
-        if !self.shared.lock().unwrap().granted {
+        if !self.shared.lock().unwrap_or_else(|e| e.into_inner()).granted {
             return Err(js_err(
                 "the listener hasn't allowed this plugin to start programs",
             ));
@@ -860,6 +948,10 @@ impl SpawnHost {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (line_tx, line_rx) = mpsc::channel::<Option<String>>();
+        // These reader threads block on the child's stdout/stderr and cannot be
+        // woken by the interrupt flag. On teardown the child is killed by the
+        // `wait` closure or `RuntimeState::drop`, which closes the pipes and
+        // lets these readers finish.
         if let Some(stdout) = stdout {
             std::thread::spawn(move || {
                 let reader = BufReader::new(stdout);
@@ -881,7 +973,7 @@ impl SpawnHost {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines().map_while(Result::ok) {
                     eprintln!("plugin {id}: {line}");
-                    let mut tail = tail.lock().unwrap();
+                    let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
                     tail.push_str(&line);
                     tail.push('\n');
                     if tail.len() > 8 << 10 {
@@ -892,20 +984,20 @@ impl SpawnHost {
             });
         }
         let child = Arc::new(Mutex::new(child));
-        self.programs.lock().unwrap().push(child.clone());
+        self.programs.lock().unwrap_or_else(|e| e.into_inner()).push(child.clone());
 
         let object = Object::new(ctx.clone())?;
         object.set("pid", pid)?;
         let tail_out = tail.clone();
         object.set(
             "errorOutput",
-            Function::new(ctx.clone(), move || tail_out.lock().unwrap().clone())?,
+            Function::new(ctx.clone(), move || tail_out.lock().unwrap_or_else(|e| e.into_inner()).clone())?,
         )?;
         let stdin_write = stdin.clone();
         object.set(
             "write",
             Function::new(ctx.clone(), move |text: String| -> Result<(), rquickjs::Error> {
-                let mut stdin = stdin_write.lock().unwrap();
+                let mut stdin = stdin_write.lock().unwrap_or_else(|e| e.into_inner());
                 match stdin.as_mut() {
                     Some(stdin) => stdin
                         .write_all(text.as_bytes())
@@ -918,7 +1010,7 @@ impl SpawnHost {
         object.set(
             "closeStdin",
             Function::new(ctx.clone(), move || -> Result<(), rquickjs::Error> {
-                stdin_close.lock().unwrap().take();
+                stdin_close.lock().unwrap_or_else(|e| e.into_inner()).take();
                 Ok(())
             })?,
         )?;
@@ -926,7 +1018,7 @@ impl SpawnHost {
         object.set(
             "kill",
             Function::new(ctx.clone(), move || -> Result<(), rquickjs::Error> {
-                let mut child = child_kill.lock().unwrap();
+                let mut child = child_kill.lock().unwrap_or_else(|e| e.into_inner());
                 child.kill().map_err(|e| js_err(e.to_string()))
             })?,
         )?;
@@ -935,7 +1027,7 @@ impl SpawnHost {
             "readLine",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
                 let (promise, resolve, _) = ctx.promise()?;
-                let line = lines.lock().unwrap().recv().ok().flatten();
+                let line = lines.lock().unwrap_or_else(|e| e.into_inner()).recv().ok().flatten();
                 match line {
                     Some(line) => resolve.call::<_, ()>((line,))?,
                     None => resolve.call::<_, ()>((Value::new_null(ctx.clone()),))?,
@@ -944,12 +1036,20 @@ impl SpawnHost {
             })?,
         )?;
         let child_wait = child.clone();
+        let interrupt_wait = self.interrupt.clone();
         object.set(
             "wait",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
                 let (promise, resolve, _) = ctx.promise()?;
                 let code = loop {
-                    match child_wait.lock().unwrap().try_wait() {
+                    if interrupt_wait.load(Ordering::Relaxed) {
+                        // The plugin is being torn down: stop the child instead
+                        // of waiting for it to exit on its own.
+                        let mut child = child_wait.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = child.kill();
+                        break 1;
+                    }
+                    match child_wait.lock().unwrap_or_else(|e| e.into_inner()).try_wait() {
                         Ok(Some(status)) => break status.code().unwrap_or(0),
                         Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                         Err(_) => break 1,
@@ -999,14 +1099,21 @@ fn native_fetch(
     body: Option<&str>,
     granted: bool,
     timeout: Duration,
+    interrupt: Option<&Arc<AtomicBool>>,
 ) -> Result<FetchResponse, String> {
+    let interrupted = |flag: Option<&Arc<AtomicBool>>| {
+        flag.is_some_and(|f| f.load(Ordering::Relaxed))
+    };
+    if interrupted(interrupt) {
+        return Err("the plugin was interrupted".into());
+    }
     let parsed = url::Url::parse(url).map_err(|e| format!("not a web address: {e}"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err(format!("not a web address: {url}"));
     }
     let host = parsed.host_str().unwrap_or("");
     let (permissions, plugin_rules, settings, storage) = {
-        let shared = shared.lock().unwrap();
+        let shared = shared.lock().unwrap_or_else(|e| e.into_inner());
         (
             shared.permissions.clone(),
             shared.request_headers.clone(),
@@ -1068,16 +1175,30 @@ fn native_fetch(
     // 插件 HTTP 答复必须有硬上限：此前直接 read_to_end 无上限，恶意或异常
     // 插件源返回超大响应会把宿主内存直接吃满。32 MiB 足够普通 API 使用。
     const MAX_PLUGIN_FETCH_BYTES: u64 = 32 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    response
+    if interrupted(interrupt) {
+        return Err("the plugin was interrupted".into());
+    }
+    let mut reader = response
         .into_reader()
-        .take(MAX_PLUGIN_FETCH_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("reading the answer failed: {e}"))?;
-    if bytes.len() as u64 > MAX_PLUGIN_FETCH_BYTES {
-        return Err(format!(
-            "the answer exceeded the {MAX_PLUGIN_FETCH_BYTES} byte limit"
-        ));
+        .take(MAX_PLUGIN_FETCH_BYTES.saturating_add(1));
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if interrupted(interrupt) {
+            return Err("the plugin was interrupted".into());
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() as u64 > MAX_PLUGIN_FETCH_BYTES {
+                    return Err(format!(
+                        "the answer exceeded the {MAX_PLUGIN_FETCH_BYTES} byte limit"
+                    ));
+                }
+            }
+            Err(err) => return Err(format!("reading the answer failed: {err}")),
+        }
     }
     let body = String::from_utf8_lossy(&bytes).into_owned();
     Ok(FetchResponse {
@@ -1101,8 +1222,17 @@ pub(crate) fn fetch_for_native(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<(u16, String), String> {
-    let granted = shared.lock().unwrap().granted;
-    let response = native_fetch(shared, method, url, headers, body, granted, timeout)?;
+    let granted = shared.lock().unwrap_or_else(|e| e.into_inner()).granted;
+    let response = native_fetch(
+        shared,
+        method,
+        url,
+        headers,
+        body,
+        granted,
+        timeout,
+        None,
+    )?;
     Ok((response.status, response.body))
 }
 

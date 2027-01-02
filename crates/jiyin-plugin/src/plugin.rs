@@ -29,7 +29,7 @@ pub(crate) static OPEN_URL: RwLock<Option<OpenUrlFn>> = RwLock::new(None);
 pub(crate) static WEB_SIGN_IN: RwLock<Option<WebSignInFn>> = RwLock::new(None);
 
 pub(crate) fn app_version() -> String {
-    APP_VERSION.read().unwrap().clone()
+    APP_VERSION.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// A sign-in on a page the app shows, in a window of its own, as
@@ -212,14 +212,14 @@ impl Plugin {
     }
 
     pub fn granted(&self) -> bool {
-        self.shared.lock().unwrap().granted
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).granted
     }
 
     /// Lets the plugin start programs, or stops it, keeping the choice. The
     /// plugin starts over for it: what it can reach depends on it.
     pub fn grant(&self, on: bool) -> Result<(), PluginError> {
         {
-            let mut shared = self.shared.lock().unwrap();
+            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             shared.granted = on;
         }
         self.close();
@@ -232,19 +232,24 @@ impl Plugin {
         if self.native.is_some() {
             return;
         }
-        let worker = self.worker.lock().unwrap().take();
-        drop(worker);
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(worker) = worker {
+            // Interrupt whatever blocking script the worker thread is stuck in
+            // before dropping it, so the thread exits instead of leaking.
+            worker.interrupt();
+            drop(worker);
+        }
     }
 
     /// Says what to do with what the plugin wants shown as it signs in.
     pub fn on_sign_in_prompt(&self, show: impl Fn(SignInPrompt) + Send + Sync + 'static) {
-        self.shared.lock().unwrap().prompt = Some(Arc::new(show));
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).prompt = Some(Arc::new(show));
     }
 
     /// The headers to fetch a URL with, of what the manifest's requestHeaders
     /// give for `kind`.
     pub fn headers_for(&self, url: &url::Url, kind: &str) -> Option<HashMap<String, String>> {
-        let shared = self.shared.lock().unwrap();
+        let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         headers_for(
             &self.manifest.request_headers,
             &self.manifest.permissions,
@@ -256,7 +261,7 @@ impl Plugin {
     }
 
     fn ensure_worker(&self) -> Result<(), SourceError> {
-        let mut worker = self.worker.lock().unwrap();
+        let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         if worker.is_some() {
             return Ok(());
         }
@@ -275,10 +280,27 @@ impl Plugin {
     /// Calls an export with JSON parameters and answers its JSON, for tools and
     /// tests, as the views see it.
     pub fn call_export(&self, method: &str, params: Option<Value>) -> Result<String, SourceError> {
-        self.call_json(method, params)
+        self.call_json(method, params, CALL_TIMEOUT)
     }
 
-    fn call_json(&self, method: &str, params: Option<Value>) -> Result<String, SourceError> {        if !self.exports.contains(method) {
+    /// Calls an export like [`Self::call_export`], but waits at most `timeout`
+    /// for the answer instead of the default call timeout.
+    pub fn call_export_with_timeout(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> Result<String, SourceError> {
+        self.call_json(method, params, timeout)
+    }
+
+    fn call_json(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> Result<String, SourceError> {
+        if !self.exports.contains(method) {
             return Err(SourceError::unsupported(method));
         }
         if let Some(native) = &self.native {
@@ -291,11 +313,11 @@ impl Plugin {
             })?),
             None => None,
         };
-        let worker = self.worker.lock().unwrap().clone();
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(worker) = worker else {
             return Err(SourceError::message("the plugin stopped; try again"));
         };
-        match worker.call(method, encoded, CALL_TIMEOUT) {
+        match worker.call(method, encoded, timeout) {
             Ok(json) => Ok(json),
             Err(err) => {
                 if err.to_string().contains("in time") {
@@ -307,13 +329,13 @@ impl Plugin {
     }
 
     fn call<T: DeserializeOwned>(&self, method: &str, params: Option<Value>) -> Result<T, SourceError> {
-        let json = self.call_json(method, params)?;
+        let json = self.call_json(method, params, CALL_TIMEOUT)?;
         serde_json::from_str(&json)
             .map_err(|e| SourceError::message(format!("{method} answered what doesn't fit: {e}")))
     }
 
     fn call_none(&self, method: &str, params: Option<Value>) -> Result<(), SourceError> {
-        self.call_json(method, params).map(|_| ())
+        self.call_json(method, params, CALL_TIMEOUT).map(|_| ())
     }
 
     fn call_sign_in(&self, method: &str, params: Option<Value>) -> Result<String, SourceError> {
@@ -330,7 +352,7 @@ impl Plugin {
             })?),
             None => None,
         };
-        let worker = self.worker.lock().unwrap().clone();
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(worker) = worker else {
             return Err(SourceError::message("the plugin stopped; try again"));
         };
@@ -393,9 +415,8 @@ impl Source for Plugin {
     }
 
     fn setting(&self, key: &str) -> String {
-        self.shared
-            .lock()
-            .unwrap()
+        let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared
             .settings
             .get(key)
             .cloned()
@@ -425,7 +446,7 @@ impl Source for Plugin {
 
     fn set_setting(&self, key: &str, value: &str) -> Result<(), SourceError> {
         {
-            let mut shared = self.shared.lock().unwrap();
+            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             shared
                 .settings
                 .insert(key.to_string(), value.to_string());
@@ -436,7 +457,7 @@ impl Source for Plugin {
                 .map_err(|e| SourceError::message(e.to_string()))?;
         }
         if self.exports.contains("setSetting")
-            && (self.native.is_some() || self.worker.lock().unwrap().is_some())
+            && (self.native.is_some() || self.worker.lock().unwrap_or_else(|e| e.into_inner()).is_some())
         {
             self.call_none(
                 "setSetting",
@@ -724,7 +745,7 @@ impl jiyin_core::Recorder for Plugin {
 
 impl jiyin_core::Prompter for Plugin {
     fn on_sign_in_prompt(&self, show: Box<dyn Fn(SignInPrompt) + Send + Sync>) {
-        self.shared.lock().unwrap().prompt = Some(Arc::from(show));
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).prompt = Some(Arc::from(show));
     }
 }
 

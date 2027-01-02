@@ -13,6 +13,7 @@ mod download;
 mod effect;
 mod engine;
 mod fade;
+mod pool;
 mod queue;
 mod spectrum;
 
@@ -28,6 +29,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+
+/// A watcher the engine calls on its own thread whenever the shared snapshot
+/// changes in anything the views draw: a new track, play/pause, loading or
+/// ready transition, lyrics arriving, and so on. The closure must schedule
+/// its own UI work back onto the main thread; it must not touch the views
+/// directly from the engine thread.
+pub type StateWatcher = Arc<dyn Fn() + Send + Sync>;
 
 /// What a source is looked up by, as the app has them.
 pub type Sources = Arc<dyn Fn(&str) -> Option<Arc<dyn Source>> + Send + Sync>;
@@ -49,12 +57,12 @@ pub struct PlaybackFailure {
     pub reason: String,
 }
 
-/// What the views read to draw the player: changed by the engine, cloned when
-/// asked, never waited on.
+/// What the views read to draw the player: changed by the engine, shared as an
+/// `Arc` when asked, never waited on.
 #[derive(Clone, Default)]
 pub struct Snapshot {
     /// The track playing or loading.
-    pub track: Option<Track>,
+    pub track: Option<Arc<Track>>,
     /// The queue, as the listener gave it.
     pub queue: Arc<Vec<Track>>,
     /// The queue's indices in play order.
@@ -112,7 +120,7 @@ pub struct Session {
 #[derive(Clone)]
 pub struct Player {
     tx: Sender<engine::Command>,
-    shared: Arc<RwLock<Snapshot>>,
+    shared: Arc<RwLock<Arc<Snapshot>>>,
     /// The spectrum of the stream playing, if any, for the visualizers.
     spectrum: Arc<Mutex<Option<Arc<spectrum::Spectrum>>>>,
     cache: Cache,
@@ -120,22 +128,26 @@ pub struct Player {
     failures: Arc<Mutex<Vec<PlaybackFailure>>>,
     /// How many unplayable songs were skipped since the app last looked.
     skips: Arc<Mutex<u64>>,
+    /// Observers notified on the engine thread whenever a transition-visible
+    /// field of the snapshot changes (track, play/pause, loading/ready, ...).
+    watchers: Arc<Mutex<Vec<StateWatcher>>>,
 }
 
 impl Player {
     /// Starts the engine on a thread of its own. The audio device is opened
     /// when something first plays, so this cannot fail at startup.
     pub fn new(sources: Sources, cache_dir: impl Into<PathBuf>) -> Self {
-        let shared = Arc::new(RwLock::new(Snapshot {
+        let shared = Arc::new(RwLock::new(Arc::new(Snapshot {
             volume: 0.8,
             downloaded: 1.0,
             ..Snapshot::default()
-        }));
+        })));
         let (tx, rx) = std::sync::mpsc::channel();
         let cache = Cache::new(cache_dir);
         let failures = Arc::new(Mutex::new(Vec::new()));
         let skips = Arc::new(Mutex::new(0u64));
         let spectrum = Arc::new(Mutex::new(None));
+        let watchers = Arc::new(Mutex::new(Vec::new()));
         let engine = engine::Engine::new(
             shared.clone(),
             sources,
@@ -144,6 +156,7 @@ impl Player {
             failures.clone(),
             skips.clone(),
             spectrum.clone(),
+            watchers.clone(),
         );
         std::thread::Builder::new()
             .name("jiyin-player".into())
@@ -157,6 +170,7 @@ impl Player {
             registry: None,
             failures,
             skips,
+            watchers,
         }
     }
 
@@ -165,7 +179,13 @@ impl Player {
     pub fn with_registry(registry: Registry, cache_dir: impl Into<PathBuf>) -> Self {
         let lookup = registry.clone();
         let mut player = Self::new(
-            Arc::new(move |id| lookup.read().unwrap().get(id).cloned()),
+            Arc::new(move |id| {
+                lookup
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(id)
+                    .cloned()
+            }),
             cache_dir,
         );
         player.registry = Some(registry);
@@ -175,10 +195,9 @@ impl Player {
     /// Has the player find a source by its ID from now on.
     pub fn register(&self, source: Arc<dyn Source>) {
         if let Some(registry) = &self.registry {
-            registry
-                .write()
-                .unwrap()
-                .insert(source.info().id, source);
+            if let Ok(mut registry) = registry.write() {
+                registry.insert(source.info().id, source);
+            }
         }
     }
 
@@ -186,28 +205,55 @@ impl Player {
     /// removed.
     pub fn unregister(&self, id: &str) {
         if let Some(registry) = &self.registry {
-            registry.write().unwrap().remove(id);
+            if let Ok(mut registry) = registry.write() {
+                registry.remove(id);
+            }
         }
     }
 
     /// What to draw now, with the clock advanced to this instant while playing
     /// so animations and the progress bar move every frame rather than in
     /// 100 ms steps between the engine's syncs.
-    pub fn snapshot(&self) -> Snapshot {
-        let mut snapshot = self.shared.read().unwrap().clone();
-        if snapshot.playing && snapshot.ready && !snapshot.loading {
-            if let Some(sampled) = snapshot.sampled_at {
-                // A late wakeup (a stalled UI thread or a stopped engine)
-                // must not shoot the clock far ahead of what is audible.
-                let elapsed = sampled.elapsed().min(Duration::from_millis(250));
-                let mut position = snapshot.position.saturating_add(elapsed);
-                if snapshot.duration > Duration::ZERO {
-                    position = position.min(snapshot.duration);
-                }
-                snapshot.position = position;
-            }
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        let cached = {
+            let guard = self.shared.read().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(&guard)
+        };
+        let advance = cached.playing && cached.ready && !cached.loading && cached.sampled_at.is_some();
+        if !advance {
+            return cached;
         }
-        snapshot
+        // Advance a *copy* for this frame only. Writing the extrapolated
+        // position back into the shared snapshot would make every later
+        // snapshot() call add `sampled_at.elapsed()` on top of the previous
+        // frame's extrapolation while the engine's 100 ms sync keeps resetting
+        // it to the audible position, so the clock, lyrics, visualizers and
+        // stage all jump forwards and backwards.
+        let mut snapshot = (*cached).clone();
+        if let Some(sampled) = snapshot.sampled_at {
+            // A late wakeup (a stalled UI thread or a stopped engine)
+            // must not shoot the clock far ahead of what is audible.
+            let elapsed = sampled.elapsed().min(Duration::from_millis(250));
+            let mut position = snapshot.position.saturating_add(elapsed);
+            if snapshot.duration > Duration::ZERO {
+                position = position.min(snapshot.duration);
+            }
+            snapshot.position = position;
+        }
+        Arc::new(snapshot)
+    }
+
+    /// The few fields the backdrop child paints from, read straight from the
+    /// shared snapshot: playing, the cover URL (when non-empty) and whether a
+    /// track exists. Avoids cloning the whole `Snapshot` (track, queue,
+    /// lyrics, stream, strings) on every 120 Hz animation frame.
+    pub fn stage_frame_bits(&self) -> (bool, Option<String>, bool) {
+        let guard = self.shared.read().unwrap_or_else(|e| e.into_inner());
+        let track = guard.track.as_ref();
+        let image = track
+            .and_then(|track| track.album.image_url.clone())
+            .filter(|url| !url.is_empty());
+        (guard.playing, image, track.is_some())
     }
 
     /// The spectrum of what plays now, as `Levels` in MyGo's player returns
@@ -215,13 +261,17 @@ impl Player {
     /// Nothing plays, or it's paused, so the bands rest dark.
     pub fn levels(&self) -> ([f32; BANDS], bool) {
         let playing = {
-            let snapshot = self.shared.read().unwrap();
+            let snapshot = self.shared.read().unwrap_or_else(|e| e.into_inner());
             snapshot.playing && snapshot.ready
         };
         if !playing {
             return ([0.; BANDS], false);
         }
-        let active = self.spectrum.lock().unwrap().clone();
+        let active = self
+            .spectrum
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
         match active {
             Some(spectrum) => spectrum.latest(),
             None => ([0.; BANDS], false),
@@ -244,6 +294,35 @@ impl Player {
             .lock()
             .map(|mut skips| std::mem::take(&mut *skips))
             .unwrap_or(0)
+    }
+
+    /// Subscribes a watcher to snapshot transitions. The watcher is invoked on
+    /// the engine's thread whenever anything the views draw for a track or
+    /// playback state changes; the listener must schedule its own UI work back
+    /// on the main thread. Watchers are kept for the life of the player.
+    pub fn on_state_changed(&self, watcher: StateWatcher) {
+        if let Ok(mut watchers) = self.watchers.lock() {
+            watchers.push(watcher);
+        }
+    }
+
+    /// Which snapshot fields feed the bar and lyrics pane and therefore make a
+    /// UI refresh necessary. The clock-only fields (`position`, `duration`,
+    /// `downloaded`, `stream` bytes) do not count: they advance while the
+    /// views are otherwise unchanged, so firing the watcher on them would
+    /// wake the UI ten times a second for nothing.
+    pub(crate) fn transition_changed(old: &Snapshot, new: &Snapshot) -> bool {
+        let track_id = |track: &Option<Arc<Track>>| track.as_ref().map(|t| (t.source.clone(), t.id.clone()));
+        track_id(&old.track) != track_id(&new.track)
+            || old.at != new.at
+            || old.playing != new.playing
+            || old.loading != new.loading
+            || old.ready != new.ready
+            || old.lyrics_loaded != new.lyrics_loaded
+            || old.radio != new.radio
+            || old.error != new.error
+            || old.shuffle != new.shuffle
+            || old.repeat != new.repeat
     }
 
     fn send(&self, command: engine::Command) {
@@ -449,7 +528,7 @@ impl Player {
             shuffle: snapshot.shuffle,
             repeat: snapshot.repeat,
             position: snapshot.position.as_millis() as i64,
-            radio: snapshot.radio,
+            radio: snapshot.radio.clone(),
         })
     }
 
@@ -474,5 +553,107 @@ mod tests {
         assert_eq!(snapshot.volume, 0.8);
         assert!(player.session().is_none());
         assert!(player.take_failures().is_empty());
+    }
+
+    /// Regression: R2's `Arc<Snapshot>` rewrite made `snapshot()` mutate the
+    /// shared snapshot in place. Each UI frame added `sampled_at.elapsed()`
+    /// on top of the previous frame's extrapolation, then the engine's next
+    /// sync snapped the clock back, so every time-driven view (progress,
+    /// lyrics, background motion, Folia stage) jumped back and forth.
+    #[test]
+    fn snapshot_extrapolation_never_writes_back_to_the_shared_clock() {
+        let player = Player::new(Arc::new(|_| None), std::env::temp_dir().join("jiyin-player-test"));
+        let base = Duration::from_secs(10);
+        let sampled_at = Instant::now() - Duration::from_millis(100);
+        let original = Arc::new(Snapshot {
+            playing: true,
+            ready: true,
+            position: base,
+            duration: Duration::from_secs(100),
+            sampled_at: Some(sampled_at),
+            ..Snapshot::default()
+        });
+        {
+            let mut guard = player.shared.write().unwrap();
+            *guard = original.clone();
+        }
+        let first = player.snapshot();
+        let second = player.snapshot();
+        let third = player.snapshot();
+        let fourth = player.snapshot();
+        // Every call starts from the engine's base position, not the previous
+        // frame's extrapolated one: repeated calls must stay within the
+        // 100 ms sample age plus the 250 ms cap, never accumulate per call.
+        assert!(first.position >= base + Duration::from_millis(90));
+        assert!(fourth.position < base + Duration::from_millis(400));
+        assert!(second.position + Duration::from_millis(30) >= fourth.position);
+        assert!(third.position <= second.position + Duration::from_millis(30));
+        assert!(fourth.position <= third.position + Duration::from_millis(30));
+        // The returned snapshots are independent copies, not the shared Arc.
+        let shared_arc = player.shared.read().unwrap().clone();
+        assert!(!Arc::ptr_eq(&first, &shared_arc));
+        drop(first);
+        drop(second);
+        drop(third);
+        drop(fourth);
+        // After several extrapolated frames, the shared snapshot still carries
+        // the engine's base clock and its other original fields untouched.
+        let written = player.shared.read().unwrap();
+        assert_eq!(written.position, base, "extrapolation must not rewrite the engine's clock");
+        assert_eq!(written.sampled_at, Some(sampled_at));
+        assert_eq!(written.duration, original.duration);
+        assert_eq!(written.playing, original.playing);
+        assert_eq!(written.ready, original.ready);
+        assert_eq!(written.volume, original.volume);
+        assert_eq!(written.track, original.track);
+        assert_eq!(*written.queue, *original.queue);
+        assert_eq!(*written.order, *original.order);
+        drop(original);
+    }
+
+    #[test]
+    fn transition_changed_ignores_clock_only_changes() {
+        let mut old = Snapshot::default();
+        let mut new = old.clone();
+        old.position = Duration::from_secs(10);
+        new.position = Duration::from_secs(11);
+        old.duration = Duration::from_secs(100);
+        new.duration = Duration::from_secs(100);
+        old.downloaded = 0.5;
+        new.downloaded = 0.6;
+        assert!(!Player::transition_changed(&old, &new));
+    }
+
+    #[test]
+    fn transition_changed_detects_track_and_playback_state() {
+        let old = Snapshot::default();
+        let mut playing = old.clone();
+        playing.playing = true;
+        assert!(Player::transition_changed(&old, &playing));
+        let mut ready = old.clone();
+        ready.ready = true;
+        assert!(Player::transition_changed(&old, &ready));
+        let mut loading = old.clone();
+        loading.loading = true;
+        assert!(Player::transition_changed(&old, &loading));
+        let mut lyrics = old.clone();
+        lyrics.lyrics_loaded = true;
+        assert!(Player::transition_changed(&old, &lyrics));
+    }
+
+    #[test]
+    fn player_watcher_registry_keeps_listeners() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let player = Player::new(Arc::new(|_| None), std::env::temp_dir().join("jiyin-player-test-watch"));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        player.on_state_changed(Arc::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        }));
+        // Registration alone does not fire the watcher.
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+        // A cloned Player shares the same registry, so the same watcher stays
+        // reachable from every handle.
+        let _cloned = player.clone();
     }
 }

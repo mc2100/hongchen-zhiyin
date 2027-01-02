@@ -278,6 +278,7 @@ impl StageHost {
         }
     }
 
+    #[allow(dead_code)] // 舞台错误信息读取，供失败状态展示复用
     pub fn error(&self) -> String {
         if let Some(mounted) = self.mounted.as_ref() {
             return mounted.shared.lock().error.clone();
@@ -289,6 +290,7 @@ impl StageHost {
     /// window is hidden or the listener left the stage while keeping the
     /// runtime mounted in the background: it stops computing frames but keeps
     /// its buffers until the host is unmounted.
+    #[allow(dead_code)] // 舞台运行参数下发，供舞台面板/暂停态复用
     pub fn configure(
         &self,
         active: bool,
@@ -312,6 +314,7 @@ impl StageHost {
         ctl.hue_cycle = hue_cycle;
     }
 
+    #[allow(dead_code)] // 当前挂载层级掩码读取，供舞台 introspection 复用
     pub fn layers(&self) -> StageLayers {
         self.layers
     }

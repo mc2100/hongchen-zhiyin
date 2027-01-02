@@ -73,7 +73,7 @@ jiyin-app/main.rs
 对外项目名为 **红尘之音 / Hongchen Zhiyin**；为兼容既有用户数据与第三方插件，以下内部标识保持稳定：
 
 - 应用数据目录 `%APPDATA%\jiyin` 与便携模式环境变量 `JIYIN_DATA_DIR`；
-- 可执行文件名 `jiyin.exe`（发布包内）；
+- 可执行文件名 `红尘之音.exe`（发布包内；构建产物仍为 `jiyin-app.exe`，由打包脚本重命名）；
 - URL 协议 `mygo-music://install-plugin`（兼容 MyGo Music 插件链接）；
 - MCP 服务器配置键 `jiyin-music`；
 - 原生插件格式标识 `jiyin-native/1`。

@@ -13,6 +13,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::style_pack::{fetch_text_channel, is_github_resource, underlying_github_url};
+
 pub const MARKET_ORIGIN: &str = "https://folium-compound.cielaniska.top";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +44,7 @@ pub struct InstalledMod {
 #[derive(Clone, Debug)]
 pub struct ModStyle {
     pub mode_id: String,
+    #[allow(dead_code)] // 保留与 mode_id 并行的 mod 标识，供后续详情展示复用
     pub mod_id: String,
     pub label_zh: String,
     pub label_en: String,
@@ -188,11 +191,12 @@ fn custom_catalog_cache(url: &str) -> PathBuf {
 fn fetch_catalog_url(url: &str) -> Result<Vec<MarketEntry>, String> {
     let timeout = std::time::Duration::from_secs(20);
     let max = 8 * 1024 * 1024;
-    let fetched = if jiyin_net::is_github_url(url) {
-        jiyin_net::get_github_text(url, timeout, max).map_err(|err| format!("{url}: {err}"))
+    let fetched = if is_github_resource(url) {
+        fetch_text_channel(url, timeout, max)
     } else {
-        jiyin_net::get_text(url, timeout, max).map_err(|err| format!("{url}: {err}"))
-    };
+        jiyin_net::get_text(url, timeout, max)
+    }
+    .map_err(|err| format!("{url}: {err}"));
     match fetched {
         Ok(text) => {
             let items = parse_catalog_with_base(&text, &source_base(url))?;
@@ -232,10 +236,9 @@ pub fn fetch_catalog_sources(custom: &[String]) -> (Vec<MarketEntry>, Vec<String
             .into_iter()
             .map(|source| {
                 scope.spawn(move || {
-                    let url = if jiyin_net::is_github_url(&source) {
-                        github_raw_catalog(&source).unwrap_or_else(|| source.clone())
-                    } else {
-                        source.clone()
+                    let url = match underlying_github_url(&source) {
+                        Some(nested) => github_raw_catalog(nested).unwrap_or_else(|| nested.to_string()),
+                        None => source.clone(),
                     };
                     let result = fetch_catalog_url(&url);
                     (source, result)
@@ -365,6 +368,7 @@ fn disabled_ids() -> HashSet<String> {
     set
 }
 
+#[allow(dead_code)] // 模组是否启用，供插件/舞台管理列表复用
 pub fn is_enabled(id: &str) -> bool {
     !disabled_ids().contains(id)
 }
@@ -409,6 +413,7 @@ pub fn installed_ids() -> Vec<String> {
     out
 }
 
+#[allow(dead_code)] // 模组是否已安装，供插件/舞台管理列表复用
 pub fn is_installed(id: &str) -> bool {
     valid_id(id) && mods_dir().join(id).join("mod.json").is_file()
 }
@@ -698,28 +703,6 @@ pub fn mod_ids_for_style(style: &str) -> Vec<String> {
     ids.into_iter().collect()
 }
 
-/// Snapshot of enabled installed mods limited to the ones required by `style`.
-/// An empty style (page booted before the host config arrived) falls back to
-/// the full enabled list so late configs still find their mod.
-pub fn runtime_mods_for_style(style: &str) -> Vec<serde_json::Value> {
-    if style.trim().is_empty() {
-        return runtime_mods();
-    }
-    let ids = mod_ids_for_style(style);
-    if ids.is_empty() {
-        return Vec::new();
-    }
-    runtime_mods()
-        .into_iter()
-        .filter(|m| {
-            m.get("id")
-                .and_then(|v| v.as_str())
-                .map(|id| ids.iter().any(|wanted| wanted == id))
-                .unwrap_or(false)
-        })
-        .collect()
-}
-
 fn style_modes_cache() -> &'static Mutex<Option<Vec<ModStyle>>> {
     static CACHE: OnceLock<Mutex<Option<Vec<ModStyle>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
@@ -810,7 +793,6 @@ fn style_modes_uncached() -> Vec<ModStyle> {
 
 fn parse_visualizer_modes(text: &str, fallback: &str) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    let bytes = text.as_bytes();
     let mut from = 0usize;
     while let Some(rel) = text[from..].find("visualizers") {
         let idx = from + rel;
@@ -916,11 +898,6 @@ fn find_js_string_key(chunk: &str, key: &str, from: usize) -> Option<(String, us
     let end = after.find(quote)?;
     let value = after[..end].to_string();
     Some((value, pos + end))
-}
-
-fn write_mods_js_header() -> String {
-    // helper kept for server side tests only
-    String::new()
 }
 
 /// JavaScript shim injected before Folia's bundle. It publishes the tiny
@@ -1720,6 +1697,8 @@ fn prop_default(obj: &str) -> Option<(f32, String)> {
     Some((val, raw))
 }
 
+/// 从 JS 对象抽取参数中文名/英文标签，供舞台参数调节面板复用。
+#[allow(dead_code)]
 fn prop_label(obj: &str, key: &str) -> (String, String) {
     let Some(pos) = find_top_prop(obj, key) else { return ("参数".into(), "Option".into()) };
     let val = obj[pos..].trim_start();

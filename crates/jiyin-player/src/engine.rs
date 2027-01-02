@@ -6,6 +6,7 @@
 use crate::ahead::{file_path, Ahead, AheadAudio};
 use crate::download::{Cache, Download, DownloadStatus};
 use crate::fade::{Fader, FADE_IN, FADE_OUT};
+use crate::pool;
 use crate::queue::{Queue, Repeat};
 use crate::spectrum::{analyze_file, Estimate, Metered, Spectrum};
 use crate::{Feed, PlaybackFailure, Snapshot, Sources};
@@ -17,9 +18,11 @@ use rodio::Source as _;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// How long a seek waits for what plays to pause before landing, which the
@@ -359,8 +362,20 @@ struct Xfade {
     last: Instant,
 }
 
+/// The latest seek handed to the single seek worker: a later request overwrites
+/// an earlier one that has not landed yet, so the old target is never tried.
+#[derive(Default)]
+struct SeekSlot {
+    pending: Option<(u64, Duration, Arc<rodio::Player>, Duration)>,
+}
+
+/// How many seek worker threads have been spawned, for the tests to check the
+/// resident worker is started once only.
+#[cfg(test)]
+static SEEK_SPAWNED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 pub(crate) struct Engine {
-    shared: Arc<RwLock<Snapshot>>,
+    shared: Arc<RwLock<Arc<Snapshot>>>,
     sources: Sources,
     cache: Cache,
     quality: String,
@@ -374,6 +389,9 @@ pub(crate) struct Engine {
     watch: Option<Arc<WatchState>>,
     mode: Mode,
     gen: u64,
+    /// The current generation, shared with ahead/download workers so a task
+    /// started for a superseded track can notice it is stale and give up.
+    generation: Arc<AtomicU64>,
     playing: bool,
     loading: bool,
     error: String,
@@ -386,6 +404,12 @@ pub(crate) struct Engine {
     seeking: bool,
     seek_to: Duration,
     seek_gen: u64,
+    /// The latest seek for the resident seek worker, with its wait gap.
+    seek: Arc<(Mutex<SeekSlot>, Condvar)>,
+    /// Whether the resident seek worker has been spawned already.
+    seek_started: bool,
+    /// Tells the resident seek worker to stop: set when the engine goes away.
+    seek_stop: Arc<AtomicBool>,
     stream: Option<Stream>,
     pending: Duration,
     lyrics: Option<Arc<Vec<Line>>>,
@@ -425,23 +449,32 @@ pub(crate) struct Engine {
     failures: Arc<Mutex<Vec<PlaybackFailure>>>,
     /// The spectrum of what plays, shared with the player the views read.
     spectrum: Arc<Mutex<Option<Arc<Spectrum>>>>,
+    /// Observers notified on the engine thread when a transition-visible
+    /// snapshot field changes.
+    watchers: Arc<Mutex<Vec<crate::StateWatcher>>>,
     /// Where the bytes of what plays have got to, if they come in over the
     /// network.
     download: Option<DownloadStatus>,
+    /// [cfg(test)] how many `sync()` calls took the unchanged early-return
+    /// branch, so the unchanged-sync test can prove it actually hits it.
+    #[cfg(test)]
+    sync_unchanged: AtomicUsize,
 }
 
 impl Engine {
     pub(crate) fn new(
-        shared: Arc<RwLock<Snapshot>>,
+        shared: Arc<RwLock<Arc<Snapshot>>>,
         sources: Sources,
         cache: Cache,
         tx: Sender<Command>,
         failures: Arc<Mutex<Vec<PlaybackFailure>>>,
         skips: Arc<Mutex<u64>>,
         spectrum: Arc<Mutex<Option<Arc<Spectrum>>>>,
+        watchers: Arc<Mutex<Vec<crate::StateWatcher>>>,
     ) -> Self {
         // Remote commands run one after another, off the engine's thread, for
         // a pause and a play not to pass each other on the way to a plugin.
+        // This is a resident worker of its own, not a per-track pool job.
         let (remote_tx, remote_rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
         std::thread::Builder::new()
             .name("jiyin-remote".into())
@@ -451,6 +484,7 @@ impl Engine {
                 }
             })
             .ok();
+        let generation = Arc::new(AtomicU64::new(0));
         Self {
             shared,
             sources,
@@ -466,6 +500,7 @@ impl Engine {
             watch: None,
             mode: Mode::Idle,
             gen: 0,
+            generation,
             playing: false,
             loading: false,
             error: String::new(),
@@ -476,6 +511,9 @@ impl Engine {
             seeking: false,
             seek_to: Duration::ZERO,
             seek_gen: 0,
+            seek: Arc::new((Mutex::new(SeekSlot::default()), Condvar::new())),
+            seek_started: false,
+            seek_stop: Arc::new(AtomicBool::new(false)),
             stream: None,
             pending: Duration::ZERO,
             lyrics: None,
@@ -504,7 +542,10 @@ impl Engine {
             est_pending: HashSet::new(),
             failures,
             spectrum,
+            watchers,
             download: None,
+            #[cfg(test)]
+            sync_unchanged: AtomicUsize::new(0),
         }
     }
 
@@ -929,12 +970,14 @@ impl Engine {
                         if source.info().playback != Playback::Remote {
                             let source_id = track.source.clone().unwrap_or_default();
                             if !self.cache.has(&source_id, &track.id, &quality) {
-                                self.ahead = Some(Ahead::start(
-                                    source,
-                                    self.cache.clone(),
-                                    &track,
-                                    &quality,
-                                ));
+                            self.ahead = Some(Ahead::start(
+                                source,
+                                self.cache.clone(),
+                                &track,
+                                &quality,
+                                self.gen,
+                                Some(self.generation.clone()),
+                            ));
                             }
                         }
                     }
@@ -963,6 +1006,8 @@ impl Engine {
                                 self.cache.clone(),
                                 &track,
                                 &quality,
+                                self.gen,
+                                Some(self.generation.clone()),
                             ));
                         }
                     }
@@ -1021,6 +1066,7 @@ impl Engine {
         };
         self.stop_audio();
         self.gen += 1;
+        self.generation.store(self.gen, Ordering::Relaxed);
         let gen = self.gen;
         self.queue.set_at(position as i32);
         self.loading = false;
@@ -1050,6 +1096,7 @@ impl Engine {
         };
         self.stop_audio();
         self.gen += 1;
+        self.generation.store(self.gen, Ordering::Relaxed);
         let gen = self.gen;
         self.queue.set_at(position as i32);
         self.loading = true;
@@ -1077,18 +1124,15 @@ impl Engine {
         let pre = self.take_ahead(&track, &quality);
         let cache = self.cache.clone();
         let tx = self.tx.clone();
-        std::thread::Builder::new()
-            .name("jiyin-load".into())
-            .spawn(move || {
-                let result = open_audio(source.as_ref(), &track, &quality, &cache, pre, tx.clone());
-                let _ = tx.send(Command::Loaded {
-                    gen,
-                    result,
-                    skipped,
-                    dir,
-                });
-            })
-            .ok();
+        pool::spawn_io(move || {
+            let result = open_audio(source.as_ref(), &track, &quality, &cache, pre, tx.clone());
+            let _ = tx.send(Command::Loaded {
+                gen,
+                result,
+                skipped,
+                dir,
+            });
+        });
     }
 
     fn failed(&mut self, message: String, skipped: usize, dir: i32) {
@@ -1113,20 +1157,17 @@ impl Engine {
 
     fn load_lyrics(&self, gen: u64, source: Arc<dyn Source>, id: String) {
         let tx = self.tx.clone();
-        std::thread::Builder::new()
-            .name("jiyin-lyrics".into())
-            .spawn(move || {
-                let lines = if source.can("lyrics") {
-                    source
-                        .lyrics(&id)
-                        .map(|lyrics| from_source(Some(&lyrics)))
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                let _ = tx.send(Command::Lyrics { gen, lines });
-            })
-            .ok();
+        pool::spawn(move || {
+            let lines = if source.can("lyrics") {
+                source
+                    .lyrics(&id)
+                    .map(|lyrics| from_source(Some(&lyrics)))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let _ = tx.send(Command::Lyrics { gen, lines });
+        });
     }
 
     fn load_remote(&mut self, gen: u64, source: Arc<dyn Source>, play: bool, from: Duration) {
@@ -1305,6 +1346,18 @@ impl Engine {
             self.sync();
             return;
         }
+        // The decoder reached its end and `ended()` stopped playback. The
+        // rodio output is empty (not paused) and can never produce sound
+        // again by simply calling play(), so reload the current track from
+        // zero: pressing play at the end restarts the song from the head.
+        if !self.loading
+            && self.out.as_ref().is_some_and(|out| out.empty())
+            && !self.queue.is_empty()
+        {
+            let position = self.queue.at().max(0) as usize;
+            self.load(position, true, Duration::ZERO, 0, 0);
+            return;
+        }
         self.playing = true;
         self.record();
         let paused = self.out.as_ref().map(|out| out.is_paused()).unwrap_or(false);
@@ -1378,26 +1431,102 @@ impl Engine {
         let gen = self.seek_gen;
         self.seeking = true;
         self.seek_to = position;
-        // Paused, it jumps at once; playing, it pauses for the jump, so the
-        // output fades over a few milliseconds rather than clicking.
-        let gap = if out.is_paused() && !was_seeking {
-            Duration::ZERO
-        } else {
+        // Paused, or a later request while a seek is already on its way: jump
+        // at once and do not pause again; the first request from playing pauses
+        // for the gap, so the output fades over a few milliseconds rather than
+        // clicking.
+        let gap = if !was_seeking && !out.is_paused() {
             out.pause();
             SEEK_GAP
+        } else {
+            Duration::ZERO
         };
-        let tx = self.tx.clone();
-        std::thread::Builder::new()
-            .name("jiyin-seek".into())
-            .spawn(move || {
-                if !gap.is_zero() {
-                    std::thread::sleep(gap);
-                }
-                let _ = out.try_seek(position);
-                let _ = tx.send(Command::SeekLanded { gen });
-            })
-            .ok();
+        {
+            let (lock, cvar) = &*self.seek;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            // The new request overwrites what has not been landed yet.
+            state.pending = Some((gen, position, out.clone(), gap));
+            cvar.notify_one();
+        }
+        self.ensure_seek_worker();
         self.sync();
+    }
+
+    /// Starts the single resident seek worker the first time a seek goes out;
+    /// later requests just refill its slot. If spawning fails, the seek state
+    /// is rolled back so a later seek can retry rather than hang waiting.
+    fn ensure_seek_worker(&mut self) {
+        if self.seek_started {
+            return;
+        }
+        let shared = self.seek.clone();
+        let stop = self.seek_stop.clone();
+        let tx = self.tx.clone();
+        match std::thread::Builder::new()
+            .name("jiyin-seek".into())
+            .spawn(move || Self::seek_worker(shared, stop, tx))
+        {
+            Ok(_) => {
+                self.seek_started = true;
+                #[cfg(test)]
+                SEEK_SPAWNED.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(_) => {
+                // No worker exists: drop the pending target and end the wait,
+                // leaving seek_started false so the next seek retries spawn.
+                let (lock, _) = &*self.seek;
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                state.pending = None;
+                self.seeking = false;
+            }
+        }
+    }
+
+    /// The resident seek worker: waits for the latest seek in the slot, waits
+    /// out its gap, lands it, and reports the landed generation back. It stops
+    /// on the engine's signal and is not joined.
+    fn seek_worker(
+        shared: Arc<(Mutex<SeekSlot>, Condvar)>,
+        stop: Arc<AtomicBool>,
+        tx: Sender<Command>,
+    ) {
+        let (lock, cvar) = &*shared;
+        loop {
+            let pending = {
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some(pending) = state.pending.take() {
+                        break pending;
+                    }
+                    state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let (gen, position, out, gap) = pending;
+            if !gap.is_zero() {
+                std::thread::sleep(gap);
+            }
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            // A newer seek may have overwritten the slot during the gap: skip
+            // the old target, land only the latest, and go back to wait.
+            {
+                let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((latest_gen, ..)) = state.pending.as_ref() {
+                    if *latest_gen != gen {
+                        continue;
+                    }
+                }
+            }
+            let _ = out.try_seek(position);
+            // The engine went away: the channel is closed, so the worker stops.
+            if tx.send(Command::SeekLanded { gen }).is_err() {
+                return;
+            }
+        }
     }
 
     fn seek_landed(&mut self, gen: u64) {
@@ -1556,6 +1685,8 @@ impl Engine {
                     self.cache.clone(),
                     &next,
                     &quality,
+                    self.gen,
+                    Some(self.generation.clone()),
                 ));
             }
         }
@@ -1568,13 +1699,10 @@ impl Engine {
                     self.est_pending.insert(key.clone());
                     let path = self.cache.path(&source_id, &next.id, &quality);
                     let tx = self.tx.clone();
-                    std::thread::Builder::new()
-                        .name("jiyin-analyze".into())
-                        .spawn(move || {
-                            let result = analyze_file(&path);
-                            let _ = tx.send(Command::NextEstimate { key, result });
-                        })
-                        .ok();
+                    pool::spawn_io(move || {
+                        let result = analyze_file(&path);
+                        let _ = tx.send(Command::NextEstimate { key, result });
+                    });
                 }
             }
         }
@@ -1777,6 +1905,7 @@ impl Engine {
         }
         self.queue.set_at(xfade.next_position as i32);
         self.gen += 1;
+        self.generation.store(self.gen, Ordering::Relaxed);
         let gen = self.gen;
         self.lyrics = None;
         self.lyrics_loaded = false;
@@ -1870,24 +1999,21 @@ impl Engine {
         let source_id = source.info().id;
         let gen = self.gen;
         let tx = self.tx.clone();
-        std::thread::Builder::new()
-            .name("jiyin-remote-poll".into())
-            .spawn(move || {
-                let result = source.remote_state().map(Some).map_err(|error| {
-                    let failure = matches!(
-                        error.kind(),
-                        SourceErrorKind::SignIn | SourceErrorKind::Setup
-                    )
-                    .then(|| (error.kind(), error.reason_text().to_string()));
-                    RemoteProblem {
-                        message: error_text(&error),
-                        source: source_id,
-                        failure,
-                    }
-                });
-                let _ = tx.send(Command::RemoteState { gen, result });
-            })
-            .ok();
+        pool::spawn(move || {
+            let result = source.remote_state().map(Some).map_err(|error| {
+                let failure = matches!(
+                    error.kind(),
+                    SourceErrorKind::SignIn | SourceErrorKind::Setup
+                )
+                .then(|| (error.kind(), error.reason_text().to_string()));
+                RemoteProblem {
+                    message: error_text(&error),
+                    source: source_id,
+                    failure,
+                }
+            });
+            let _ = tx.send(Command::RemoteState { gen, result });
+        });
     }
 
     fn remote_state(
@@ -2007,6 +2133,7 @@ impl Engine {
     /// Makes the current track the one the source plays itself.
     fn follow(&mut self, position: usize, state: &RemoteState) {
         self.gen += 1;
+        self.generation.store(self.gen, Ordering::Relaxed);
         let gen = self.gen;
         self.queue.set_at(position as i32);
         self.refresh_order();
@@ -2049,10 +2176,7 @@ impl Engine {
         }
         self.recorded = key;
         if let Some(source) = self.source_of(&track) {
-            std::thread::Builder::new()
-                .name("jiyin-played".into())
-                .spawn(move || source.played(track))
-                .ok();
+            pool::spawn(move || source.played(track));
         }
     }
 
@@ -2069,14 +2193,11 @@ impl Engine {
         let gen = self.radio_gen;
         let feed = radio.feed.clone();
         let tx = self.tx.clone();
-        std::thread::Builder::new()
-            .name("jiyin-radio".into())
-            .spawn(move || {
-                feed(Box::new(move |tracks| {
-                    let _ = tx.send(Command::Feed { gen, tracks });
-                }));
-            })
-            .ok();
+        pool::spawn_io(move || {
+            feed(Box::new(move |tracks| {
+                let _ = tx.send(Command::Feed { gen, tracks });
+            }));
+        });
     }
 
     fn await_feed(&mut self) {
@@ -2157,33 +2278,116 @@ impl Engine {
     fn sync(&mut self) {
         let position = self.position();
         let duration = self.duration();
-        let mut snapshot = self.shared.write().unwrap();
-        snapshot.track = self.queue.current().cloned();
-        snapshot.queue = self.queue_arc.clone();
-        snapshot.order = self.order_arc.clone();
-        snapshot.at = self.queue.at();
-        snapshot.playing = self.playing;
-        snapshot.loading = self.loading
+        let track = self.queue.current().cloned().map(Arc::new);
+        let at = self.queue.at();
+        let playing = self.playing;
+        let loading = self.loading
             || self.awaiting
             || self.watch.as_ref().is_some_and(|watch| watch.starved());
-        snapshot.ready = self.mode == Mode::Local && self.out.is_some()
+        let ready = self.mode == Mode::Local && self.out.is_some()
             || self.remote.as_ref().map(|r| r.started).unwrap_or(false);
-        snapshot.position = position;
-        snapshot.duration = duration;
-        snapshot.volume = self.volume;
-        snapshot.shuffle = self.queue.shuffle();
-        snapshot.repeat = self.queue.repeat();
-        snapshot.error = self.error.clone();
-        snapshot.downloaded = self
+        let volume = self.volume;
+        let shuffle = self.queue.shuffle();
+        let repeat = self.queue.repeat();
+        let error = self.error.clone();
+        let downloaded = self
             .download
             .as_ref()
             .and_then(|download| download.progress())
             .unwrap_or(1.0);
-        snapshot.lyrics = self.lyrics.clone();
-        snapshot.lyrics_loaded = self.lyrics_loaded;
-        snapshot.radio = self.radio.as_ref().map(|r| r.name.clone()).unwrap_or_default();
-        snapshot.stream = self.stream.clone();
+        let lyrics = self.lyrics.clone();
+        let lyrics_loaded = self.lyrics_loaded;
+        let radio = self.radio.as_ref().map(|r| r.name.clone()).unwrap_or_default();
+        let stream = self.stream.clone();
+
+        let mut guard = self.shared.write().unwrap_or_else(|e| e.into_inner());
+        let cached = &**guard;
+        let unchanged = option_arc_eq(&cached.track, &track)
+            && Arc::ptr_eq(&cached.queue, &self.queue_arc)
+            && Arc::ptr_eq(&cached.order, &self.order_arc)
+            && cached.at == at
+            && cached.playing == playing
+            && cached.loading == loading
+            && cached.ready == ready
+            && cached.position == position
+            && cached.duration == duration
+            && cached.volume == volume
+            && cached.shuffle == shuffle
+            && cached.repeat == repeat
+            && cached.error == error
+            && (cached.downloaded - downloaded).abs() < f32::EPSILON
+            && option_arc_ptr_eq(&cached.lyrics, &lyrics)
+            && cached.lyrics_loaded == lyrics_loaded
+            && cached.radio == radio
+            && cached.stream == stream;
+        if unchanged {
+            // Even when nothing else changed (paused, or the audio clock has
+            // not moved yet), the sample timestamp must advance so views do
+            // not keep extrapolating from a stale instant and jump when the
+            // next engine sync lands.
+            #[cfg(test)]
+            self.sync_unchanged.fetch_add(1, Ordering::Relaxed);
+            Arc::make_mut(&mut guard).sampled_at = Some(Instant::now());
+            return;
+        }
+        let old = Arc::clone(&guard);
+        let snapshot = Arc::make_mut(&mut guard);
+        snapshot.track = track;
+        snapshot.queue = self.queue_arc.clone();
+        snapshot.order = self.order_arc.clone();
+        snapshot.at = at;
+        snapshot.playing = playing;
+        snapshot.loading = loading;
+        snapshot.ready = ready;
+        snapshot.position = position;
+        snapshot.duration = duration;
+        snapshot.volume = volume;
+        snapshot.shuffle = shuffle;
+        snapshot.repeat = repeat;
+        snapshot.error = error;
+        snapshot.downloaded = downloaded;
+        snapshot.lyrics = lyrics;
+        snapshot.lyrics_loaded = lyrics_loaded;
+        snapshot.radio = radio;
+        snapshot.stream = stream;
         snapshot.sampled_at = Some(Instant::now());
+        let changed = crate::Player::transition_changed(&old, &snapshot);
+        drop(guard);
+        if changed {
+            // Fire the watchers outside the shared-snapshot lock. They run on
+            // this engine thread and must schedule their own UI work back on
+            // the main thread.
+            let watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
+            for watcher in watchers.iter() {
+                watcher();
+            }
+        }
+    }
+}
+
+fn option_arc_eq(a: &Option<Arc<Track>>, b: &Option<Arc<Track>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn option_arc_ptr_eq<T: ?Sized>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Tell the resident seek worker to stop and wake it up; it exits on
+        // its own, and is not joined so dropping never blocks this thread.
+        self.seek_stop.store(true, Ordering::Relaxed);
+        let (_, cvar) = &*self.seek;
+        cvar.notify_all();
     }
 }
 
@@ -2353,6 +2557,13 @@ fn norm_gain(stream: &Stream) -> f32 {
 mod tests {
     use super::*;
 
+    /// Serializes the tests that call `seek()`: the resident seek worker spawn
+    /// counter (`SEEK_SPAWNED`) is global, so two seek tests running in
+    /// parallel would otherwise count each other's spawns and fail the
+    /// "worker started once" assertion. The lock only guards tests; production
+    /// code is unchanged.
+    static SEEK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_smooth_handover_keeps_the_power_and_others_swap() {
         let (out, incoming) = Curve::Smooth.gains(0.);
@@ -2409,8 +2620,8 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Command::Wake)));
     }
 
-    fn stand_in_engine(dir: &std::path::Path) -> (Engine, Receiver<Command>, Arc<RwLock<Snapshot>>) {
-        let shared = Arc::new(RwLock::new(Snapshot::default()));
+    fn stand_in_engine(dir: &std::path::Path) -> (Engine, Receiver<Command>, Arc<RwLock<Arc<Snapshot>>>) {
+        let shared = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
         let (tx, rx) = mpsc::channel();
         let engine = Engine::new(
             shared.clone(),
@@ -2420,14 +2631,52 @@ mod tests {
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(0u64)),
             Arc::new(Mutex::new(None)),
+            Arc::new(Mutex::new(Vec::new())),
         );
         (engine, rx, shared)
+    }
+
+    #[test]
+    fn watcher_fires_on_transition_not_on_unchanged_sync() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("jiyin-engine-watch-{}", std::process::id()));
+        let shared = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let (tx, _rx) = mpsc::channel();
+        let watchers: Arc<Mutex<Vec<crate::StateWatcher>>> = Arc::new(Mutex::new(Vec::new()));
+        let hits = Arc::new(AtomicUsize::new(0));
+        {
+            let counted = hits.clone();
+            watchers.lock().unwrap().push(Arc::new(move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }));
+        }
+        let mut engine = Engine::new(
+            shared.clone(),
+            Arc::new(|_| None),
+            Cache::new(&dir),
+            tx,
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(0u64)),
+            Arc::new(Mutex::new(None)),
+            watchers,
+        );
+        // Fresh engine, default snapshot: nothing transitions, watcher silent.
+        engine.sync();
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+        // A play/pause transition lands: the watcher fires once.
+        engine.playing = true;
+        engine.sync();
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        // Re-publishing an unchanged snapshot must not wake the watcher again.
+        engine.sync();
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
     }
 
     // A seek shows where it goes until the jump lands, off the engine's
     // thread, and one overtaken by a later seek doesn't land it.
     #[test]
     fn a_seek_shows_where_it_goes_until_it_lands() {
+        let _guard = SEEK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("jiyin-engine-test-{}", std::process::id()));
         let (mut engine, rx, _) = stand_in_engine(&dir);
         // A player with nothing appended, standing in for the output.
@@ -2457,6 +2706,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // A burst of rapid seeks goes to one resident worker: only the latest
+    // target lands, the worker is started once, and an old generation arriving
+    // late still can't take the engine over.
+    #[test]
+    fn rapid_seeks_land_only_the_latest_on_one_worker() {
+        let _guard = SEEK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("jiyin-engine-rapid-{}", std::process::id()));
+        let (mut engine, rx, _) = stand_in_engine(&dir);
+        engine.out = Some(Arc::new(rodio::Player::new().0));
+        engine.mode = Mode::Local;
+        engine.playing = true;
+        let before = SEEK_SPAWNED.load(Ordering::Relaxed);
+        for i in 0..30 {
+            engine.seek(Duration::from_secs(i * 3));
+        }
+        let final_gen = engine.seek_gen;
+        assert_eq!(final_gen, 30);
+        let mut landed = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(Command::SeekLanded { gen }) => landed.push(gen),
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+                Err(_) => break,
+            }
+        }
+        assert!(!landed.is_empty(), "the final seek didn't land");
+        assert_eq!(landed.last(), Some(&final_gen));
+        assert!(landed.iter().all(|gen| *gen <= final_gen));
+        // The resident worker was started once for this burst of seeks.
+        assert_eq!(SEEK_SPAWNED.load(Ordering::Relaxed) - before, 1);
+        engine.seek_landed(final_gen);
+        assert!(!engine.seeking);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Dropping the engine signals the seek worker to stop and wakes it, without
+    // joining it; the worker exits on its own rather than leaking a parked thread.
+    #[test]
+    fn dropping_engine_signals_the_seek_worker_to_stop() {
+        let _guard = SEEK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("jiyin-engine-drop-{}", std::process::id()));
+        let (mut engine, _rx, _) = stand_in_engine(&dir);
+        engine.out = Some(Arc::new(rodio::Player::new().0));
+        engine.mode = Mode::Local;
+        engine.playing = true;
+        engine.seek(Duration::from_secs(5));
+        assert!(engine.seek_started);
+        let stopped = engine.seek_stop.clone();
+        drop(engine);
+        assert!(stopped.load(Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn track(id: &str) -> Track {
         Track {
             id: id.into(),
@@ -2470,6 +2774,7 @@ mod tests {
     // pressed; play then opens the track at the saved spot.
     #[test]
     fn a_paused_restore_does_not_open_audio_until_play() {
+        let _guard = SEEK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "jiyin-engine-restore-test-{}",
             std::process::id()
@@ -2480,7 +2785,7 @@ mod tests {
         });
         let fallback = source.clone();
         let sources: Sources = Arc::new(move |id: &str| (id == "s").then(|| fallback.clone()));
-        let shared = Arc::new(RwLock::new(Snapshot::default()));
+        let shared = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
         let (tx, _rx) = mpsc::channel();
         let mut engine = Engine::new(
             shared.clone(),
@@ -2490,6 +2795,7 @@ mod tests {
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(0u64)),
             Arc::new(Mutex::new(None)),
+            Arc::new(Mutex::new(Vec::new())),
         );
         engine.handle(Command::Restore(crate::Session {
             queue: vec![track("a")],
@@ -2567,6 +2873,69 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    // End of the queue with Repeat::Off stops at the last track; pressing play
+    // must reload that track from zero instead of staying silent on an empty,
+    // finished rodio output.
+    #[test]
+    fn play_after_the_queue_ended_restarts_the_track_from_zero() {
+        let _guard = SEEK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "jiyin-engine-end-restart-{}",
+            std::process::id()
+        ));
+        let (mut engine, _rx, _) = stand_in_engine(&dir);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let source: Arc<dyn Source> = Arc::new(Asked {
+            asked: asked.clone(),
+        });
+        let lookup = source.clone();
+        engine.sources = Arc::new(move |id: &str| (id == "s").then(|| lookup.clone()));
+        engine.mode = Mode::Local;
+        engine.out = Some(Arc::new(rodio::Player::new().0)); // finished/empty output
+        engine.queue.replace(vec![track("a"), track("b")], Some(1));
+        engine.refresh_order();
+        engine.playing = true;
+        engine.pending = Duration::from_secs(180);
+        engine.ended();
+        assert!(!engine.playing, "Repeat::Off at the last track stops");
+        assert_eq!(engine.queue.at(), 1);
+
+        engine.toggle();
+        assert_eq!(engine.pending, Duration::ZERO, "play at ended must restart at 0");
+        assert!(engine.playing && engine.loading);
+        assert_eq!(engine.queue.at(), 1, "restart keeps the current track");
+        assert!(engine.gen >= 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // With a following track, reaching the end advances automatically.
+    #[test]
+    fn ended_advances_to_the_next_track_playing() {
+        let _guard = SEEK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "jiyin-engine-end-next-{}",
+            std::process::id()
+        ));
+        let (mut engine, _rx, _) = stand_in_engine(&dir);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let source: Arc<dyn Source> = Arc::new(Asked {
+            asked: asked.clone(),
+        });
+        let lookup = source.clone();
+        engine.sources = Arc::new(move |id: &str| (id == "s").then(|| lookup.clone()));
+        engine.mode = Mode::Local;
+        engine.out = Some(Arc::new(rodio::Player::new().0)); // empty = ended
+        engine.queue.replace(vec![track("a"), track("b")], Some(0));
+        engine.refresh_order();
+        engine.playing = true;
+        engine.ended();
+        assert_eq!(engine.queue.at(), 1, "ended should auto-advance");
+        assert!(engine.playing, "the next track must start playing");
+        assert_eq!(engine.pending, Duration::ZERO);
+        assert!(engine.loading);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // The next track is asked for ahead; the last has nothing after it, and
@@ -2793,7 +3162,7 @@ mod tests {
         });
         let cache = Cache::new(&dir);
         let track = track("b");
-        let ahead = Ahead::start(source.clone(), cache.clone(), &track, "high");
+        let ahead = Ahead::start(source.clone(), cache.clone(), &track, "high", 0, None);
         let (tx, _rx) = mpsc::channel();
         let loaded = open_audio(
             source.as_ref(),
@@ -2807,5 +3176,110 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), 1);
         assert_eq!(loaded.stream.url, url);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_refreshes_the_sample_time_even_when_nothing_else_changed() {
+        let dir = std::env::temp_dir().join(format!("jiyin-sync-sample-{}", std::process::id()));
+        let (mut engine, _rx, shared) = stand_in_engine(&dir);
+        engine.sync();
+        let first_snap = {
+            let guard = shared.read().unwrap();
+            guard.clone()
+        };
+        let first = first_snap
+            .sampled_at
+            .expect("first sync timestamps the sample");
+        // Between the two syncs the engine state is untouched, so the second
+        // sync must take the unchanged early-return branch rather than rebuild
+        // the snapshot from scratch.
+        let unchanged_before = engine.sync_unchanged.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(15));
+        engine.sync();
+        let unchanged_hits =
+            engine.sync_unchanged.load(Ordering::Relaxed) - unchanged_before;
+        assert_eq!(
+            unchanged_hits, 1,
+            "the second sync must take the unchanged early-return branch"
+        );
+        let second_snap = {
+            let guard = shared.read().unwrap();
+            guard.clone()
+        };
+        let second = second_snap
+            .sampled_at
+            .expect("second sync timestamps the sample");
+        assert!(
+            second > first,
+            "an unchanged sync must still refresh sampled_at or views extrapolate from a stale clock"
+        );
+        // The early-return branch only refreshes sampled_at; every other field
+        // must still match the first snapshot.
+        assert_eq!(second_snap.position, first_snap.position);
+        assert_eq!(second_snap.duration, first_snap.duration);
+        assert_eq!(second_snap.at, first_snap.at);
+        assert_eq!(second_snap.playing, first_snap.playing);
+        assert_eq!(second_snap.loading, first_snap.loading);
+        assert_eq!(second_snap.ready, first_snap.ready);
+        assert_eq!(second_snap.volume, first_snap.volume);
+        assert_eq!(second_snap.shuffle, first_snap.shuffle);
+        assert_eq!(second_snap.repeat, first_snap.repeat);
+        assert_eq!(second_snap.error, first_snap.error);
+        assert!(
+            (second_snap.downloaded - first_snap.downloaded).abs() < f32::EPSILON
+        );
+        assert_eq!(second_snap.lyrics_loaded, first_snap.lyrics_loaded);
+        assert_eq!(second_snap.radio, first_snap.radio);
+        assert_eq!(second_snap.stream, first_snap.stream);
+        assert!(option_arc_eq(&second_snap.track, &first_snap.track));
+        assert!(Arc::ptr_eq(&second_snap.queue, &first_snap.queue));
+        assert!(Arc::ptr_eq(&second_snap.order, &first_snap.order));
+        assert!(option_arc_ptr_eq(&second_snap.lyrics, &first_snap.lyrics));
+    }
+
+    #[test]
+    fn transition_key_combines_source_id_quality() {
+        let t = Track { id: "1".into(), source: Some("net".into()), ..Track::default() };
+        assert_eq!(transition_key(&t, "high"), "net\u{0}1\u{0}high");
+        let t = Track { id: "2".into(), source: None, ..Track::default() };
+        assert_eq!(transition_key(&t, "standard"), "\u{0}2\u{0}standard");
+    }
+
+    #[test]
+    fn option_arc_eq_follows_pointer_then_value() {
+        let a = Arc::new(Track { id: "x".into(), ..Track::default() });
+        let b = Arc::new(Track { id: "x".into(), ..Track::default() });
+        assert!(option_arc_eq(&Some(a.clone()), &Some(a.clone())));
+        assert!(option_arc_eq(&Some(a.clone()), &Some(b.clone())));
+        assert!(!option_arc_eq(&Some(a), &None));
+        let none: Option<Arc<Track>> = None;
+        assert!(option_arc_eq(&none, &none));
+        assert!(!option_arc_eq(&none, &Some(b)));
+    }
+
+    #[test]
+    fn norm_gain_stays_one_with_no_levels_and_caps_at_the_peak() {
+        let flat = Stream { url: "u".into(), kind: "mp3".into(), ..Stream::default() };
+        assert_eq!(norm_gain(&flat), 1.0);
+        // A hot peak caps the gain so it never clips above 1/peak.
+        let hot = Stream {
+            url: "u".into(),
+            kind: "mp3".into(),
+            peak: 0.5,
+            gain: 0.0,
+            ..Stream::default()
+        };
+        let g = norm_gain(&hot);
+        assert!(g <= 1.0 / 0.5 + 1e-6);
+        assert!(g > 1.0);
+    }
+
+    #[test]
+    fn error_text_prefers_the_source_reason_where_one_exists() {
+        assert_eq!(error_text(&SourceError::sign_in("")), "Sign in to play this song");
+        assert_eq!(error_text(&SourceError::unavailable("")), "This song isn't available");
+        assert_eq!(error_text(&SourceError::setup("missing plugin")), "missing plugin");
+        assert_eq!(error_text(&SourceError::unsupported("")), "Not supported by this source");
+        assert_eq!(error_text(&SourceError::message("boom")), "boom");
     }
 }

@@ -6114,6 +6114,39 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_impl(bounds, image_bounds, corner_radii, data, frame_index, grayscale, false)
+    }
+
+    /// Like [`Self::paint_image`], but keeps fractional device-pixel bounds
+    /// instead of snapping the quad to the physical pixel grid. The D3D shader
+    /// already transforms float bounds and samples the atlas bilinearly, so a
+    /// slowly moving/zooming image can be resampled at sub-pixel positions and
+    /// animates smoothly instead of stepping once per whole pixel.
+    ///
+    /// Only valid for an image drawn 1:1 into its own bounds (no source
+    /// sub-rect cropping, which still rounds to whole texels).
+    pub fn paint_image_subpixel(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+    ) -> Result<()> {
+        self.paint_image_impl(bounds, image_bounds, corner_radii, data, frame_index, grayscale, true)
+    }
+
+    fn paint_image_impl(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        subpixel: bool,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -6158,7 +6191,21 @@ impl Window {
         self.image_atlas_cache
             .record_painted(&data, frame_index, tile.texture_id, frame_bytes);
 
-        let visible_bounds_snapped = self.snap_bounds(visible_bounds);
+        let visible_bounds_snapped = if subpixel {
+            let scale = self.scale_factor();
+            Bounds {
+                origin: point(
+                    ScaledPixels(visible_bounds.origin.x.0 * scale),
+                    ScaledPixels(visible_bounds.origin.y.0 * scale),
+                ),
+                size: size(
+                    ScaledPixels(visible_bounds.size.width.0 * scale),
+                    ScaledPixels(visible_bounds.size.height.0 * scale),
+                ),
+            }
+        } else {
+            self.snap_bounds(visible_bounds)
+        };
 
         let sub_tile = if visible_bounds == image_bounds {
             tile

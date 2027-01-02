@@ -3,12 +3,19 @@
 //! `internal/player/stream.go` measures it for the visualizers: 24 bands
 //! spaced evenly in pitch from 40 Hz to 14 kHz, each scaled from -60 to
 //! -8 dB, with higher bands tilted up as the ear hears them.
+//!
+//! R2-3: the audio callback thread only mixes to mono and hands each chunk
+//! to a bounded channel; the FFT and chroma analysis run on a dedicated
+//! `jiyin-spectrum` worker thread. The synchronous [`Spectrum::feed_chunk`]
+//! path is kept for the offline file analysis and the unit tests.
 
 use rodio::source::SeekError;
 use rodio::{ChannelCount, Sample, SampleRate, Source};
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// How many bands the visualizers read, as `Bands` in `stream.go`.
@@ -16,6 +23,13 @@ pub const BANDS: usize = 24;
 
 /// How many frames one measured chunk holds, as `fftSize` in `stream.go`.
 pub(crate) const FFT_SIZE: usize = 1024;
+
+/// How many chunks the analysis channel can hold before the newest is
+/// dropped. The audio thread never blocks on a full channel.
+const RING_CAP: usize = 4;
+
+/// Pitch-class table sentinel: this bin is outside the chroma hearing range.
+const PC_SKIP: u8 = 255;
 
 /// What the smart transition hears of a song as it plays: its tempo, and the
 /// pitch class its key sits on.
@@ -30,6 +44,12 @@ pub(crate) struct Estimate {
     pub key_conf: f32,
 }
 
+/// A chunk handed from the audio thread to the analysis thread. Closing the
+/// channel signals the worker to exit; there is no explicit shutdown message.
+enum Cmd {
+    Chunk { epoch: u64, samples: Vec<f32> },
+}
+
 /// The spectrum of one stream, keeping the bands of the last chunk decoded,
 /// and what the last few seconds of chunks say of tempo and key.
 pub(crate) struct Spectrum {
@@ -39,8 +59,27 @@ pub(crate) struct Spectrum {
     latest: Mutex<Latest>,
     tempo: Mutex<Tempo>,
     /// Reused per chunk so the FFT no longer allocates a 16 KB vector ~40
-    /// times a second on the audio thread.
+    /// times a second. Only touched by the analysis thread (or by the
+    /// synchronous offline caller), so the inner lock is uncontended.
     scratch: Mutex<Vec<Complex>>,
+    /// Per-bin pitch class, precomputed from the sample rate; `PC_SKIP`
+    /// marks bins outside the chroma range.
+    pc_table: Vec<u8>,
+    /// Highest bin that falls in the chroma hearing range.
+    high_bin: usize,
+    /// Onset-flux low band bins, precomputed from the sample rate.
+    low_from: usize,
+    low_to: usize,
+    /// Generation bumped by [`Spectrum::clear`]; stale chunks queued before a
+    /// seek are discarded by the analysis thread.
+    epoch: AtomicU64,
+    tx: Mutex<Option<SyncSender<Cmd>>>,
+    rx: Mutex<Option<Receiver<Cmd>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// True while the worker thread is alive, for lifecycle tests.
+    running: AtomicBool,
+    /// Chunks successfully handed to the analysis channel, for tests.
+    sent: AtomicU64,
 }
 
 struct Latest {
@@ -77,23 +116,40 @@ impl Spectrum {
     pub(crate) fn new(rate: u32) -> Self {
         let window: Vec<f32> = (0..FFT_SIZE)
             .map(|i| {
-                (0.5 - 0.5 * (2. * std::f64::consts::PI * i as f64 / (FFT_SIZE - 1) as f64).cos())
+                (0.5 - 0.5 * (2. * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32).cos())
                     as f32
             })
             .collect();
         let rate_raw = rate.max(1);
-        let rate = rate_raw as f64;
+        let rate_f64 = rate_raw as f64;
         let mut edges = [0usize; BANDS + 1];
         let lo = 40f64.ln();
         let hi = 14000f64.ln();
         for (i, edge) in edges.iter_mut().enumerate() {
             let f = (lo + (hi - lo) * i as f64 / BANDS as f64).exp();
-            *edge = ((f * FFT_SIZE as f64 / rate) as isize)
+            *edge = ((f * FFT_SIZE as f64 / rate_f64) as isize)
                 .clamp(1, (FFT_SIZE / 2 - 1) as isize) as usize;
         }
         for i in 1..=BANDS {
             edges[i] = edges[i].max(edges[i - 1] + 1);
         }
+
+        let half = FFT_SIZE / 2 - 1;
+        let mut pc_table = vec![PC_SKIP; half + 1];
+        let mut high_bin = 1usize;
+        for k in 1..=half {
+            let f = k as f32 * rate_raw as f32 / FFT_SIZE as f32;
+            if (55.0..=4000.0).contains(&f) {
+                let midi = 69. + 12. * (f / 440.).log2();
+                let pc = ((midi.round() as i32 % 12) + 12) % 12;
+                pc_table[k] = pc as u8;
+                high_bin = k;
+            }
+        }
+        let low_from = ((30. * FFT_SIZE as f64 / rate_f64) as usize).clamp(1, half);
+        let low_to = ((180. * FFT_SIZE as f64 / rate_f64) as usize).clamp(low_from, half);
+
+        let (tx, rx) = sync_channel(RING_CAP);
         Self {
             window,
             edges,
@@ -110,12 +166,83 @@ impl Spectrum {
                 frames: 0,
             }),
             scratch: Mutex::new(Vec::with_capacity(FFT_SIZE)),
+            pc_table,
+            high_bin,
+            low_from,
+            low_to,
+            epoch: AtomicU64::new(0),
+            tx: Mutex::new(Some(tx)),
+            rx: Mutex::new(Some(rx)),
+            thread: Mutex::new(None),
+            running: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
         }
     }
 
-    /// Measures one chunk's mono samples into the bands, as `analyze` in
-    /// `stream.go` does.
+    /// Starts the dedicated analysis thread the first time a [`Metered`]
+    /// shares this spectrum. Multiple metered instances on the same
+    /// [`Arc<Spectrum>`] reuse the one worker.
+    pub(crate) fn start_analysis(self: &Arc<Self>) {
+        let mut guard = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        let rx = {
+            let mut rx_guard = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+            rx_guard.take()
+        };
+        let Some(rx) = rx else { return };
+        let weak = Arc::downgrade(self);
+        let handle = std::thread::Builder::new()
+            .name("jiyin-spectrum".to_string())
+            .spawn(move || analysis_loop(weak, rx))
+            .ok();
+        if handle.is_some() {
+            self.running.store(true, Ordering::Relaxed);
+        }
+        *guard = handle;
+    }
+
+    /// Measures one chunk's mono samples inline, as `analyze` in `stream.go`
+    /// does. Used by the offline file analysis and the tests; the playback
+    /// path goes through [`Spectrum::push_chunk`] instead.
     pub(crate) fn feed_chunk(&self, chunk: &[f32]) {
+        self.analyze(chunk);
+    }
+
+    /// Hands one mono chunk to the analysis thread. The audio thread only
+    /// copies the chunk into the channel: on a full channel the newest chunk
+    /// is dropped instead of blocking, and a disconnected receiver is a
+    /// no-op.
+    fn push_chunk(&self, chunk: &[f32]) {
+        if chunk.len() < FFT_SIZE {
+            return;
+        }
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        let msg = Cmd::Chunk {
+            epoch,
+            samples: chunk.to_vec(),
+        };
+        let Ok(guard) = self.tx.lock() else { return };
+        let Some(tx) = guard.as_ref() else { return };
+        match tx.try_send(msg) {
+            Ok(()) => {
+                self.sent.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => {}
+        }
+    }
+
+    /// Chunks successfully handed to the analysis channel (tests only).
+    #[cfg(test)]
+    pub(crate) fn sent_chunks(&self) -> u64 {
+        self.sent.load(Ordering::Relaxed)
+    }
+
+    /// Measures one chunk's mono samples into the bands, on the analysis
+    /// thread or the synchronous offline caller.
+    fn analyze(&self, chunk: &[f32]) {
         if chunk.len() < FFT_SIZE {
             return;
         }
@@ -123,7 +250,7 @@ impl Spectrum {
         scratch.clear();
         scratch.reserve(FFT_SIZE);
         scratch.extend((0..FFT_SIZE).map(|i| Complex {
-            re: chunk[i] as f64 * self.window[i] as f64,
+            re: chunk[i] * self.window[i],
             im: 0.,
         }));
         fft(&mut scratch);
@@ -132,16 +259,16 @@ impl Spectrum {
         for (b, band) in bands.iter_mut().enumerate() {
             let from = self.edges[b];
             let to = self.edges[b + 1];
-            let mut sum = 0f64;
+            let mut sum = 0f32;
             for k in from..to {
-                sum += (x[k].re * x[k].re + x[k].im * x[k].im).sqrt();
+                sum += magnitude(x[k]);
             }
             let count = to.saturating_sub(from).max(1);
-            let mut mag = sum / count as f64 / (FFT_SIZE as f64 / 4.);
+            let mut mag = sum / count as f32 / (FFT_SIZE as f32 / 4.);
             // Higher bands carry less energy: tilt them up, as the ear hears.
-            mag *= 1. + b as f64 / 6.;
+            mag *= 1. + b as f32 / 6.;
             let db = 20. * (mag + 1e-9).log10();
-            *band = ((db + 60.) / 52.).clamp(0., 1.) as f32;
+            *band = ((db + 60.) / 52.).clamp(0., 1.);
         }
         if let Ok(mut latest) = self.latest.lock() {
             latest.bands = bands;
@@ -153,17 +280,11 @@ impl Spectrum {
     /// Notes one chunk for the tempo and key estimate: the low band's energy
     /// rise for the pulse, and the pitch classes its harmonics fall on.
     fn hear(&self, x: &[Complex]) {
-        let rate = self.rate as f64;
-        let half = FFT_SIZE / 2 - 1;
-        let low_from = ((30. * FFT_SIZE as f64 / rate) as usize).clamp(1, half);
-        let low_to = ((180. * FFT_SIZE as f64 / rate) as usize).clamp(low_from, half);
-        let mut low = 0f64;
-        for k in low_from..=low_to {
-            low += (x[k].re * x[k].re + x[k].im * x[k].im).sqrt();
+        let mut low = 0f32;
+        for k in self.low_from..=self.low_to {
+            low += magnitude(x[k]);
         }
-        let high = ((4000. * FFT_SIZE as f64 / rate) as usize).clamp(1, half);
         let Ok(mut tempo) = self.tempo.lock() else { return };
-        let low = low as f32;
         let rise = (low - tempo.prev_low).max(0.);
         tempo.prev_low = low;
         if tempo.flux.len() == FLUX_KEEP {
@@ -171,17 +292,15 @@ impl Spectrum {
         }
         tempo.flux.push_back(rise);
         let mut chroma = [0f32; 12];
-        for k in 1..=high {
-            let f = k as f64 * rate / FFT_SIZE as f64;
-            if f < 55. || f > 4000. {
+        for k in 1..=self.high_bin {
+            let pc = self.pc_table[k];
+            if pc == PC_SKIP {
                 continue;
             }
-            let mag = (x[k].re * x[k].re + x[k].im * x[k].im).sqrt() as f32;
+            let mag = magnitude(x[k]);
             if mag <= 1e-4 {
                 continue;
             }
-            let midi = 69. + 12. * (f / 440.).log2();
-            let pc = ((midi.round() as i32 % 12) + 12) % 12;
             chroma[pc as usize] += mag;
         }
         let add_total: f32 = chroma.iter().sum();
@@ -228,13 +347,49 @@ impl Spectrum {
         }
     }
 
-    /// Forgets what was measured, as a seek lands somewhere else.
+    /// Forgets what was measured, as a seek lands somewhere else. Bumps the
+    /// generation so chunks still queued from before the seek are discarded
+    /// by the analysis thread instead of polluting the new position.
     pub(crate) fn clear(&self) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut latest) = self.latest.lock() {
             latest.bands = [0.; BANDS];
             latest.measured = false;
         }
         self.clear_tempo();
+    }
+}
+
+impl Drop for Spectrum {
+    fn drop(&mut self) {
+        // Closing the sender wakes the worker out of `recv`; the handle is
+        // joined here so the analysis thread never outlives the spectrum.
+        if let Ok(mut guard) = self.tx.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.thread.lock() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+/// Worker loop: receives chunks and runs the FFT/chroma analysis off the
+/// audio thread.
+fn analysis_loop(weak: Weak<Spectrum>, rx: Receiver<Cmd>) {
+    while let Ok(cmd) = rx.recv() {
+        let Some(spec) = weak.upgrade() else { break };
+        match cmd {
+            Cmd::Chunk { epoch, samples } => {
+                if epoch == spec.epoch.load(Ordering::Relaxed) {
+                    spec.analyze(&samples);
+                }
+            }
+        }
+    }
+    if let Some(spec) = weak.upgrade() {
+        spec.running.store(false, Ordering::Relaxed);
     }
 }
 
@@ -254,6 +409,7 @@ where
     S: Source<Item = Sample>,
 {
     pub(crate) fn new(inner: S, spectrum: Arc<Spectrum>, channels: usize) -> Self {
+        spectrum.start_analysis();
         Self {
             inner,
             spectrum,
@@ -280,7 +436,7 @@ where
             self.sum = 0.;
             self.channel = 0;
             if self.chunk.len() == FFT_SIZE {
-                self.spectrum.feed_chunk(&self.chunk);
+                self.spectrum.push_chunk(&self.chunk);
                 self.chunk.clear();
             }
         }
@@ -322,8 +478,8 @@ where
 
 #[derive(Clone, Copy)]
 struct Complex {
-    re: f64,
-    im: f64,
+    re: f32,
+    im: f32,
 }
 
 impl Complex {
@@ -349,6 +505,10 @@ impl Complex {
     }
 }
 
+fn magnitude(c: Complex) -> f32 {
+    (c.re * c.re + c.im * c.im).sqrt()
+}
+
 /// Transforms `x` in place, `x.len()` a power of two, as `fft` in
 /// `stream.go` does.
 fn fft(x: &mut [Complex]) {
@@ -367,7 +527,7 @@ fn fft(x: &mut [Complex]) {
     }
     let mut len = 2usize;
     while len <= n {
-        let angle = -2. * std::f64::consts::PI / len as f64;
+        let angle = -2. * std::f32::consts::PI / len as f32;
         let step = Complex {
             re: angle.cos(),
             im: angle.sin(),
@@ -537,6 +697,7 @@ mod tests {
     use super::{fft, Complex, Metered, Spectrum, BANDS, FFT_SIZE};
     use rodio::{Sample, Source};
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     fn tone(rate: u32, hz: f32, loudness: f32, len: usize) -> Vec<f32> {
         (0..len)
@@ -545,6 +706,18 @@ mod tests {
                     * (2. * std::f32::consts::PI * hz * i as f32 / rate as f32).sin()
             })
             .collect()
+    }
+
+    /// Polls until the analysis thread has measured at least one chunk, or the
+    /// two-second deadline passes.
+    fn wait_measured(spectrum: &Spectrum) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !spectrum.latest().1 {
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -585,7 +758,7 @@ mod tests {
         let mut x: Vec<Complex> = samples
             .iter()
             .map(|&v| Complex {
-                re: v as f64,
+                re: v,
                 im: 0.,
             })
             .collect();
@@ -652,6 +825,7 @@ mod tests {
             consumed += 1;
         }
         assert_eq!(consumed, FFT_SIZE * 2);
+        wait_measured(&spectrum);
         assert!(spectrum.latest().1);
         // A mono DC-like average carries its energy low, not high.
         let (bands, _) = spectrum.latest();
@@ -689,5 +863,157 @@ mod tests {
         let heard = spectrum.estimate().expect("nothing was heard");
         assert_eq!(heard.root, 9, "root {heard:?}");
         assert!((0. ..=1.).contains(&heard.key_conf), "confidence {}", heard.key_conf);
+    }
+
+    /// A mono sample sequence that implements rodio's `Source` for the async
+    /// playback-path tests.
+    struct Seq {
+        samples: Vec<f32>,
+        idx: usize,
+        rate: u32,
+    }
+
+    impl Iterator for Seq {
+        type Item = Sample;
+        fn next(&mut self) -> Option<Sample> {
+            let value = *self.samples.get(self.idx)?;
+            self.idx += 1;
+            Some(value)
+        }
+    }
+
+    impl Source for Seq {
+        fn current_span_len(&self) -> Option<usize> {
+            Some(self.samples.len() - self.idx)
+        }
+        fn channels(&self) -> rodio::ChannelCount {
+            std::num::NonZero::new(1).unwrap()
+        }
+        fn sample_rate(&self) -> rodio::SampleRate {
+            std::num::NonZero::new(self.rate).unwrap()
+        }
+        fn total_duration(&self) -> Option<std::time::Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn async_analysis_matches_the_synchronous_feed() {
+        let rate = 48000;
+        let samples = tone(rate, 440., 0.8, FFT_SIZE * 3);
+
+        // Synchronous reference: analyze inline.
+        let reference = Spectrum::new(rate);
+        for chunk in samples.chunks_exact(FFT_SIZE) {
+            reference.feed_chunk(chunk);
+        }
+        let (ref_bands, _) = reference.latest();
+
+        // Async: the Metered playback path hands chunks to the worker thread.
+        let async_spec = Arc::new(Spectrum::new(rate));
+        let source = Seq {
+            samples: samples.clone(),
+            idx: 0,
+            rate,
+        };
+        let mut metered = Metered::new(source, async_spec.clone(), 1);
+        while metered.next().is_some() {}
+        wait_measured(&async_spec);
+        let (async_bands, measured) = async_spec.latest();
+        assert!(measured);
+        for (a, b) in async_bands.iter().zip(ref_bands.iter()) {
+            assert!((a - b).abs() <= 0.02, "band {a} vs reference {b}");
+        }
+    }
+
+    #[test]
+    fn next_on_the_audio_path_hands_chunks_off_without_running_fft_inline() {
+        let rate = 48000;
+        let spectrum = Arc::new(Spectrum::new(rate));
+        let samples = tone(rate, 440., 0.8, FFT_SIZE * 8);
+        let source = Seq {
+            samples,
+            idx: 0,
+            rate,
+        };
+        let mut metered = Metered::new(source, spectrum.clone(), 1);
+        let start = Instant::now();
+        while metered.next().is_some() {}
+        let elapsed = start.elapsed();
+        // The drain only mixes mono and pushes chunks; it must finish far
+        // faster than eight inline FFTs would.
+        assert!(elapsed < Duration::from_millis(100), "elapsed {elapsed:?}");
+        // Chunks were actually delivered to the analysis channel. The channel
+        // holds only RING_CAP chunks; overflow drops the newest, so the count
+        // sits between the capacity and the eight drained chunks.
+        let sent = spectrum.sent_chunks();
+        assert!(
+            sent >= super::RING_CAP as u64 && sent <= 8,
+            "chunks sent {sent}"
+        );
+        wait_measured(&spectrum);
+        assert!(spectrum.latest().1);
+    }
+
+    #[test]
+    fn overflowing_the_analysis_channel_does_not_block_or_panic() {
+        let spectrum = Arc::new(Spectrum::new(48000));
+        spectrum.start_analysis();
+        let chunk = tone(48000, 220., 0.9, FFT_SIZE);
+        for _ in 0..64 {
+            spectrum.push_chunk(&chunk);
+        }
+        // At least the channel capacity worth of chunks was accepted; the
+        // rest were dropped on a full channel without blocking.
+        assert!(spectrum.sent_chunks() >= super::RING_CAP as u64);
+        wait_measured(&spectrum);
+        assert!(spectrum.latest().1);
+    }
+
+    #[test]
+    fn dropping_the_spectrum_stops_the_analysis_thread() {
+        let spectrum = Arc::new(Spectrum::new(48000));
+        spectrum.start_analysis();
+        assert!(spectrum.running.load(std::sync::atomic::Ordering::Relaxed));
+        let weak = Arc::downgrade(&spectrum);
+        drop(spectrum);
+        // Drop joins the worker handle; reaching here means the thread exited
+        // rather than hanging. The weak reference is gone with the spectrum.
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn chunks_queued_before_a_seek_do_not_pollute_after_clear() {
+        let spectrum = Arc::new(Spectrum::new(48000));
+        spectrum.start_analysis();
+        let loud = tone(48000, 440., 0.9, FFT_SIZE);
+        for _ in 0..4 {
+            spectrum.push_chunk(&loud);
+        }
+        wait_measured(&spectrum);
+        assert!(spectrum.latest().1);
+
+        // Seek: clear bumps the generation; loud chunks still queued are stale.
+        spectrum.clear();
+        assert!(!spectrum.latest().1);
+
+        let silence = vec![0f32; FFT_SIZE];
+        for _ in 0..4 {
+            spectrum.push_chunk(&silence);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut bands = [0.; BANDS];
+        let mut measured = false;
+        while Instant::now() < deadline {
+            let (b, m) = spectrum.latest();
+            bands = b;
+            measured = m;
+            if measured && bands.iter().all(|&band| band == 0.) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(measured, "silence was never analyzed");
+        assert!(bands.iter().all(|&band| band == 0.), "bands {bands:?}");
     }
 }

@@ -8,17 +8,43 @@ use jiyin_core::{Album, AlbumPage, Artist, ArtistPage, Playlist, SearchKind, Sho
 use jiyin_player::{Player, Repeat};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SERVER_NAME: &str = "jiyin-music";
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const ACTIVITY_KEPT: usize = 5;
 const TRACKS_KEPT: usize = 5000;
+
+/// Longest single request line we accept; a pathological line is dropped
+/// instead of being buffered into memory.
+const MAX_LINE_BYTES: usize = 1 << 20;
+/// Looped-back agent sessions we keep alive at once; extra connections are
+/// closed right away.
+const MAX_SESSIONS: usize = 16;
+/// Idle timeout on a session socket: after this much read/write inactivity
+/// the thread is reclaimed.
+const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Accept loop poll period while the listener is non-blocking.
+const ACCEPT_POLL_MS: u64 = 20;
+
+/// In-memory mirror of the `agents` setting; `settings.rs` writes it back
+/// through `set_enabled`, the socket reads it instead of parsing settings.json
+/// on every tool call.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Weak handle to the live host so `set_enabled` can start/stop its listener
+/// without a crate-wide handle.
+static HOST: OnceLock<Mutex<Option<Weak<AgentHost>>>> = OnceLock::new();
+/// Live session count, bounded by `MAX_SESSIONS`.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+/// Mixed into the token so two listeners in one process differ.
+static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Something an agent did, for the settings page and its toast.
 #[derive(Clone)]
@@ -176,65 +202,65 @@ pub enum AgentUiCall {
     },
 }
 
-/// Where agents reach the app: the listener's port file and the shared state.
-pub struct AgentHost {
-    pub state: Arc<AgentState>,
-    listener: TcpListener,
-    pub port: u16,
-    data_dir: PathBuf,
-}
-
-/// Starts listening for coding agents on the loopback interface, as
-/// `startAgents` in MyGo does, and writes the port where the bridge finds it.
-/// It listens even with agents turned off in the settings, so one that tries
-/// hears why it can't do anything.
-pub fn start(
+/// Player/sources/ui handles handed to every session thread; the host keeps
+/// an `Arc` so later enable/disable cycles can reuse them.
+struct ServeCtx {
     player: Player,
     sources: Vec<Arc<dyn Source>>,
-    data_dir: PathBuf,
     ui_tx: mpsc::Sender<AgentUiCall>,
-) -> Option<Arc<AgentHost>> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
-    let port = listener.local_addr().ok()?.port();
-    let _ = std::fs::write(data_dir.join("agents.port"), port.to_string());
-    let host = Arc::new(AgentHost {
-        state: Arc::new(AgentState::new()),
-        listener,
-        port,
-        data_dir: data_dir.clone(),
-    });
-    let accept = host.clone();
-    std::thread::Builder::new()
-        .name("jiyin-agents".into())
-        .spawn(move || {
-            let mut next_id = 1u64;
-            for stream in accept.listener.incoming() {
-                let Ok(stream) = stream else { break };
-                let id = next_id;
-                next_id += 1;
-                let host = accept.clone();
-                let player = player.clone();
-                let sources = sources.clone();
-                let ui_tx = ui_tx.clone();
-                std::thread::Builder::new()
-                    .name("jiyin-agent-session".into())
-                    .spawn(move || {
-                        serve_connection(&host, &player, &sources, &ui_tx, id, stream);
-                    })
-                    .ok();
-            }
-        })
-        .ok()?;
-    Some(host)
+    next_id: Mutex<u64>,
 }
 
-impl AgentHost {
-    fn data_dir(&self) -> &Path {
-        &self.data_dir
+impl ServeCtx {
+    fn next_id(&self) -> u64 {
+        let Ok(mut g) = self.next_id.lock() else { return 0 };
+        let id = *g;
+        *g += 1;
+        id
     }
 }
 
-fn config_enabled(data_dir: &Path) -> bool {
+/// Where agents reach the app: the listener's port file and the shared state.
+/// The listener only exists while agents are enabled; the port and token in
+/// the port file belong to the current binding.
+pub struct AgentHost {
+    pub state: Arc<AgentState>,
+    listener: Mutex<Option<TcpListener>>,
+    port: Mutex<u16>,
+    token: Mutex<String>,
+    running: AtomicBool,
+    ctx: Arc<ServeCtx>,
+    data_dir: PathBuf,
+}
+
+/// Whether coding agents may use the app over MCP, mirrored in memory.
+pub(crate) fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+/// Starts or stops the agent listener to match the `agents` setting. The
+/// settings layer calls this after persisting the new value; with no host
+/// registered yet (early startup) it only updates the atomic flag.
+pub(crate) fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+    let weak = HOST
+        .get()
+        .and_then(|g| g.lock().ok())
+        .and_then(|g| g.as_ref().cloned());
+    if let Some(weak) = weak {
+        if let Some(host) = weak.upgrade() {
+            if on {
+                let _ = host.bind_listener();
+            } else {
+                host.stop_listener();
+            }
+        }
+    }
+}
+
+/// Reads the `agents` boolean from settings.json, used once at startup to set
+/// the initial flag; absent or unreadable means off.
+fn read_initial_enabled(data_dir: &Path) -> bool {
     let path = data_dir.join("settings.json");
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
@@ -245,24 +271,299 @@ fn config_enabled(data_dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn serve_connection(
-    host: &Arc<AgentHost>,
-    player: &Player,
-    sources: &[Arc<dyn Source>],
-    ui_tx: &mpsc::Sender<AgentUiCall>,
-    id: u64,
-    stream: TcpStream,
-) {
+/// Starts the agent host. It only binds and writes `agents.port` when agents
+/// are enabled in settings; otherwise the loopback port is left closed and
+/// any stale port file is removed. Re-enabling later goes through
+/// `set_enabled(true)`.
+pub fn start(
+    player: Player,
+    sources: Vec<Arc<dyn Source>>,
+    data_dir: PathBuf,
+    ui_tx: mpsc::Sender<AgentUiCall>,
+) -> Option<Arc<AgentHost>> {
+    let initial = read_initial_enabled(&data_dir);
+    ENABLED.store(initial, Ordering::Relaxed);
+    let host = Arc::new(AgentHost {
+        state: Arc::new(AgentState::new()),
+        listener: Mutex::new(None),
+        port: Mutex::new(0),
+        token: Mutex::new(String::new()),
+        running: AtomicBool::new(false),
+        ctx: Arc::new(ServeCtx {
+            player,
+            sources,
+            ui_tx,
+            next_id: Mutex::new(1),
+        }),
+        data_dir: data_dir.clone(),
+    });
+    HOST.get_or_init(|| Mutex::new(Some(Arc::downgrade(&host))));
+    if initial {
+        let _ = host.bind_listener();
+    } else {
+        let _ = std::fs::remove_file(port_path(&data_dir));
+    }
+    Some(host)
+}
+
+impl AgentHost {
+    fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    fn token(&self) -> String {
+        self.token.lock().ok().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// Binds a fresh loopback listener, writes the port file with a fresh
+    /// token, and starts the accept thread. No-op when already listening.
+    fn bind_listener(self: &Arc<AgentHost>) -> Result<(), String> {
+        if self.running.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|e| format!("bind failed: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| e.to_string())?
+            .port();
+        let _ = listener.set_nonblocking(true);
+        let token = generate_token();
+        let text = encode_port_file(port, &token);
+        std::fs::write(port_path(&self.data_dir), text.as_bytes())
+            .map_err(|e| format!("write agents.port: {e}"))?;
+        if let Ok(mut g) = self.listener.lock() {
+            *g = Some(listener);
+        }
+        if let Ok(mut g) = self.port.lock() {
+            *g = port;
+        }
+        if let Ok(mut g) = self.token.lock() {
+            *g = token;
+        }
+        self.running.store(true, Ordering::Relaxed);
+        self.spawn_accept();
+        Ok(())
+    }
+
+    /// Closes the listener, drops the port file and lets the accept thread
+    /// exit; existing sessions finish on their own.
+    fn stop_listener(&self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Ok(mut g) = self.listener.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.port.lock() {
+            *g = 0;
+        }
+        if let Ok(mut g) = self.token.lock() {
+            *g = String::new();
+        }
+        let _ = std::fs::remove_file(port_path(&self.data_dir));
+    }
+
+    fn spawn_accept(self: &Arc<AgentHost>) {
+        // The accept thread owns a strong clone of the host; it drops out of
+        // the loop once the listener is removed or the running flag clears.
+        let host = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("jiyin-agents".into())
+            .spawn(move || accept_loop(host));
+    }
+
+    /// Takes the listener clone for one accept attempt, if any.
+    fn listener_clone(&self) -> Option<TcpListener> {
+        self.listener
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|l| l.try_clone().ok()))
+    }
+}
+
+fn accept_loop(host: Arc<AgentHost>) {
+    loop {
+        if !host.running.load(Ordering::Relaxed) {
+            break;
+        }
+        let Some(listener) = host.listener_clone() else {
+            break;
+        };
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let active = ACTIVE.fetch_add(1, Ordering::Relaxed);
+                if active >= MAX_SESSIONS {
+                    ACTIVE.fetch_sub(1, Ordering::Relaxed);
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                }
+                let id = host.ctx.next_id();
+                let host2 = host.clone();
+                let ctx = host.ctx.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("jiyin-agent-session".into())
+                    .spawn(move || {
+                        serve_connection(&host2, &ctx, id, stream);
+                        ACTIVE.fetch_sub(1, Ordering::Relaxed);
+                    });
+                if let Err(_) = spawned {
+                    // Thread didn't start: the ACTIVE reservation never reaches a
+                    // session thread, so release it here; the `stream` was moved
+                    // into the closure above, and on spawn failure the closure is
+                    // dropped, which closes the socket. Otherwise the counter
+                    // would leak until MAX_SESSIONS blocks every later connection.
+                    ACTIVE.fetch_sub(1, Ordering::Relaxed);
+                }
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(ACCEPT_POLL_MS));
+            }
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(ACCEPT_POLL_MS));
+            }
+        }
+    }
+}
+
+/// Generates a 32-char hex token: nanoseconds, pid, a process-local counter
+/// and two salt rounds through `DefaultHasher`.
+///
+/// This is **not** a CSPRNG: there is no system random source available here
+/// (no `rand` dependency, `/dev/urandom` doesn't apply on Windows). The token
+/// is a non-fixed, non-port-only handshake secret for the 127.0.0.1 loopback
+/// socket only; it guards against a local unrelated process connecting to the
+/// agent port, not against a network attacker.
+fn generate_token() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let pid = std::process::id() as u64;
+    let counter = TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut h = DefaultHasher::new();
+    h.write_u64(now);
+    h.write_u64(pid);
+    h.write_u64(counter);
+    h.write(b"jiyin-agents-salt-1");
+    let a = h.finish();
+    h.write_u64(a);
+    h.write(b"jiyin-agents-salt-2");
+    let b = h.finish();
+    format!("{a:016x}{b:016x}")
+}
+
+/// Serializes the port file: `{"port":u16,"token":String}`.
+fn encode_port_file(port: u16, token: &str) -> String {
+    json!({ "port": port, "token": token }).to_string()
+}
+
+/// Parses the port file. The current form is JSON with `port` and `token`;
+/// the old plain-number form is accepted with an empty token (such a bridge
+/// can never pass the hello check).
+fn parse_port_file(text: &str) -> Option<(u16, String)> {
+    let text = text.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        // A JSON document that isn't an object with a port (a bare number,
+        // say) falls through to the plain-number form below.
+        if let Some(port) = value
+            .get("port")
+            .and_then(|p| p.as_u64())
+            .and_then(|p| u16::try_from(p).ok())
+        {
+            let token = value
+                .get("token")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .to_string();
+            return Some((port, token));
+        }
+    }
+    let port = text.parse::<u16>().ok()?;
+    Some((port, String::new()))
+}
+
+/// Hello token check: a non-empty expected token must match the one the
+/// bridge sent.
+fn token_ok(expected: &str, got: Option<&str>) -> bool {
+    let Some(got) = got else { return false };
+    !expected.is_empty() && expected == got
+}
+
+/// One bounded request line from a session socket, or why the read stopped.
+#[derive(Debug)]
+enum BoundedLine {
+    /// A non-empty, trimmed request line.
+    Line(String),
+    /// Clean EOF or a read error: stop the session.
+    Closed,
+    /// The pending line crossed MAX_LINE_BYTES before any newline arrived.
+    TooLong,
+}
+
+/// Reads one newline-terminated line without ever buffering past
+/// `MAX_LINE_BYTES`: each freshly read chunk is checked against the limit
+/// before it is appended, so a peer that never sends a newline can't grow the
+/// memory until the idle timeout.
+fn read_bounded_line(reader: &mut impl BufRead) -> BoundedLine {
+    let mut buf = Vec::new();
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(chunk) if chunk.is_empty() => return closed_or_line(&buf),
+            Ok(chunk) => chunk,
+            Err(_) => return closed_or_line(&buf),
+        };
+        let newline = available.iter().position(|&b| b == b'\n');
+        // Include the newline itself in the consumed slice.
+        let take = newline.map(|i| i + 1).unwrap_or(available.len());
+        if buf.len() + take > MAX_LINE_BYTES {
+            return BoundedLine::TooLong;
+        }
+        buf.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            return BoundedLine::Line(String::from_utf8_lossy(&buf).trim().to_string());
+        }
+    }
+}
+
+fn closed_or_line(buf: &[u8]) -> BoundedLine {
+    if buf.is_empty() {
+        BoundedLine::Closed
+    } else {
+        BoundedLine::Line(String::from_utf8_lossy(buf).trim().to_string())
+    }
+}
+
+fn serve_connection(host: &Arc<AgentHost>, ctx: &Arc<ServeCtx>, id: u64, stream: TcpStream) {
+    // Reclaim idle sessions rather than holding a socket open forever.
+    let _ = stream.set_read_timeout(Some(SESSION_IDLE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(SESSION_IDLE_TIMEOUT));
     let Ok(writer_stream) = stream.try_clone() else {
         return;
     };
     let mut writer = writer_stream;
-    let reader = BufReader::new(stream);
+    let mut reader = BufReader::with_capacity(64 * 1024, stream);
     let mut who: Option<String> = None;
     let mut hello_seen = false;
-    for line in reader.lines() {
-        let Ok(line) = line else { break };
-        let line = line.trim().to_string();
+    let mut authenticated = false;
+    let expected_token = host.token();
+    let player = &ctx.player;
+    let sources = &ctx.sources;
+    let ui_tx = &ctx.ui_tx;
+
+    loop {
+        let line = match read_bounded_line(&mut reader) {
+            BoundedLine::Closed => break,
+            BoundedLine::TooLong => {
+                let _ = writeln!(
+                    writer,
+                    "{}",
+                    json!({ "id": Value::Null, "error": "line too long: agent message exceeds 1MB" })
+                );
+                let _ = writer.flush();
+                break;
+            }
+            BoundedLine::Line(line) => line,
+        };
         if line.is_empty() {
             continue;
         }
@@ -278,23 +579,52 @@ fn serve_connection(
         let params = message.get("params").cloned().unwrap_or(json!({}));
         match method.as_str() {
             "agent/hello" => {
+                let got_token = params.get("token").and_then(|t| t.as_str());
+                if !token_ok(&expected_token, got_token) {
+                    let _ = writeln!(
+                        writer,
+                        "{}",
+                        json!({ "id": req_id, "error": "unauthorized: agent/hello needs the token from agents.port" })
+                    );
+                    let _ = writer.flush();
+                    break;
+                }
+                authenticated = true;
                 let name = client_name(&params);
                 note_hello(&mut hello_seen, host, id, &mut who, name);
                 let _ = writeln!(writer, "{}", json!({ "id": req_id, "result": {} }));
                 let _ = writer.flush();
             }
             "ping" => {
+                if !authenticated {
+                    let _ = writeln!(
+                        writer,
+                        "{}",
+                        json!({ "id": req_id, "error": "agent/hello with the token is required" })
+                    );
+                    let _ = writer.flush();
+                    continue;
+                }
                 let _ = writeln!(writer, "{}", json!({ "id": req_id, "result": {} }));
                 let _ = writer.flush();
             }
             "tools/call" => {
+                if !authenticated {
+                    let _ = writeln!(
+                        writer,
+                        "{}",
+                        json!({ "id": req_id, "error": "agent/hello with the token is required" })
+                    );
+                    let _ = writer.flush();
+                    continue;
+                }
                 let name = params
                     .get("name")
                     .and_then(|n| n.as_str())
                     .unwrap_or_default()
                     .to_string();
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                let result = if config_enabled(host.data_dir()) {
+                let result = if enabled() {
                     let who_name = who.clone().unwrap_or_else(|| "An agent".into());
                     call_tool(&who_name, &name, &args, host, player, sources, ui_tx)
                 } else {
@@ -317,6 +647,15 @@ fn serve_connection(
                 let _ = writer.flush();
             }
             _ => {
+                if !authenticated {
+                    let _ = writeln!(
+                        writer,
+                        "{}",
+                        json!({ "id": req_id, "error": "agent/hello with the token is required" })
+                    );
+                    let _ = writer.flush();
+                    continue;
+                }
                 let _ = writeln!(
                     writer,
                     "{}",
@@ -612,6 +951,8 @@ fn repeat_name(repeat: Repeat) -> &'static str {
     }
 }
 
+/// 智能体桥接备用时间戳，供后续 agent 状态/上报命令使用，当前命令集尚未调用。
+#[allow(dead_code)]
 fn uptime_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -632,7 +973,7 @@ fn now_out(
         "shuffle": snapshot.shuffle,
         "repeat": repeat_name(snapshot.repeat),
     });
-    let Some(track) = snapshot.track.clone() else {
+    let Some(track) = snapshot.track.as_ref().map(|t| t.as_ref().clone()) else {
         return out;
     };
     let info = track_info(&track);
@@ -849,7 +1190,7 @@ fn parse_ref<'a>(text: &str, sources: &[Arc<dyn Source>]) -> Result<(String, Str
 }
 
 fn current_track(player: &Player) -> Option<Track> {
-    player.snapshot().track
+    player.snapshot().track.as_ref().map(|t| t.as_ref().clone())
 }
 
 fn resolve_track_arg(
@@ -879,8 +1220,8 @@ fn resolve_track_arg(
                 .or_else(|| {
                     snap.track
                         .as_ref()
-                        .filter(|t| source_of(t) == sid && t.id == id)
-                        .cloned()
+                        .filter(|t| source_of(t.as_ref()) == sid && t.id == id)
+                        .map(|t| t.as_ref().clone())
                 })
         })
         .ok_or_else(|| {
@@ -943,7 +1284,7 @@ fn call_tool(
             let current = snapshot
                 .track
                 .as_ref()
-                .map(|t| t.id == track.id && source_of(t) == source_of(&track))
+                .map(|t| t.id == track.id && source_of(t.as_ref()) == source_of(&track))
                 .unwrap_or(false);
             let mut lines: Option<Vec<jiyin_lyrics::Line>> = None;
             let mut position = Duration::ZERO;
@@ -1240,6 +1581,8 @@ fn brief(text: &str) -> String {
     }
 }
 
+/// 智能体参数取值的辅助归一化，供后续 agent 工具参数解析使用，当前命令集尚未调用。
+#[allow(dead_code)]
 fn truthy(text: &Option<String>) -> String {
     text.as_deref().map(brief).unwrap_or_default()
 }
@@ -2308,7 +2651,10 @@ fn play_tool(
         return Err("give refs to play, or a query".into());
     }
     let mut tracks: Vec<Track> = Vec::new();
-    let mut picked = false;
+    // Whether the listener explicitly picked one track (vs. a query or a
+    // multi-entry ref); such an explicit pick keeps unavailable tracks in the
+    // queue rather than filtering them out below. Assigned in both branches.
+    let picked: bool;
     if refs.is_empty() {
         let source = args.get("source").and_then(|v| v.as_str());
         let track = top_track(&query, source, state, sources)?;
@@ -2437,7 +2783,7 @@ fn play_tool(
                 .snapshot()
                 .track
                 .as_ref()
-                .map(|track| (track.id.clone(), source_of(track)));
+                .map(|track| (track.id.clone(), source_of(track.as_ref())));
             match (shuffle, picked) {
                 (true, _) => player.play_shuffled(tracks.clone()),
                 (false, true) => player.play_track(tracks.clone(), 0),
@@ -2452,14 +2798,22 @@ fn play_tool(
                     || snap
                         .track
                         .as_ref()
-                        .map(|track| before.as_ref() != Some(&(track.id.clone(), source_of(track))))
+                        .map(|track| {
+                            before.as_ref()
+                                != Some(&(track.id.clone(), source_of(track.as_ref())))
+                        })
                         .unwrap_or(before.is_some());
                 if changed || std::time::Instant::now() >= deadline {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            let cur = player.snapshot().track.unwrap_or_else(|| first.clone());
+            let cur = player
+                .snapshot()
+                .track
+                .as_ref()
+                .map(|t| t.as_ref().clone())
+                .unwrap_or_else(|| first.clone());
             state.log(who, format!("Played “{}”", cur.name));
             if count > 1 {
                 format!("Playing {:?}, then {} more", cur.name, count - 1)
@@ -2501,7 +2855,7 @@ struct Upstream {
 }
 
 impl Upstream {
-    fn connect(port: u16, client: &Value) -> std::io::Result<Self> {
+    fn connect(port: u16, token: &str, client: &Value) -> std::io::Result<Self> {
         let stream = TcpStream::connect_timeout(
             &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
             Duration::from_millis(500),
@@ -2515,7 +2869,7 @@ impl Upstream {
         };
         let id = up.next;
         up.next += 1;
-        let hello = json!({ "id": id, "method": "agent/hello", "params": { "client": client } });
+        let hello = json!({ "id": id, "method": "agent/hello", "params": { "client": client, "token": token } });
         up.write(&hello)?;
         let _ = up.read_response(id);
         Ok(up)
@@ -2560,10 +2914,10 @@ fn port_path(data_dir: &Path) -> PathBuf {
     data_dir.join("agents.port")
 }
 
-fn read_port(data_dir: &Path) -> Option<u16> {
+fn read_port(data_dir: &Path) -> Option<(u16, String)> {
     std::fs::read_to_string(port_path(data_dir))
         .ok()
-        .and_then(|s| s.trim().parse::<u16>().ok())
+        .and_then(|s| parse_port_file(&s))
 }
 
 fn launch_app() {
@@ -2643,13 +2997,13 @@ pub fn run_bridge(data_dir: &Path) -> i32 {
                     client = info.clone();
                 }
                 // Already running, the app hears of the client at once.
-                if let Some(port) = read_port(data_dir) {
-                    upstream = Upstream::connect(port, &client).ok();
+                if let Some((port, token)) = read_port(data_dir) {
+                    upstream = Upstream::connect(port, &token, &client).ok();
                 }
                 reply(&mut out, json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": {}, "prompts": {} },
-                    "serverInfo": { "name": SERVER_NAME, "title": "Hongchen Zhiyin", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": SERVER_NAME, "title": "红尘之音 · Hongchen Zhiyin", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": INSTRUCTIONS,
                 }));
             }
@@ -2673,8 +3027,8 @@ pub fn run_bridge(data_dir: &Path) -> i32 {
                 let mut answer = None;
                 for attempt in 0..2 {
                     if upstream.is_none() {
-                        if let Some(port) = read_port(data_dir) {
-                            if let Ok(up) = Upstream::connect(port, &client) {
+                        if let Some((port, token)) = read_port(data_dir) {
+                            if let Ok(up) = Upstream::connect(port, &token, &client) {
                                 upstream = Some(up);
                             }
                         }
@@ -2684,8 +3038,8 @@ pub fn run_bridge(data_dir: &Path) -> i32 {
                         let deadline = std::time::Instant::now() + Duration::from_secs(30);
                         let mut delay = Duration::from_millis(50);
                         loop {
-                            if let Some(port) = read_port(data_dir) {
-                                if let Ok(up) = Upstream::connect(port, &client) {
+                            if let Some((port, token)) = read_port(data_dir) {
+                                if let Ok(up) = Upstream::connect(port, &token, &client) {
                                     upstream = Some(up);
                                     break;
                                 }
@@ -2775,7 +3129,7 @@ pub fn agent_command() -> (String, Vec<String>) {
         .ok()
         .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "jiyin.exe".into());
+        .unwrap_or_else(|| "红尘之音.exe".into());
     // Strip the Windows verbatim prefix `\\?\` canonicalize adds, which some
     // agents' configs don't take.
     let exe = exe.strip_prefix(r"\\?\").unwrap_or(&exe).to_string();
@@ -3253,5 +3607,108 @@ fn control_zh(part: &str) -> Option<String> {
             }
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        enabled, encode_port_file, parse_port_file, read_bounded_line, set_enabled, token_ok,
+        BoundedLine, BufReader, MAX_LINE_BYTES, MAX_SESSIONS, Value,
+    };
+    use std::io::Cursor;
+
+    #[test]
+    fn token_ok_matches_only_a_nonempty_expectation() {
+        let expected = "0123456789abcdef0123456789abcdef";
+        assert!(token_ok(expected, Some(expected)));
+        assert!(!token_ok(expected, Some("wrong")));
+        assert!(!token_ok(expected, None));
+        // An empty expected token can never pass, even with an empty offer.
+        assert!(!token_ok("", Some("")));
+        assert!(!token_ok("", None));
+    }
+
+    #[test]
+    fn port_file_roundtrip_and_legacy_parse() {
+        let text = encode_port_file(43210, "abcdef0123456789abcdef0123456789");
+        // The encoded form must be valid JSON carrying both fields.
+        let value: Value = serde_json::from_str(&text).expect("encoded port file is JSON");
+        assert_eq!(value.get("port").and_then(|p| p.as_u64()), Some(43210));
+        assert_eq!(
+            value.get("token").and_then(|t| t.as_str()),
+            Some("abcdef0123456789abcdef0123456789")
+        );
+        assert_eq!(
+            parse_port_file(&text),
+            Some((43210, "abcdef0123456789abcdef0123456789".to_string()))
+        );
+        // Legacy plain-number port file: parses, but the empty token can't
+        // pass the hello check, matching the bridge behaviour.
+        assert_eq!(parse_port_file("43210"), Some((43210, String::new())));
+        assert_eq!(parse_port_file("  1234  "), Some((1234, String::new())));
+        // Garbage and JSON without a port are rejected.
+        assert_eq!(parse_port_file(""), None);
+        assert_eq!(parse_port_file("not-a-port"), None);
+        assert_eq!(parse_port_file("{\"token\":\"x\"}"), None);
+    }
+
+    #[test]
+    fn line_limit_and_session_cap_constants() {
+        assert_eq!(MAX_LINE_BYTES, 1 << 20);
+        assert_eq!(MAX_SESSIONS, 16);
+    }
+
+    #[test]
+    fn bounded_read_rejects_overlong_line_without_newline() {
+        // One byte past the limit, with no newline anywhere: the reader must
+        // bail out as TooLong rather than buffering the whole payload.
+        let payload = vec![b'a'; MAX_LINE_BYTES + 1];
+        let mut reader = BufReader::new(Cursor::new(payload));
+        match read_bounded_line(&mut reader) {
+            BoundedLine::TooLong => {}
+            other => panic!("expected TooLong, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bounded_read_yields_lines_then_eof() {
+        let payload = b"{\"id\":1}\n{\"id\":2}\n".to_vec();
+        let mut reader = BufReader::new(Cursor::new(payload));
+        match read_bounded_line(&mut reader) {
+            BoundedLine::Line(line) => assert_eq!(line, "{\"id\":1}"),
+            other => panic!("expected a line, got {other:?}"),
+        }
+        match read_bounded_line(&mut reader) {
+            BoundedLine::Line(line) => assert_eq!(line, "{\"id\":2}"),
+            other => panic!("expected a line, got {other:?}"),
+        }
+        match read_bounded_line(&mut reader) {
+            BoundedLine::Closed => {}
+            other => panic!("expected Closed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bounded_read_empty_input_is_closed() {
+        let mut reader = BufReader::new(Cursor::new(Vec::new()));
+        match read_bounded_line(&mut reader) {
+            BoundedLine::Closed => {}
+            other => panic!("expected Closed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enabled_flag_toggles() {
+        let original = enabled();
+        // No host is registered in this test; set_enabled still flips the
+        // in-memory flag without touching the listener.
+        set_enabled(true);
+        assert!(enabled());
+        set_enabled(false);
+        assert!(!enabled());
+        // Restore the value the rest of the process had.
+        set_enabled(original);
+        assert_eq!(enabled(), original);
     }
 }

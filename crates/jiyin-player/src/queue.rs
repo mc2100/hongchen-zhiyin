@@ -431,4 +431,59 @@ mod tests {
         assert_eq!(ids(&q), vec!["a", "b"]);
         assert_eq!(q.current().unwrap().id, "b");
     }
+
+    #[test]
+    fn repeat_cycles_off_all_one() {
+        assert_eq!(Repeat::Off.cycle(), Repeat::All);
+        assert_eq!(Repeat::All.cycle(), Repeat::One);
+        assert_eq!(Repeat::One.cycle(), Repeat::Off);
+    }
+
+    #[test]
+    fn restore_rejects_a_session_with_a_broken_order() {
+        let mut q = Queue::default();
+        let session = crate::Session {
+            queue: vec![track("a"), track("b")],
+            order: vec![0, 0],
+            at: 0,
+            shuffle: false,
+            repeat: Repeat::Off,
+            ..crate::Session::default()
+        };
+        assert!(!q.restore(&session));
+
+        let session = crate::Session {
+            queue: vec![track("a"), track("b")],
+            order: vec![0, 1],
+            at: 5,
+            shuffle: false,
+            repeat: Repeat::Off,
+            ..crate::Session::default()
+        };
+        assert!(!q.restore(&session));
+
+        let session = crate::Session {
+            queue: vec![track("a"), track("b")],
+            order: vec![0, 2],
+            at: 0,
+            shuffle: false,
+            repeat: Repeat::Off,
+            ..crate::Session::default()
+        };
+        assert!(!q.restore(&session));
+
+        // A valid permutation restores cleanly.
+        let session = crate::Session {
+            queue: vec![track("a"), track("b")],
+            order: vec![1, 0],
+            at: 1,
+            shuffle: false,
+            repeat: Repeat::All,
+            ..crate::Session::default()
+        };
+        assert!(q.restore(&session));
+        assert_eq!(q.at(), 1);
+        assert_eq!(q.current().unwrap().id, "a");
+        assert_eq!(q.repeat(), Repeat::All);
+    }
 }

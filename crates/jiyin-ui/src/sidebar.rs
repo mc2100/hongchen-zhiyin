@@ -147,6 +147,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .children(top)
         .child(navigation_list)
         .child(plugins_row(view, &theme, cx))
+        .child(settings_row(view, &theme, cx))
         .child(
             v_flex()
                 .relative()
@@ -172,7 +173,13 @@ fn source_switcher(
     assert!(sources.len() > 1);
     let open = view.source_open;
     let theme = theme.clone();
-    let hover = theme.secondary;
+    let sem = if theme_is_dark(&theme) {
+        &crate::DARK_SEMANTIC
+    } else {
+        &crate::LIGHT_SEMANTIC
+    };
+    let hover = semantic_hsla(sem.state_hover);
+    let open_bg = semantic_hsla(sem.state_pressed);
     let entity = cx.entity();
     let current = view
         .infos
@@ -190,7 +197,7 @@ fn source_switcher(
         .ml(px(-7.))
         .max_w(px(SIDEBAR_WIDTH - 28.))
         .cursor_pointer()
-        .when(open, |row| row.bg(theme.secondary))
+        .when(open, |row| row.bg(open_bg))
         .hover(move |row| row.bg(hover))
         .text_color(if open {
             theme.foreground
@@ -232,13 +239,19 @@ fn source_menu(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let theme = theme.clone();
-    let (fill, edge) = popover_colors(&theme);
+    let sem = if theme_is_dark(&theme) {
+        &crate::DARK_SEMANTIC
+    } else {
+        &crate::LIGHT_SEMANTIC
+    };
+    let (fill, edge) = popover_palette(theme_is_dark(&theme));
+    let fill = semantic_hsla(fill);
+    let edge = semantic_hsla(edge);
+    let hover = semantic_hsla(sem.state_pressed);
     let mut rows: Vec<AnyElement> = Vec::new();
     for (index, name) in sources {
         let active = *index == view.active;
         let pick = *index;
-        let theme = theme.clone();
-        let hover = theme.secondary_active;
         let check = theme.foreground;
         let text = theme.foreground;
         rows.push(
@@ -448,7 +461,9 @@ fn search_popup(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let (fill, edge) = popover_colors(theme);
+    let (fill, edge) = popover_palette(theme_is_dark(theme));
+    let fill = semantic_hsla(fill);
+    let edge = semantic_hsla(edge);
     let keys = search_choice_keys(view, query);
     let highlighted = view.search_highlight;
     let mut options: Vec<AnyElement> = Vec::new();
@@ -543,7 +558,12 @@ fn popup_option(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let press = theme.secondary_active;
+    let sem = if theme_is_dark(theme) {
+        &crate::DARK_SEMANTIC
+    } else {
+        &crate::LIGHT_SEMANTIC
+    };
+    let press = semantic_hsla(sem.state_pressed);
     let text = theme.foreground;
     let click = key.clone();
     div()
@@ -580,14 +600,15 @@ fn popup_separator(edge: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// The colors of a popup surface, as `popoverColors` in `ui_kit.go` reads
-/// them.
-pub(crate) fn popover_colors(theme: &Theme) -> (Hsla, Hsla) {
-    if theme.background.l < 0.5 {
-        (Hsla::from(rgb(0x2b2b2e)), ink(255, 255, 255, 0.14))
+/// 弹层面板配色（纯函数，只决定取哪个语义色，便于单测）：底色取卡片面语义色
+/// （surface2），描边取分隔线（border）；返回打包 `0xRRGGBBAA` 的 (fill, edge)。
+fn popover_palette(dark: bool) -> (u32, u32) {
+    let sem = if dark {
+        &crate::DARK_SEMANTIC
     } else {
-        (Hsla::from(rgb(0xf6f6f6)), ink(0, 0, 0, 0.12))
-    }
+        &crate::LIGHT_SEMANTIC
+    };
+    (sem.surface2, sem.border)
 }
 
 /// A color from its parts, as `ui.RGBA` reads them.
@@ -600,6 +621,63 @@ pub(crate) fn ink(r: u32, g: u32, b: u32, a: f32) -> Hsla {
     })
 }
 
+// ---------------------------------------------------------------------------
+// R4-3 侧栏导航行语义色：hover / 选中显式取语义 token，不再读旧 theme.muted /
+// theme.secondary（它们已被映射成 surface2 卡片底，不再是 hover 色）。
+// ---------------------------------------------------------------------------
+
+/// 侧栏导航行配色（纯函数，只决定取哪个语义色，便于单测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NavRowPalette {
+    /// 底色（打包 0xRRGGBBAA；未选中为 `None`：透明底）。
+    bg: Option<u32>,
+    /// 图标色。
+    icon: u32,
+    /// 文字色。
+    text: u32,
+    /// 悬停底色。
+    hover: u32,
+}
+
+fn nav_row_palette(selected: bool, dark: bool) -> NavRowPalette {
+    let sem = if dark {
+        &crate::DARK_SEMANTIC
+    } else {
+        &crate::LIGHT_SEMANTIC
+    };
+    if selected {
+        NavRowPalette {
+            bg: Some(sem.state_selected),
+            icon: sem.accent_text,
+            text: sem.text_primary,
+            hover: sem.state_pressed,
+        }
+    } else {
+        NavRowPalette {
+            bg: None,
+            icon: sem.text_secondary,
+            text: sem.text_primary,
+            hover: sem.state_hover,
+        }
+    }
+}
+
+/// 打包的 `0xRRGGBBAA` 语义色转成 gpui 的 `Hsla`。
+fn semantic_hsla(packed: u32) -> Hsla {
+    let (r, g, b, a) = crate::unpack_rgba(packed);
+    Hsla::from(Rgba {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: a as f32 / 255.0,
+    })
+}
+
+/// 当前主题是否为深色（与播放栏同一判定：背景亮度低于 0.5）。
+fn theme_is_dark(theme: &Theme) -> bool {
+    theme.background.l < 0.5
+}
+
 /// The way back to what the last search found.
 fn search_row(
     route: Route,
@@ -607,11 +685,14 @@ fn search_row(
     theme: &Theme,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    let theme = theme.clone();
-    let hover = theme.secondary;
     let selected = view.route == route;
-    // A selected item sits on `p.press` with its icon in the accent and its
-    // text still in `p.text`, as `navItem` in `ui_main.go` draws it.
+    let palette = nav_row_palette(selected, theme_is_dark(theme));
+    let bg = palette.bg.map(semantic_hsla);
+    let hover = semantic_hsla(palette.hover);
+    let icon = semantic_hsla(palette.icon);
+    let text = semantic_hsla(palette.text);
+    // A selected item sits on the selected tint with its icon in the accent
+    // and its text still in the primary ink, as `navItem` in `ui_main.go` draws it.
     div()
         .id("search-results")
         .h_flex()
@@ -622,20 +703,12 @@ fn search_row(
         .items_center()
         .rounded(px(8.))
         .cursor_pointer()
-        .when(selected, |row| row.bg(theme.sidebar_accent))
+        .when_some(bg, |row, bg| row.bg(bg))
         .hover(move |row| row.bg(hover))
         .text_size(px(13.5))
         .font_medium()
-        .text_color(theme.sidebar_foreground)
-        .child(
-            Icon::new(IconName::Search)
-                .size(px(17.))
-                .text_color(if selected {
-                    theme.primary
-                } else {
-                    theme.sidebar_foreground
-                }),
-        )
+        .text_color(text)
+        .child(Icon::new(IconName::Search).size(px(17.)).text_color(icon))
         .child(div().truncate().child(view.t("Search Results")))
         .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)))
         .into_any_element()
@@ -643,11 +716,18 @@ fn search_row(
 
 /// The account row at the foot of the sidebar, as `accountRow` in
 /// `ui_account.go` draws it: who is signed in to the source, with a menu of
-/// their page, the settings and signing out; or a way to sign in; or else the
-/// way to the settings.
+/// their page, the settings and signing out; or a way to sign in. The standalone
+/// settings shortcut lives in the footer navigation row next to Plugins.
 fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let name = view.infos[view.active].name.clone();
     let can_sign_in = view.sources[view.active].can("signIn");
+    let sem = if theme_is_dark(theme) {
+        &crate::DARK_SEMANTIC
+    } else {
+        &crate::LIGHT_SEMANTIC
+    };
+    let row_hover = semantic_hsla(sem.state_hover);
+    let row_pressed = semantic_hsla(sem.state_pressed);
     // As tall as what takes its place, and no way to sign in to whoever may be.
     if view.account_unknown() {
         return h_flex()
@@ -672,8 +752,8 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
             .items_center()
             .rounded(px(10.))
             .cursor_pointer()
-            .when(open, |row| row.bg(theme.secondary_active))
-            .hover(move |row| row.bg(theme.secondary))
+            .when(open, |row| row.bg(row_pressed))
+            .hover(move |row| row.bg(row_hover))
             .child(avatar(account.image_url.as_deref(), 26., theme))
             .child(
                 div()
@@ -707,7 +787,7 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
             .items_center()
             .rounded(px(10.))
             .cursor_pointer()
-            .hover(move |row| row.bg(theme.secondary))
+            .hover(move |row| row.bg(row_hover))
             .child(
                 div()
                     .size(px(26.))
@@ -739,7 +819,10 @@ fn account_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
             }))
             .into_any_element();
     }
-    settings_row(view, theme, cx)
+    // The settings shortcut lives in the always-visible footer row next to
+    // Plugins now; the account area stays empty here rather than showing a
+    // second, duplicate settings entry.
+    div().into_any_element()
 }
 
 /// A listener's picture, round, or a face's room where there is none.
@@ -776,7 +859,9 @@ fn account_menu(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> Any
     let Some(account) = view.account().cloned() else {
         return div().into_any_element();
     };
-    let (fill, edge) = popover_colors(theme);
+    let (fill, edge) = popover_palette(theme_is_dark(theme));
+    let fill = semantic_hsla(fill);
+    let edge = semantic_hsla(edge);
     let shortcut = if cfg!(target_os = "macos") {
         "⌘,"
     } else {
@@ -858,7 +943,12 @@ fn account_menu_item(
     cx: &mut Context<AppView>,
     act: AccountAction,
 ) -> AnyElement {
-    let hover = theme.secondary_active;
+    let sem = if theme_is_dark(theme) {
+        &crate::DARK_SEMANTIC
+    } else {
+        &crate::LIGHT_SEMANTIC
+    };
+    let hover = semantic_hsla(sem.state_pressed);
     let muted = theme.muted_foreground;
     let faint = theme.muted_foreground.opacity(0.52);
     let text = theme.foreground;
@@ -894,11 +984,18 @@ fn account_menu_item(
         .into_any_element()
 }
 
-/// The way to the plugins, above the listener's account, as `navItem(iconPlug,
-/// T("Plugins"), route{page: pagePlugins})` in `ui_main.go` stands.
+/// The way to the plugins, in the always-visible footer above the listener's
+/// account, as `navItem(iconPlug, T("Plugins"), route{page: pagePlugins})`
+/// in `ui_main.go` stands.
 fn plugins_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let selected = view.route == Route::Plugins;
-    let hover = theme.secondary;
+    let palette = nav_row_palette(selected, theme_is_dark(theme));
+    let bg = palette.bg.map(semantic_hsla);
+    let hover = semantic_hsla(palette.hover);
+    let icon = semantic_hsla(palette.icon);
+    let text = semantic_hsla(palette.text);
+    let aria = view.t("Plugins").to_string();
+    let tip = view.t("Plugins").to_string();
     div()
         .id("plugins")
         .h_flex()
@@ -909,32 +1006,40 @@ fn plugins_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyE
         .items_center()
         .rounded(px(8.))
         .cursor_pointer()
-        .when(selected, |row| row.bg(theme.sidebar_accent))
+        .when_some(bg, |row, bg| row.bg(bg))
         .hover(move |row| row.bg(hover))
         .text_size(px(13.5))
         .font_medium()
-        .text_color(theme.sidebar_foreground)
-        .child(
-            Icon::new(IconName::Plug)
-                .size(px(17.))
-                .text_color(if selected {
-                    theme.primary
-                } else {
-                    theme.sidebar_foreground
-                }),
-        )
+        .text_color(text)
+        .aria_label(aria)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+        .child(Icon::new(IconName::Plug).size(px(17.)).text_color(icon))
         .child(div().truncate().child(view.t("Plugins")))
         .on_click(cx.listener(|view, _, _, cx| view.go(Route::Plugins, cx)))
         .into_any_element()
 }
 
-/// The way to the settings, under the sources.
+/// The always-visible way to the settings, next to the plugins row in the
+/// sidebar footer. The account menu keeps its own "Settings…" item; this row
+/// is the bottom navigation entry, so its ElementId (`settings-nav`) does
+/// not collide with the menu item's `account-settings`.
 fn settings_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> AnyElement {
     let selected = view.route == Route::Settings;
-    let theme = theme.clone();
-    let hover = theme.secondary;
+    let palette = nav_row_palette(selected, theme_is_dark(theme));
+    let bg = palette.bg.map(semantic_hsla);
+    let hover = semantic_hsla(palette.hover);
+    let icon = semantic_hsla(palette.icon);
+    let text = semantic_hsla(palette.text);
+    // Ctrl+, / ⌘, is really registered in `AppView::handle_shortcut` (the
+    // "," branch under the secondary modifier), so the tooltip may show it.
+    let shortcut = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl+," };
+    let label = view.t("Settings");
+    let aria = label.to_string();
+    let tip = format!("{label} ({shortcut})");
     div()
-        .id("settings")
+        .id("settings-nav")
         .h_flex()
         .w_full()
         .h(px(34.))
@@ -943,21 +1048,17 @@ fn settings_row(view: &AppView, theme: &Theme, cx: &mut Context<AppView>) -> Any
         .items_center()
         .rounded(px(8.))
         .cursor_pointer()
-        .when(selected, |row| row.bg(theme.sidebar_accent))
+        .when_some(bg, |row, bg| row.bg(bg))
         .hover(move |row| row.bg(hover))
         .text_size(px(13.5))
         .font_medium()
-        .text_color(theme.sidebar_foreground)
-        .child(
-            Icon::new(IconName::Settings)
-                .size(px(17.))
-                .text_color(if selected {
-                    theme.primary
-                } else {
-                    theme.sidebar_foreground
-                }),
-        )
-        .child(div().truncate().child(view.t("Settings")))
+        .text_color(text)
+        .aria_label(aria)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+        .child(Icon::new(IconName::Settings).size(px(17.)).text_color(icon))
+        .child(div().truncate().child(label))
         .on_click(cx.listener(|view, _, _, cx| view.open_settings(cx)))
         .into_any_element()
 }
@@ -976,8 +1077,11 @@ fn nav_row(
         crate::i18n::source_text(view.lang, &nav.title)
     };
     let icon = nav_icon(nav);
-    let theme = theme.clone();
-    let hover = theme.secondary;
+    let palette = nav_row_palette(selected, theme_is_dark(theme));
+    let bg = palette.bg.map(semantic_hsla);
+    let hover = semantic_hsla(palette.hover);
+    let icon_color = semantic_hsla(palette.icon);
+    let text = semantic_hsla(palette.text);
     let target = route.clone();
     div()
         .id(SharedString::from(format!("nav-{title}")))
@@ -989,20 +1093,12 @@ fn nav_row(
         .items_center()
         .rounded(px(8.))
         .cursor_pointer()
-        .when(selected, |row| row.bg(theme.sidebar_accent))
+        .when_some(bg, |row, bg| row.bg(bg))
         .hover(move |row| row.bg(hover))
         .text_size(px(13.5))
         .font_medium()
-        .text_color(theme.sidebar_foreground)
-        .child(
-            Icon::new(icon)
-                .size(px(17.))
-                .text_color(if selected {
-                    theme.primary
-                } else {
-                    theme.sidebar_foreground
-                }),
-        )
+        .text_color(text)
+        .child(Icon::new(icon).size(px(17.)).text_color(icon_color))
         .child(div().truncate().child(title))
         .on_click(cx.listener(move |view, _, _, cx| view.go(target.clone(), cx)))
         .into_any_element()
@@ -1021,7 +1117,12 @@ fn playlist_list(
     cx: &mut Context<AppView>,
 ) -> Vec<AnyElement> {
     let faint = theme.muted_foreground.opacity(0.52);
-    let hover = theme.sidebar_accent;
+    let sem = if theme_is_dark(theme) {
+        &crate::DARK_SEMANTIC
+    } else {
+        &crate::LIGHT_SEMANTIC
+    };
+    let hover = semantic_hsla(sem.state_hover);
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(
         div()
@@ -1094,7 +1195,10 @@ fn playlist_list(
     for playlist in lists {
         let route = Route::Playlist(playlist.id.clone());
         let selected = view.route == route && !view.now_playing;
-        let hover = theme.secondary;
+        let row_palette = nav_row_palette(selected, theme_is_dark(theme));
+        let row_bg = row_palette.bg.map(semantic_hsla);
+        let row_hover = semantic_hsla(row_palette.hover);
+        let row_text = semantic_hsla(row_palette.text);
         let id = SharedString::from(format!("playlist-{id}-{}", playlist.id));
         let name = playlist.name.clone();
         let image = view.playlist_cover(playlist);
@@ -1132,10 +1236,10 @@ fn playlist_list(
             .items_center()
             .rounded(px(8.))
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent))
-            .hover(move |row| row.bg(hover))
+            .when_some(row_bg, |row, row_bg| row.bg(row_bg))
+            .hover(move |row| row.bg(row_hover))
             .text_size(px(13.))
-            .text_color(theme.sidebar_foreground)
+            .text_color(row_text)
             .child(cover)
             .child(div().truncate().child(name))
             .on_click(cx.listener(move |view, _, _, cx| view.go(route.clone(), cx)));
@@ -1298,5 +1402,69 @@ fn nav_icon(nav: &NavItem) -> IconName {
             Some("shows") => IconName::Mic,
             _ => IconName::ListMusic,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn selected_row_uses_selected_tint_accent_icon_and_pressed_hover_both_themes() {
+        for dark in [false, true] {
+            let palette = nav_row_palette(true, dark);
+            let sem = if dark {
+                &crate::DARK_SEMANTIC
+            } else {
+                &crate::LIGHT_SEMANTIC
+            };
+            assert_eq!(palette.bg, Some(sem.state_selected));
+            assert_eq!(palette.icon, sem.accent_text);
+            assert_eq!(palette.text, sem.text_primary);
+            assert_eq!(palette.hover, sem.state_pressed);
+        }
+    }
+
+    #[test]
+    fn inactive_row_is_transparent_with_secondary_icon_and_hover_tint() {
+        for dark in [false, true] {
+            let palette = nav_row_palette(false, dark);
+            let sem = if dark {
+                &crate::DARK_SEMANTIC
+            } else {
+                &crate::LIGHT_SEMANTIC
+            };
+            assert_eq!(palette.bg, None);
+            assert_eq!(palette.icon, sem.text_secondary);
+            assert_eq!(palette.text, sem.text_primary);
+            assert_eq!(palette.hover, sem.state_hover);
+        }
+    }
+
+    #[test]
+    fn popover_palette_uses_surface_and_border_tokens() {
+        for dark in [false, true] {
+            let sem = if dark {
+                &crate::DARK_SEMANTIC
+            } else {
+                &crate::LIGHT_SEMANTIC
+            };
+            let (fill, edge) = popover_palette(dark);
+            assert_eq!(fill, sem.surface2);
+            assert_eq!(edge, sem.border);
+        }
+    }
+
+    #[test]
+    fn semantic_color_roundtrips_to_hsla() {
+        let packed = crate::LIGHT_SEMANTIC.accent_text;
+        let hsla = semantic_hsla(packed);
+        let (r, g, b, a) = crate::unpack_rgba(packed);
+        let rgb = hsla.to_rgb();
+        assert!((rgb.r - r as f32 / 255.0).abs() < 1e-6);
+        assert!((rgb.g - g as f32 / 255.0).abs() < 1e-6);
+        assert!((rgb.b - b as f32 / 255.0).abs() < 1e-6);
+        assert!((hsla.a - a as f32 / 255.0).abs() < 1e-6);
     }
 }

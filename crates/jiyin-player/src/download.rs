@@ -114,10 +114,7 @@ impl Download {
         });
         let shared_body = shared.clone();
         let part_body = part.clone();
-        std::thread::Builder::new()
-            .name("jiyin-download".into())
-            .spawn(move || fetch(response, write, shared_body, part_body, keeping))
-            .map_err(|e| e.to_string())?;
+        crate::pool::spawn_io(move || fetch(response, write, shared_body, part_body, keeping));
         Ok(Download {
             shared,
             file: Some(file),
@@ -128,7 +125,7 @@ impl Download {
 
     /// The song's size, if the source said it.
     pub fn total(&self) -> Option<u64> {
-        self.shared.progress.lock().unwrap().total
+        self.shared.progress.lock().unwrap_or_else(|e| e.into_inner()).total
     }
 
     /// Where the bytes coming in have got to, which the progress bar shows
@@ -176,7 +173,7 @@ impl Read for Download {
         if buf.is_empty() {
             return Ok(0);
         }
-        let mut progress = self.shared.progress.lock().unwrap();
+        let mut progress = self.shared.progress.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if let Some(error) = &progress.error {
                 return Err(io::Error::new(io::ErrorKind::Other, error.clone()));
@@ -196,18 +193,18 @@ impl Read for Download {
             if progress.done {
                 return Ok(0);
             }
-            progress = self.shared.ready.wait(progress).unwrap();
+            progress = self.shared.ready.wait(progress).unwrap_or_else(|e| e.into_inner());
         }
     }
 }
 
 impl Seek for Download {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        let mut progress = self.shared.progress.lock().unwrap();
+        let mut progress = self.shared.progress.lock().unwrap_or_else(|e| e.into_inner());
         // The end is the song's size, before it has all come in.
         if matches!(from, SeekFrom::End(_)) && progress.total.is_none() {
             while !progress.done && progress.error.is_none() {
-                progress = self.shared.ready.wait(progress).unwrap();
+                progress = self.shared.ready.wait(progress).unwrap_or_else(|e| e.into_inner());
             }
         }
         if let Some(error) = &progress.error {
@@ -257,7 +254,7 @@ fn fetch(
                     failed = Some(error.to_string());
                     break;
                 }
-                let mut progress = shared.progress.lock().unwrap();
+                let mut progress = shared.progress.lock().unwrap_or_else(|e| e.into_inner());
                 progress.downloaded += read as u64;
                 shared.ready.notify_all();
             }
@@ -281,7 +278,7 @@ fn fetch(
         }
     }
     {
-        let mut progress = shared.progress.lock().unwrap();
+        let mut progress = shared.progress.lock().unwrap_or_else(|e| e.into_inner());
         if cancelled {
             progress.error = Some("cancelled".into());
         } else if let Some(error) = failed {
@@ -670,6 +667,29 @@ mod tests {
         fs::write(&new, vec![2u8; 8]).unwrap();
         cache.clear();
         assert_eq!(cache.size(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cache_prunes_the_least_played_first_under_the_count_cap() {
+        let dir = std::env::temp_dir().join(format!("jiyin-cache-plays-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cache = Cache::new(&dir);
+        let old = cache.path("fake", "1", "high");
+        let loved = cache.path("fake", "2", "high");
+        fs::write(&old, vec![1u8; 8]).unwrap();
+        fs::write(&loved, vec![2u8; 8]).unwrap();
+        // The loved one has been played several times; the other never.
+        cache.played("fake", "2", "high");
+        cache.played("fake", "2", "high");
+        cache.played("fake", "2", "high");
+        // Keep a single most-played song: the never-played one drops out.
+        cache.set_play_limit(1);
+        assert_eq!(cache.size(), 8);
+        assert!(!old.exists());
+        assert!(loved.exists());
+        cache.set_play_limit(0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

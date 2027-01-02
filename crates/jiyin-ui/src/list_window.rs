@@ -147,3 +147,53 @@ impl Element for Probe {
     ) {
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    // Import the list helpers explicitly: a glob `use super::*` would pull in the
+    // Kit's `test` macro and shadow Rust's built-in `#[test]`.
+    use super::{range, remember};
+
+    #[test]
+    fn range_is_empty_when_there_are_no_rows_or_no_row_height() {
+        assert_eq!(range("lw-empty", 0.0, 0.0, 800.0, 40.0, 0, 2, 0.0), (0, 0));
+        assert_eq!(range("lw-noheight", 0.0, 0.0, 800.0, 0.0, 10, 2, 0.0), (0, 0));
+    }
+
+    #[test]
+    fn range_builds_the_first_screenful_before_the_top_is_measured() {
+        // A fresh token has no recorded top: the first viewportful is built,
+        // clamped to the total.
+        let (start, end) = range("lw-fresh", 0.0, 0.0, 200.0, 40.0, 5, 1, 0.0);
+        assert_eq!(start, 0);
+        assert!(end >= 1 && end <= 5);
+        // A tiny total is clamped to that total.
+        let (start, end) = range("lw-fresh2", 0.0, 0.0, 200.0, 40.0, 2, 3, 0.0);
+        assert_eq!((start, end), (0, 2));
+    }
+
+    #[test]
+    fn range_windows_the_visible_band_with_overscan() {
+        // Record the list's top in unscrolled window coordinates.
+        remember("lw-known", 0.0);
+        // Viewport spans y=0..200; rows 40 px tall, two rows of overscan.
+        let (start, end) = range("lw-known", 0.0, 0.0, 200.0, 40.0, 20, 2, 0.0);
+        assert_eq!(start, 0);
+        assert!(end >= 5 && end <= 20);
+        // Scrolled 400 px down (offset negative in the unscrolled coordinate):
+        // the visible band slides forward, still clamped to the total.
+        let (start, end) = range("lw-known", -400.0, 0.0, 200.0, 40.0, 20, 2, 0.0);
+        assert!(start >= 5);
+        assert!(end > start && end <= 20);
+    }
+
+    #[test]
+    fn range_keeps_a_single_row_when_the_band_is_degenerate() {
+        remember("lw-degen", 100_000.0);
+        let (start, end) = range("lw-degen", 0.0, 0.0, 200.0, 40.0, 5, 2, 0.0);
+        assert!(end > start);
+        assert!(start < 5);
+        assert!(end <= 5);
+    }
+}
