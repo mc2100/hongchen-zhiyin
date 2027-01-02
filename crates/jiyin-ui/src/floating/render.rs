@@ -1043,6 +1043,35 @@ impl FloatingLyrics {
                 };
                 trans = Some(layered_text(&tg, f, tsize, tr_played, tr_unplayed, vertical));
             }
+            // Whole-line phonetic reading (pinyin / romaji / IPA). Rendered as a
+            // small annotation line under the translation; it never mutates timing
+            // and falls back to an empty annotation when the channel is off.
+            let raw_reading: String = line
+                .phonetic
+                .iter()
+                .filter(|p| !p.reading.is_empty())
+                .map(|p| p.reading.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut pron: Option<AnyElement> = None;
+            if f.show_pronunciation && !raw_reading.trim().is_empty() {
+                let chars: Vec<char> = raw_reading
+                    .chars()
+                    .filter(|c| !vertical || !c.is_whitespace())
+                    .collect();
+                let pg: Vec<Glyph> = chars
+                    .into_iter()
+                    .map(|c| Glyph { text: c.to_string(), fill: 1.0, adv: 0.0 })
+                    .collect();
+                let psize = if vertical {
+                    (line_size * 0.4).max(7.0)
+                } else {
+                    (line_size * 0.42).max(7.0)
+                };
+                let pg = expand_glyphs(pg, psize, f, window, vertical);
+                let pr_fg = if read && f.dim_read_lines { read_fg } else { translation_fg };
+                pron = Some(layered_text(&pg, f, psize, pr_fg, pr_fg, vertical));
+            }
             let mut stack = if vertical {
                 // 竖排：主列与译文列并排，按设置对齐两者的顶部/居中/底部。
                 let mut row = h_flex().gap(px(3.0)).child(main);
@@ -1057,6 +1086,9 @@ impl FloatingLyrics {
             };
             if let Some(tr) = trans {
                 stack = stack.child(tr);
+            }
+            if let Some(pr) = pron {
+                stack = stack.child(pr);
             }
             let stack_el: AnyElement = stack.into_any_element();
 

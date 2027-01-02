@@ -2586,6 +2586,11 @@ mod stage_window {
 
     const WS_CAPTION: u32 = 0x00c0_0000;
     const WS_THICKFRAME: u32 = 0x0004_0000;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const WS_MINIMIZEBOX: u32 = 0x0000_0080;
+    const WS_MAXIMIZEBOX: u32 = 0x0000_0100;
+    const WS_BORDER: u32 = 0x0080_0000;
+    const WS_DLGFRAME: u32 = 0x0040_0000;
     const WS_POPUP: u32 = 0x8000_0000;
 
     const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
@@ -2717,6 +2722,59 @@ mod stage_window {
     static SAVED_STYLE: AtomicIsize = AtomicIsize::new(0);
     static SAVED_EXSTYLE: AtomicIsize = AtomicIsize::new(0);
     static ROUND_CORNERS: AtomicBool = AtomicBool::new(true);
+
+    /// Style bits the borderless main window must keep so Windows still treats
+    /// it as a resizable, caption-bearing top-level window:
+    ///
+    /// - `WS_THICKFRAME` keeps the window sizable. The native sizing loop entered
+    ///   from `WM_NCLBUTTONDOWN` (after `WM_NCHITTEST` returns `HTLEFT`/`HTRIGHT`/
+    ///   `HTTOP`/`HTBOTTOM` or a corner code) only engages for sizable frames.
+    ///   Stripping it along with the caption is the root cause of the broken edge/
+    ///   corner resize: the custom hit test returned an edge code, but the system
+    ///   never started the size-move loop.
+    /// - `WS_SYSMENU` / `WS_MINIMIZEBOX` / `WS_MAXIMIZEBOX` keep the system menu,
+    ///   minimize and maximize (and snap layouts) working.
+    const BORDERLESS_KEEP: u32 = WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    /// Bits removed for the borderless look: only the native title bar. The
+    /// non-client top is collapsed into the client by the GPUI `WM_NCCALCSIZE`
+    /// handler, so no caption strip is painted. The thickframe resize border is
+    /// retained but no visible 3D edge is drawn because the edge extended styles
+    /// are stripped in `set_borderless`.
+    const BORDERLESS_REMOVE: u32 = WS_CAPTION | WS_BORDER | WS_DLGFRAME;
+
+    /// Pure: derive the non-client style for the borderless main window from the
+    /// original created style. Keeps the sizable frame and caption buttons; only
+    /// drops the native title bar and promotes the window to a `WS_POPUP` frame.
+    fn borderless_style(original: u32) -> u32 {
+        let kept = original & BORDERLESS_KEEP;
+        (original & !BORDERLESS_REMOVE) | kept | WS_POPUP
+    }
+
+    /// Pure: decide which resize border/corner, if any, owns a screen point
+    /// inside `rect`. Returns `None` for the client area or outside the window.
+    /// Split from the unsafe `hit_test` so the band/corner classification can be
+    /// unit tested without a real window.
+    fn hit_test_border(x: i32, y: i32, rect: &Rect, frame: i32) -> Option<isize> {
+        if x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom {
+            return None;
+        }
+        let frame = frame.max(4);
+        let left = x < rect.left + frame;
+        let right = x >= rect.right - frame;
+        let top = y < rect.top + frame;
+        let bottom = y >= rect.bottom - frame;
+        match (left, top, right, bottom) {
+            (true, true, _, _) => Some(HTTOPLEFT),
+            (_, true, true, _) => Some(HTTOPRIGHT),
+            (true, _, _, true) => Some(HTBOTTOMLEFT),
+            (_, _, true, true) => Some(HTBOTTOMRIGHT),
+            (true, _, _, _) => Some(HTLEFT),
+            (_, _, true, _) => Some(HTRIGHT),
+            (_, true, _, _) => Some(HTTOP),
+            (_, _, _, true) => Some(HTBOTTOM),
+            _ => None,
+        }
+    }
 
     unsafe fn apply_corner(hwnd: isize, preference: i32) {
         if hwnd == 0 {
@@ -2912,7 +2970,7 @@ mod stage_window {
             unsafe {
                 let old_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
                 SAVED_STYLE.store(old_style as isize, Ordering::Release);
-                let style = (old_style & !(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP;
+                let style = borderless_style(old_style);
                 SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
 
                 let old_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
@@ -3002,26 +3060,9 @@ mod stage_window {
         }
         let x = (l_param & 0xffff) as i16 as i32;
         let y = ((l_param >> 16) & 0xffff) as i16 as i32;
-        if x < rc.left || x >= rc.right || y < rc.top || y >= rc.bottom {
-            return None;
-        }
         let dpi = GetDpiForWindow(hwnd).max(96);
         let frame = ((dpi as f32 * 8.0 / 96.0).round() as i32).max(4);
-        let left = x < rc.left + frame;
-        let right = x >= rc.right - frame;
-        let top = y < rc.top + frame;
-        let bottom = y >= rc.bottom - frame;
-        match (left, top, right, bottom) {
-            (true, true, _, _) => Some(HTTOPLEFT),
-            (_, true, true, _) => Some(HTTOPRIGHT),
-            (true, _, _, true) => Some(HTBOTTOMLEFT),
-            (_, _, true, true) => Some(HTBOTTOMRIGHT),
-            (true, _, _, _) => Some(HTLEFT),
-            (_, _, true, _) => Some(HTRIGHT),
-            (_, true, _, _) => Some(HTTOP),
-            (_, _, _, true) => Some(HTBOTTOM),
-            _ => None,
-        }
+        hit_test_border(x, y, &rc, frame)
     }
 
     unsafe fn clamp_maximize(hwnd: isize, l_param: isize) {
@@ -3108,6 +3149,93 @@ mod stage_window {
             _ => {}
         }
         DefSubclassProc(hwnd, message, w_param, l_param)
+    }
+
+    #[cfg(test)]
+    mod pure_tests {
+        use super::*;
+
+        /// The style GPUI opens the main window with (see the Windows window
+        /// creation code): system menu, sizable frame, min/max boxes, caption,
+        /// sibling clipping.
+        fn original_created_style() -> u32 {
+            WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CAPTION
+        }
+
+        #[test]
+        fn borderless_style_keeps_sizable_frame_and_caption_buttons() {
+            let style = borderless_style(original_created_style());
+
+            // Root-cause regression guard: the sizable frame must survive so the
+            // native resize size-move loop still engages on edge/corner press.
+            assert_ne!(style & WS_THICKFRAME, 0, "WS_THICKFRAME must be retained");
+            assert_ne!(style & WS_SYSMENU, 0, "WS_SYSMENU must be retained");
+            assert_ne!(style & WS_MINIMIZEBOX, 0, "WS_MINIMIZEBOX must be retained");
+            assert_ne!(style & WS_MAXIMIZEBOX, 0, "WS_MAXIMIZEBOX must be retained");
+
+            // The native title bar and static edge bits are dropped for the
+            // borderless look; the non-client top is collapsed by NCCALCSIZE.
+            assert_eq!(style & WS_CAPTION, 0, "WS_CAPTION must be removed");
+            assert_eq!(style & WS_BORDER, 0, "WS_BORDER must be removed");
+            assert_eq!(style & WS_DLGFRAME, 0, "WS_DLGFRAME must be removed");
+
+            assert_ne!(style & WS_POPUP, 0, "WS_POPUP must be set");
+        }
+
+        #[test]
+        fn borderless_style_differs_from_old_thickframe_stripping_formula() {
+            let original = original_created_style();
+            let fixed = borderless_style(original);
+            // The previous buggy formula stripped WS_THICKFRAME together with the
+            // caption, which disabled the system resize loop.
+            let old_buggy = (original & !(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP;
+            assert_eq!(old_buggy & WS_THICKFRAME, 0, "old formula dropped the frame");
+            assert_ne!(fixed & WS_THICKFRAME, 0, "fixed formula keeps the frame");
+        }
+
+        #[test]
+        fn hit_test_border_classifies_edges_and_corners() {
+            let rect = Rect { left: 100, top: 200, right: 900, bottom: 600 };
+            let frame = 8;
+
+            // Client area.
+            assert_eq!(hit_test_border(500, 400, &rect, frame), None);
+
+            // Plain edges.
+            assert_eq!(hit_test_border(102, 400, &rect, frame), Some(HTLEFT));
+            assert_eq!(hit_test_border(895, 400, &rect, frame), Some(HTRIGHT));
+            assert_eq!(hit_test_border(500, 202, &rect, frame), Some(HTTOP));
+            assert_eq!(hit_test_border(500, 595, &rect, frame), Some(HTBOTTOM));
+
+            // Corners win over the adjacent edge bands.
+            assert_eq!(hit_test_border(102, 202, &rect, frame), Some(HTTOPLEFT));
+            assert_eq!(hit_test_border(895, 202, &rect, frame), Some(HTTOPRIGHT));
+            assert_eq!(hit_test_border(102, 595, &rect, frame), Some(HTBOTTOMLEFT));
+            assert_eq!(hit_test_border(895, 595, &rect, frame), Some(HTBOTTOMRIGHT));
+        }
+
+        #[test]
+        fn hit_test_border_rejects_outside_points() {
+            let rect = Rect { left: 100, top: 200, right: 900, bottom: 600 };
+            let frame = 8;
+
+            // Outside every side must fall back to GPUI/client hit testing.
+            assert_eq!(hit_test_border(99, 400, &rect, frame), None);
+            assert_eq!(hit_test_border(900, 400, &rect, frame), None);
+            assert_eq!(hit_test_border(500, 199, &rect, frame), None);
+            assert_eq!(hit_test_border(500, 600, &rect, frame), None);
+            assert_eq!(hit_test_border(50, 150, &rect, frame), None);
+        }
+
+        #[test]
+        fn hit_test_border_floors_frame_width() {
+            let rect = Rect { left: 100, top: 200, right: 900, bottom: 600 };
+            // A frame width of 0/negative must clamp to the 4px minimum band.
+            assert_eq!(hit_test_border(101, 400, &rect, 0), Some(HTLEFT));
+            assert_eq!(hit_test_border(899, 400, &rect, -1), Some(HTRIGHT));
+            // Center still resolves to the client even with a clamped band.
+            assert_eq!(hit_test_border(500, 400, &rect, 0), None);
+        }
     }
 }
 

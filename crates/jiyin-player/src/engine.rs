@@ -106,6 +106,12 @@ pub(crate) enum Command {
         gen: u64,
         lines: Vec<Line>,
     },
+    /// Translation / pronunciation overlay for the track that produced them.
+    /// Ignored when the listener has already moved to another song.
+    EnrichedLyrics {
+        track_id: String,
+        lines: Vec<Line>,
+    },
     Feed {
         gen: u64,
         tracks: Vec<Track>,
@@ -739,6 +745,14 @@ impl Engine {
             } => self.loaded(gen, result, skipped, dir),
             Command::Lyrics { gen, lines } => {
                 if gen == self.gen {
+                    self.lyrics = Some(Arc::new(lines));
+                    self.lyrics_loaded = true;
+                    self.sync();
+                }
+            }
+            Command::EnrichedLyrics { track_id, lines } => {
+                let current = self.queue.current().is_some_and(|t| t.id == track_id);
+                if current && !lines.is_empty() {
                     self.lyrics = Some(Arc::new(lines));
                     self.lyrics_loaded = true;
                     self.sync();

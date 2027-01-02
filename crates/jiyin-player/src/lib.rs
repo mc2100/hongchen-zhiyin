@@ -447,6 +447,17 @@ impl Player {
         self.send(engine::Command::SetVolume(volume));
     }
 
+    /// Replaces the current track's lyrics with an enriched copy (translation
+    /// and/or phonetic readings). The engine drops it if `track_id` is no
+    /// longer the current song, so a slow provider can never paint stale text
+    /// onto the next track.
+    pub fn set_enriched_lyrics(&self, track_id: impl Into<String>, lines: Vec<jiyin_lyrics::Line>) {
+        self.send(engine::Command::EnrichedLyrics {
+            track_id: track_id.into(),
+            lines,
+        });
+    }
+
     pub fn toggle_shuffle(&self) {
         self.send(engine::Command::ToggleShuffle);
     }

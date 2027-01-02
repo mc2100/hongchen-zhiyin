@@ -171,6 +171,24 @@ impl LyricsPaneView {
                     .text_color(white(0.7))
                     .child(line.translation.clone())
             }))
+            .children({
+                let reading: String = line
+                    .phonetic
+                    .iter()
+                    .filter(|p| !p.reading.is_empty())
+                    .map(|p| p.reading.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (!reading.is_empty()).then(|| {
+                    div()
+                        .w_full()
+                        .text_size(px(14.))
+                        .when(!font.family.is_empty(), |d| d.font_family(font.family.clone()))
+                        .font_weight(font.font_weight())
+                        .text_color(white(0.55))
+                        .child(reading)
+                })
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.send(UiMessage::Seek(at), cx);
             }))

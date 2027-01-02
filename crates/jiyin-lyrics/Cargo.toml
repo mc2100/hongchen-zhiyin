@@ -1,6 +1,6 @@
 [package]
 name = "jiyin-lyrics"
-description = "LRC parsing, timed lines and word timing for the player and its stage."
+description = "Timed lyric model, parsing and the optional translation / phonetic enrichment pipeline."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,9 @@ publish.workspace = true
 
 [dependencies]
 jiyin-core.workspace = true
+jiyin-net.workspace = true
+ureq.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]

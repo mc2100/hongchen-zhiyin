@@ -207,6 +207,17 @@ pub(in crate::settings_window) fn floating_value_for(f: &FloatingSettings, key: 
         "heavyAA" => f.heavy_stage_antialias.clone(),
         "cacheMb" => f.component_cache_mb.to_string(),
         "calibration" => f.calibration_ms.to_string(),
+        "translationApiUrl" => f.translation_api_url.clone(),
+        "translationApiKey" => f.translation_api_key.clone(),
+        "translationModel" => f.translation_model.clone(),
+        "translationTarget" => f.translation_target_lang.clone(),
+        "transTimeout" => f.translation_timeout_ms.to_string(),
+        "transRetries" => f.translation_retries.to_string(),
+        "pronunciationApiUrl" => f.pronunciation_api_url.clone(),
+        "pronunciationTarget" => f.pronunciation_target_lang.clone(),
+        "pronunciationScheme" => f.pronunciation_scheme.clone(),
+        "pronTimeout" => f.pronunciation_timeout_ms.to_string(),
+        "pronRetries" => f.pronunciation_retries.to_string(),
         _ => String::new(),
     }
 }
@@ -430,6 +441,59 @@ impl SettingsWindow {
                     _ => s.heavy_stage_font = cleaned.clone(),
                 });
             });
+            return;
+        }
+        // Translation / pronunciation free-text channel fields.
+        if matches!(
+            key,
+            "translationApiUrl"
+                | "translationApiKey"
+                | "translationModel"
+                | "translationTarget"
+                | "pronunciationApiUrl"
+                | "pronunciationTarget"
+                | "pronunciationScheme"
+        ) {
+            let cleaned: String = raw.trim().chars().take(240).collect();
+            input.update(cx, |state, cx| state.set_value(cleaned.clone(), window, cx));
+            let _ = app.update(cx, |view, cx| {
+                view.update_floating(cx, |s| match key {
+                    "translationApiUrl" => s.translation_api_url = cleaned.clone(),
+                    "translationApiKey" => s.translation_api_key = cleaned.clone(),
+                    "translationModel" => s.translation_model = cleaned.clone(),
+                    "translationTarget" => s.translation_target_lang = cleaned.clone(),
+                    "pronunciationApiUrl" => s.pronunciation_api_url = cleaned.clone(),
+                    "pronunciationTarget" => s.pronunciation_target_lang = cleaned.clone(),
+                    "pronunciationScheme" => {
+                        let scheme = match cleaned.as_str() {
+                            "auto" | "pinyin" | "romaji" | "ipa" => cleaned.as_str(),
+                            _ => "auto",
+                        };
+                        s.pronunciation_scheme = scheme.to_string();
+                    }
+                    _ => {}
+                });
+            });
+            return;
+        }
+        // Translation / pronunciation numeric channel fields (timeout, retries).
+        if matches!(key, "transTimeout" | "transRetries" | "pronTimeout" | "pronRetries") {
+            let parsed: Option<u64> = raw.trim().parse().ok();
+            let _ = app.update(cx, |view, cx| {
+                view.update_floating(cx, |s| match key {
+                    "transTimeout" => {
+                        s.translation_timeout_ms = parsed.unwrap_or(8000).clamp(500, 60_000)
+                    }
+                    "transRetries" => s.translation_retries = parsed.unwrap_or(1).min(3) as u8,
+                    "pronTimeout" => {
+                        s.pronunciation_timeout_ms = parsed.unwrap_or(8000).clamp(500, 60_000)
+                    }
+                    "pronRetries" => s.pronunciation_retries = parsed.unwrap_or(1).min(3) as u8,
+                    _ => {}
+                });
+            });
+            let shown = floating_value_for(&app.read(cx).settings.floating, key);
+            input.update(cx, |state, cx| state.set_value(shown, window, cx));
             return;
         }
         // Per-style numeric parameters: `p:` progress, `v:` volume, `r:` rhythm.
@@ -2707,82 +2771,6 @@ let mut colorflow_rows: Vec<AnyElement> = Vec::new();
             theme,
         ));
 
-        // ---- 翻译 / 注音：同一页面下两个独立的折叠分区 ----
-        let mut trans_rows: Vec<AnyElement> = Vec::new();
-        let mut pron_rows: Vec<AnyElement> = Vec::new();
-        trans_rows.push(row(
-            &t("Translation", "歌词翻译"),
-            &t("Mounted feature: off makes no requests and starts no worker. Online API / local model wiring and downloads come in the translation phase; for now lyric-file translations show when present.", "挂载型功能：关闭后不发请求、不启动线程。在线 API 与本地模型的接口和下载将在翻译阶段接入；目前开启后会显示歌词文件自带的翻译。"),
-            self.floating_switch("translation", f.show_translation, theme, |s, next| s.show_translation = next),
-            theme,
-        ));
-        trans_rows.push(row(
-            &t("Translation Mode", "翻译模式"),
-            &t("Bilingual keeps the original with the translation under it; Replace shows the translation only.", "对照翻译：原文保留、译文附在下方；完全翻译：只显示译文。"),
-            h_flex()
-                .gap(px(6.))
-                .child(self.floating_action("fl-trans-bilingual", t("Bilingual", "对照翻译"), f.translation_mode == TranslationMode::Bilingual, |s| s.translation_mode = TranslationMode::Bilingual, cx))
-                .child(self.floating_action("fl-trans-replace", t("Replace", "完全翻译"), f.translation_mode == TranslationMode::Replace, |s| s.translation_mode = TranslationMode::Replace, cx))
-                .into_any_element(),
-            theme,
-        ));
-        if f.show_translation {
-            trans_rows.push(row(
-                &t("Translation Alignment", "翻译对齐"),
-                &t("Vertical layout: align the translation column with the original line's top, centre or bottom.", "竖排时译文列相对原句的对齐方式：对齐原句顶部、居中或底部。"),
-                h_flex()
-                    .gap(px(6.))
-                    .child(self.floating_action("fl-trans-top", t("Top", "顶部"), f.translation_align == TranslationAlign::Top, |s| s.translation_align = TranslationAlign::Top, cx))
-                    .child(self.floating_action("fl-trans-center", t("Centre", "居中"), f.translation_align == TranslationAlign::Center, |s| s.translation_align = TranslationAlign::Center, cx))
-                    .child(self.floating_action("fl-trans-bottom", t("Bottom", "底部"), f.translation_align == TranslationAlign::Bottom, |s| s.translation_align = TranslationAlign::Bottom, cx))
-                    .into_any_element(),
-                theme,
-            ));
-            trans_rows.push(row(
-                &t("Translation Follows Original Colours", "翻译颜色跟随原句"),
-                &t("On: the translation uses the played / unplayed / read-previous colours of the original line and fills character by character with the line's percentage progress. Off: fixed translation colour.", "开启：译文使用原句的播放色、未播放色、已播放上一句颜色，并按原句进度百分比逐字填充。关闭：使用固定的译文颜色。"),
-                self.floating_switch("translation-follow", f.translation_follow_colors, theme, |s, next| s.translation_follow_colors = next),
-                theme,
-            ));
-        }
-        trans_rows.push(row(
-            &t("Translation Source", "翻译来源"),
-            &t("Online OpenAI-compatible API, a user-downloaded local model, or off. Nothing is downloaded automatically.", "在线 OpenAI 兼容接口、用户手动下载的本地模型，或关闭；不会自动下载任何模型。"),
-            h_flex()
-                .gap(px(4.))
-                .child(self.floating_action("fl-src-off", t("Off", "关闭"), f.translation_provider == "off", |s| s.translation_provider = "off".into(), cx))
-                .child(self.floating_action("fl-src-api", t("Online API", "在线 API"), f.translation_provider == "api", |s| s.translation_provider = "api".into(), cx))
-                .child(self.floating_action("fl-src-local", t("Local Model", "本地模型"), f.translation_provider == "local", |s| s.translation_provider = "local".into(), cx))
-                .into_any_element(),
-            theme,
-        ));
-        pron_rows.push(row(
-            &t("Pronunciation", "注音"),
-            &t("Mounted feature: off loads no dictionary and uses no CPU. When enabled it picks pinyin for Chinese, romaji for Japanese and IPA for English from local dictionaries or an online API.", "挂载型功能：关闭后不加载词典、不占用 CPU。开启后按语言自动选择：中文拼音、日文罗马音、英文音标；来源为本地词典或在线 API。"),
-            self.floating_switch("pronunciation", f.show_pronunciation, theme, |s, next| s.show_pronunciation = next),
-            theme,
-        ));
-        pron_rows.push(row(
-            &t("Pronunciation Layout", "注音布局"),
-            &t("Whole-line annotation above the lyric, or ruby text attached to each word/character.", "整行注音显示在歌词上方，或逐词/逐字 ruby 注音贴在每个字词旁。"),
-            h_flex()
-                .gap(px(6.))
-                .child(self.floating_action("fl-pron-line", t("Whole Line", "整行"), f.pronunciation_layout == PronunciationLayout::WholeLine, |s| s.pronunciation_layout = PronunciationLayout::WholeLine, cx))
-                .child(self.floating_action("fl-pron-ruby", t("Ruby", "逐字"), f.pronunciation_layout == PronunciationLayout::Ruby, |s| s.pronunciation_layout = PronunciationLayout::Ruby, cx))
-                .into_any_element(),
-            theme,
-        ));
-        pron_rows.push(row(
-            &t("Pronunciation Source", "注音来源"),
-            &t("Local dictionary (user-downloaded) or online phonetic API; dictionaries are never downloaded automatically.", "本地词库（用户手动下载）或在线注音 API；默认不下载任何词典。"),
-            h_flex()
-                .gap(px(4.))
-                .child(self.floating_action("fl-pron-off", t("Off", "关闭"), f.pronunciation_provider == "off", |s| s.pronunciation_provider = "off".into(), cx))
-                .child(self.floating_action("fl-pron-dict", t("Local Dict", "本地词库"), f.pronunciation_provider == "dict", |s| s.pronunciation_provider = "dict".into(), cx))
-                .child(self.floating_action("fl-pron-api", t("Online API", "在线 API"), f.pronunciation_provider == "api", |s| s.pronunciation_provider = "api".into(), cx))
-                .into_any_element(),
-            theme,
-        ));
 
         // ---- 舞台 / 性能 / 扩展：三个独立的顶层分区 ----
         let mut stage_rows: Vec<AnyElement> = Vec::new();
@@ -3250,15 +3238,15 @@ let mut colorflow_rows: Vec<AnyElement> = Vec::new();
         ));
         let mut page = v_flex().w_full().gap(px(14.));
         if kind == PageKind::Floating {
-            // R4-1: in-page segmented tabs replace the former second-level
-            // folding between Floating and Translation & Pronunciation.
-            let tab_labels: [(&'static str, &'static str); 4] = [
+            // In-page segmented tabs: display/behaviour, colours/backgrounds,
+            // calibration/alignment. Translation & pronunciation live in their
+            // own top-level settings page.
+            let tab_labels: [(&'static str, &'static str); 3] = [
                 ("Display & Behaviour", "显示与行为"),
                 ("Colours & Backgrounds", "颜色与背景"),
-                ("Translation & Pronunciation", "翻译与注音"),
                 ("Calibration & Alignment", "校准与对齐"),
             ];
-            let active_tab = (self.fl_tab.clamp(0, 3)) as usize;
+            let active_tab = (self.fl_tab.clamp(0, 2)) as usize;
             let mut tabs = h_flex().w_full().gap(px(6.)).flex_wrap();
             for (i, (en, zh)) in tab_labels.iter().enumerate() {
                 let selected = active_tab == i;
@@ -3282,10 +3270,6 @@ let mut colorflow_rows: Vec<AnyElement> = Vec::new();
                     floating_section("rhythm", t("Rhythm Visualiser", "独立律动条"), rhythm_rows, self.floating_collapsed.contains("rhythm"), theme, cx),
                 ],
                 1 => vec![floating_plain(color_rows, theme)],
-                2 => vec![
-                    floating_section("trans", t("Translation", "翻译"), trans_rows, self.floating_collapsed.contains("trans"), theme, cx),
-                    floating_section("pron", t("Pronunciation", "注音"), pron_rows, self.floating_collapsed.contains("pron"), theme, cx),
-                ],
                 _ => vec![floating_plain(align_rows, theme)],
             };
             page = page.child(tabs).children(body);

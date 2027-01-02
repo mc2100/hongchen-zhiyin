@@ -3634,6 +3634,23 @@ pub(crate) fn stage_words(
                     .into_any_element(),
             );
         }
+        let reading: String = line
+            .phonetic
+            .iter()
+            .filter(|p| !p.reading.is_empty())
+            .map(|p| p.reading.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !reading.is_empty() {
+            foot.push(
+                div()
+                    .truncate()
+                    .text_size(px(FONT_BODY_SM))
+                    .text_color(white(0.5))
+                    .child(reading)
+                    .into_any_element(),
+            );
+        }
         if tune.show_next {
             if let Some(next) = lines.get(index + 1) {
             foot.push(

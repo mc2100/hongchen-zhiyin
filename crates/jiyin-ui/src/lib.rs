@@ -32,6 +32,7 @@ mod scrollbar;
 mod settings;
 mod settings_page;
 mod settings_window;
+mod shortcuts;
 mod sidebar;
 mod skeleton;
 mod song_menu;

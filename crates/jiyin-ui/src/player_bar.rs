@@ -206,7 +206,11 @@ impl PlayerBarView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let now_playing_tip = SharedString::from(i18n::tr(bar.lang, "Open Now Playing"));
+        let now_playing_tip = SharedString::from(tooltip_with_shortcut(
+            i18n::tr(bar.lang, "Open Now Playing"),
+            crate::shortcuts::ACTION_TOGGLE_NOW_PLAYING,
+            bar,
+        ));
         let this = self.parent.clone();
         let open = div()
             .id("open-now-playing")
@@ -265,15 +269,27 @@ impl PlayerBarView {
             Repeat::One => IconName::Repeat1,
         };
         let lang = bar.lang;
-        let shuffle_label = i18n::tr(lang, "Shuffle");
-        let previous_label = i18n::tr(lang, "Previous");
-        let play_label = if snapshot.playing {
-            i18n::tr(lang, "Pause")
-        } else {
-            i18n::tr(lang, "Play")
-        };
-        let next_label = i18n::tr(lang, "Next");
-        let repeat_label = i18n::tr(lang, "Change Repeat Mode");
+        let shuffle_label = SharedString::from(i18n::tr(lang, "Shuffle"));
+        let previous_label = SharedString::from(tooltip_with_shortcut(
+            i18n::tr(lang, "Previous"),
+            crate::shortcuts::ACTION_PREV_TRACK,
+            bar,
+        ));
+        let play_label = SharedString::from(tooltip_with_shortcut(
+            if snapshot.playing {
+                i18n::tr(lang, "Pause")
+            } else {
+                i18n::tr(lang, "Play")
+            },
+            crate::shortcuts::ACTION_TOGGLE_PLAY,
+            bar,
+        ));
+        let next_label = SharedString::from(tooltip_with_shortcut(
+            i18n::tr(lang, "Next"),
+            crate::shortcuts::ACTION_NEXT_TRACK,
+            bar,
+        ));
+        let repeat_label = SharedString::from(i18n::tr(lang, "Change Repeat Mode"));
         h_flex()
             .justify_center()
             .items_center()
@@ -303,7 +319,7 @@ impl PlayerBarView {
                     } else {
                         IconName::Play
                     })
-                    .tooltip(play_label)
+                    .tooltip(play_label.clone())
                     .accessibility_label(play_label)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         this.update(cx, |view, cx| {
@@ -336,7 +352,7 @@ impl PlayerBarView {
         id: &'static str,
         icon: IconName,
         toggled: bool,
-        label: &'static str,
+        label: SharedString,
         message: UiMessage,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -345,7 +361,7 @@ impl PlayerBarView {
             .ghost()
             .icon(icon)
             .toggled(toggled)
-            .tooltip(label)
+            .tooltip(label.clone())
             .accessibility_label(label)
             .on_click(cx.listener(move |_, _, _, cx| {
                 this.update(cx, |view, cx| view.dispatch_ui_message(message.clone(), cx))
@@ -605,6 +621,7 @@ fn snapshot_changed(old: &PlayerBarSnapshot, next: &PlayerBarSnapshot) -> bool {
         || old.like_burst != next.like_burst
         || old.can_artist != next.can_artist
         || old.can_album != next.can_album
+        || old.shortcuts != next.shortcuts
         || !std::ptr::eq(
             Arc::as_ptr(&old.player),
             Arc::as_ptr(&next.player),
@@ -637,6 +654,18 @@ pub(crate) fn smoke_enabled(smoke: bool, snapshot: &Snapshot, held: bool) -> boo
 // ---------------------------------------------------------------------------
 // Heart button (bar-local, write-back through `UiMessage::ToggleLike`)
 // ---------------------------------------------------------------------------
+
+/// Appends the action's effective shortcut chord to a button tooltip when one
+/// is bound. Reads the same registry/overrides as key dispatch, so a recorded
+/// chord and the tooltip can never disagree.
+fn tooltip_with_shortcut(base: &str, action: &str, bar: &PlayerBarSnapshot) -> String {
+    let chord = crate::shortcuts::tooltip_for(action, &bar.shortcuts);
+    if chord.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} ({chord})")
+    }
+}
 
 fn like_button_bar(
     bar: &PlayerBarSnapshot,
@@ -682,6 +711,11 @@ fn like_button_bar(
         _ => None,
     };
     let parent = parent.clone();
+    let like_tip = SharedString::from(tooltip_with_shortcut(
+        label,
+        crate::shortcuts::ACTION_LIKE_CURRENT,
+        bar,
+    ));
     let mut button = div()
         .id("like-bar")
         .relative()
@@ -693,6 +727,9 @@ fn like_button_bar(
         .rounded_full()
         .cursor_pointer()
         .aria_label(label)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(like_tip.clone()).build(window, cx)
+        })
         // A grey that shows over what is under it, as `roundButton` in
         // `ui_kit.go` draws the pointer over one.
         .hover(|button| {
@@ -1885,6 +1922,7 @@ mod tests {
             like_burst: None,
             can_artist: false,
             can_album: false,
+            shortcuts: Default::default(),
         }
     }
 
@@ -1911,7 +1949,8 @@ mod tests {
         let same = a.player.clone();
         let c = PlayerBarSnapshot {
             player: same,
-            ..a
+            shortcuts: a.shortcuts.clone(),
+            ..snapshot_one()
         };
         assert!(!snapshot_changed(&a, &c));
     }

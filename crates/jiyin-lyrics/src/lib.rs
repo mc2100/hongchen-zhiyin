@@ -2,7 +2,11 @@
 //! with nothing sung. This is a translation of MyGo Music's
 //! `internal/lyrics`, including its quirks, so the stage animates the same.
 
+pub mod api;
+pub mod cache;
 pub mod enrich;
+pub mod phonetic;
+pub mod service;
 use jiyin_core::{LyricLine, Lyrics};
 use std::time::Duration;
 
@@ -15,6 +19,9 @@ pub struct Line {
     pub text: String,
     pub translation: String,
     pub words: Vec<Word>,
+    /// Ruby-style readings (pinyin / romaji / IPA) aligned to `text`, produced
+    /// by the phonetic enrichment pipeline. Empty when disabled or unavailable.
+    pub phonetic: Vec<enrich::PhoneticToken>,
 }
 
 /// A word of a line, or a character of Chinese or Japanese, with when it is
@@ -157,6 +164,7 @@ fn source_line(sl: &LyricLine, ms: impl Fn(i64) -> Duration) -> Line {
         text: sl.text.clone().unwrap_or_default().trim().to_string(),
         translation: sl.translation.clone().unwrap_or_default(),
         words: Vec::new(),
+        phonetic: Vec::new(),
     };
     for w in &sl.words {
         line.words.push(Word {

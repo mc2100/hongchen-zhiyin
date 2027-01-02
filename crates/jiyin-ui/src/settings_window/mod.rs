@@ -74,17 +74,19 @@ enum PageKind {
     General,
     /// ② 播放与动效：Playback + Motion.
     Playback,
-    /// ③ 悬浮歌词：Floating + Translation & Pronunciation, in-page tabs.
+    /// ③ 悬浮歌词：显示/颜色/对齐，in-page tabs.
     Floating,
-    /// ④ 舞台.
+    /// ④ 翻译与注音：译文、拼音/罗马音、在线 API 通道.
+    Translation,
+    /// ⑤ 舞台.
     Stage,
-    /// ⑤ 网络与存储：GitHub mirror + song cache.
+    /// ⑥ 网络与存储：GitHub mirror + song cache.
     Network,
-    /// ⑥ 进阶：Coding Agents + Experiments.
+    /// ⑦ 进阶：Coding Agents + Experiments.
     Advanced,
-    /// ⑥ 进阶下的只读快捷键一览页。
+    /// ⑦ 进阶下的只读快捷键一览页。
     Shortcuts,
-    /// ⑦ 关于与更新.
+    /// ⑧ 关于与更新.
     About,
     Source(usize),
 }
@@ -494,6 +496,17 @@ impl SettingsWindow {
                 ("fps", f.fps.to_string()),
                 ("cacheMb", f.component_cache_mb.to_string()),
                 ("calibration", f.calibration_ms.to_string()),
+                ("translationApiUrl", f.translation_api_url.clone()),
+                ("translationApiKey", f.translation_api_key.clone()),
+                ("translationModel", f.translation_model.clone()),
+                ("translationTarget", f.translation_target_lang.clone()),
+                ("transTimeout", f.translation_timeout_ms.to_string()),
+                ("transRetries", f.translation_retries.to_string()),
+                ("pronunciationApiUrl", f.pronunciation_api_url.clone()),
+                ("pronunciationTarget", f.pronunciation_target_lang.clone()),
+                ("pronunciationScheme", f.pronunciation_scheme.clone()),
+                ("pronTimeout", f.pronunciation_timeout_ms.to_string()),
+                ("pronRetries", f.pronunciation_retries.to_string()),
             ];
             // Per-style bar / volume / rhythm parameters and colour overrides,
             // keyed `p:<style.param>`, `v:<style.param>`, `r:<style.param>`,
@@ -768,6 +781,7 @@ impl SettingsWindow {
             PageKind::General => i18n::tr(lang, "General & Appearance").to_string(),
             PageKind::Playback => i18n::tr(lang, "Playback & Motion").to_string(),
             PageKind::Floating => i18n::tr(lang, "Floating Lyrics").to_string(),
+            PageKind::Translation => i18n::tr(lang, "Translation & Pronunciation").to_string(),
             PageKind::Stage => i18n::tr(lang, "Stage").to_string(),
             PageKind::Network => i18n::tr(lang, "Network & Storage").to_string(),
             PageKind::Advanced => i18n::tr(lang, "Advanced").to_string(),
@@ -790,6 +804,7 @@ impl SettingsWindow {
             page(PageKind::General),
             page(PageKind::Playback),
             page(PageKind::Floating),
+            page(PageKind::Translation),
             page(PageKind::Stage),
             page(PageKind::Network),
             page(PageKind::Advanced),
@@ -821,7 +836,7 @@ impl SettingsWindow {
         let app = self.app.read(cx);
         let lang = app.lang;
         match kind {
-            PageKind::Floating | PageKind::Stage | PageKind::Shortcuts => Vec::new(),
+            PageKind::Floating | PageKind::Translation | PageKind::Stage | PageKind::Shortcuts => Vec::new(),
             PageKind::General => vec![
                 AppRow {
                     kind: AppSettingKind::Appearance,
@@ -1155,6 +1170,7 @@ impl Render for SettingsWindow {
                     PageKind::General => IconName::Settings,
                     PageKind::Playback => IconName::Volume,
                     PageKind::Floating => IconName::Palette,
+                    PageKind::Translation => IconName::Languages,
                     PageKind::Stage => IconName::Star,
                     PageKind::Network => IconName::Database,
                     PageKind::Advanced => IconName::SquareTerminal,
@@ -1211,6 +1227,7 @@ impl Render for SettingsWindow {
         } else {
             match pages[page].kind {
                 PageKind::Floating => self.floating_page(PageKind::Floating, &theme, lang, cx),
+                PageKind::Translation => self.translation_page(&theme, lang, cx),
                 PageKind::Stage => self.floating_page(PageKind::Stage, &theme, lang, cx),
                 PageKind::Source(_) => self.source_page(&pages[page], &theme, lang, cx),
                 PageKind::Advanced => {

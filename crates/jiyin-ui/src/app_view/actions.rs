@@ -2242,6 +2242,149 @@ impl AppView {
     /// clear dirty_views at the end of a frame, so notifying a child from
     /// inside the parent's render is lost and leaves it rendering only when
     /// some unrelated state happens to invalidate it (~4 fps).
+    /// Drives the optional translation / pronunciation enrichment off the UI
+    /// thread. Called once per ticker pass before the child snapshots sync:
+    /// drains a finished job, publishes it into the engine (which ignores a
+    /// stale track id), and starts at most one worker when the current track
+    /// has plain lyrics and a provider is enabled. With both providers off it
+    /// returns before touching the cache or spawning anything.
+    pub(crate) fn pump_lyric_enrichment(&mut self) {
+        if let Some(rx) = self.enrich_rx.take() {
+            match rx.try_recv() {
+                Ok((key, track_id, lines)) => {
+                    self.enrich_inflight = None;
+                    self.enrich_done_key = Some(key);
+                    let current = self
+                        .player
+                        .snapshot()
+                        .track
+                        .as_ref()
+                        .is_some_and(|t| t.id == track_id);
+                    if current && !lines.is_empty() {
+                        self.player.set_enriched_lyrics(track_id, lines);
+                    }
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    // Still running on the worker thread; check again next tick.
+                    self.enrich_rx = Some(rx);
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.enrich_inflight = None;
+                    return;
+                }
+            }
+        }
+        if self.enrich_inflight.is_some() {
+            return;
+        }
+        let snapshot = self.player.snapshot();
+        let Some(track_id) = snapshot.track.as_ref().map(|t| t.id.clone()) else {
+            return;
+        };
+        let Some(lines) = snapshot.lyrics.as_ref().filter(|l| !l.is_empty()) else {
+            return;
+        };
+        let f = &self.settings.floating;
+        let api_key = f.translation_api_key.trim();
+        let api_url = f.translation_api_url.trim();
+        let trans_on = match f.translation_provider.as_str() {
+            "api" => !api_url.is_empty(),
+            "local" => false, // local model components are a future download
+            _ => false,
+        };
+        let p_api_url = f.pronunciation_api_url.trim();
+        let pron_on = match f.pronunciation_provider.as_str() {
+            "local" => true,
+            "api" => !p_api_url.is_empty(),
+            _ => false,
+        };
+        if !trans_on && !pron_on {
+            // Both providers switched off: restore the plain lyrics once and
+            // stop; no cache lookup, no worker, no network.
+            if let Some((id, plain)) = self.enrich_plain.take() {
+                if id == track_id {
+                    self.player.set_enriched_lyrics(id, plain);
+                }
+            }
+            self.enrich_done_key = None;
+            return;
+        }
+        let tr = jiyin_lyrics::service::EnrichRequest {
+            enabled: trans_on,
+            provider: f.translation_provider.clone(),
+            target_language: f.translation_target_lang.clone(),
+            scheme: String::new(),
+            api: jiyin_lyrics::api::ApiConfig {
+                base_url: api_url.to_string(),
+                api_key: api_key.to_string(),
+                model: f.translation_model.clone(),
+                target_language: f.translation_target_lang.clone(),
+                timeout_ms: f.translation_timeout_ms,
+                retries: f.translation_retries,
+            },
+            cache_enabled: f.translation_cache,
+            cache_capacity: 512,
+        };
+        let ph = jiyin_lyrics::service::EnrichRequest {
+            enabled: pron_on,
+            provider: f.pronunciation_provider.clone(),
+            target_language: f.pronunciation_target_lang.clone(),
+            scheme: f.pronunciation_scheme.clone(),
+            api: jiyin_lyrics::api::ApiConfig {
+                base_url: p_api_url.to_string(),
+                api_key: api_key.to_string(),
+                model: f.translation_model.clone(),
+                target_language: f.pronunciation_target_lang.clone(),
+                timeout_ms: f.pronunciation_timeout_ms,
+                retries: f.pronunciation_retries,
+            },
+            cache_enabled: f.pronunciation_cache,
+            cache_capacity: 512,
+        };
+        let key = format!(
+            "{track_id}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            tr.enabled,
+            tr.provider,
+            tr.target_language,
+            tr.api.base_url,
+            tr.api.model,
+            tr.api.timeout_ms,
+            tr.api.retries,
+            ph.enabled,
+            ph.provider,
+            ph.target_language,
+            ph.scheme,
+            ph.api.base_url,
+            ph.api.model,
+            ph.api.timeout_ms,
+            ph.api.retries,
+        );
+        if self.enrich_done_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.enrichment
+            .configure_cache(tr.cache_enabled && ph.cache_enabled, 512);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.enrich_rx = Some(rx);
+        self.enrich_inflight = Some(key.clone());
+        let service = self.enrichment.clone();
+        let mut work = lines.as_ref().clone();
+        if self.enrich_plain.as_ref().map(|(id, _)| id != &track_id).unwrap_or(true) {
+            self.enrich_plain = Some((track_id.clone(), lines.as_ref().clone()));
+        }
+        let ctx = jiyin_lyrics::enrich::EnrichContext {
+            track_id: track_id.clone(),
+            language: None,
+        };
+        // Fire-and-forget worker; the UI only polls the channel once per tick.
+        let _ = jiyin_lyrics::service::EnrichmentService::spawn_worker(move || {
+            service.enrich_lines(&mut work, &tr, &ph, &ctx);
+            let _ = tx.send((key, track_id, work));
+        });
+    }
+
     /// Pushes the newest lyrics snapshot into the independent
     /// `LyricsPaneView` child. Called outside draw (ticker / frame loop) so
     /// the child rebuilds in the same frame instead of being cleared by
@@ -2838,12 +2981,24 @@ impl AppView {
     /// Playing with its numbers choosing a pane, F searches, N makes a
     /// playlist, Left and Right change what plays, [ and ] go back and
     /// forward, and , opens the settings. Answers whether it was taken.
+    ///
+    /// The bindings resolve through the shared [`crate::shortcuts`] registry, so
+    /// the user's recorded overrides in `settings.shortcuts` win over the
+    /// defaults. These are local key handlers, not global hotkeys: the window
+    /// only acts while it is the active (foreground) window.
     pub(crate) fn handle_shortcut(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Only respond while this window owns the foreground. A blurred or
+        // background window must not react to keys even though the GPUI key
+        // dispatch would otherwise still reach its listeners.
+        if !window.is_window_active() {
+            return false;
+        }
+
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         if self.sign_in.is_some() && key == "escape" {
@@ -2851,140 +3006,133 @@ impl AppView {
             return false;
         }
         let typing = self.is_typing(window, cx);
-        if mods.secondary(cx) && !mods.alt {
-            match key {
-                "f" => {
-                    self.now_playing = false;
-                    let handle = self.search.read(cx).focus_handle(cx);
-                    window.focus(&handle, cx);
-                    cx.notify();
-                    true
-                }
-                // R4 dev-only: toggle the state-matrix audit page. It never
-                // appears in the normal navigation; the flag defaults off.
-                "f12" if mods.shift => {
-                    self.dev_matrix = !self.dev_matrix;
-                    cx.notify();
-                    true
-                }
-                "," => {
-                    self.open_settings(cx);
-                    true
-                }
-                _ if typing => false,
-                "[" => {
-                    self.back(cx);
-                    true
-                }
-                "]" => {
-                    self.go_forward(cx);
-                    true
-                }
-                "d" => {
-                    self.like_current(cx);
-                    true
-                }
-                "l" => {
-                    let has_track = self.player.snapshot().track.is_some();
-                    if self.now_playing {
-                        self.now_playing = false;
-                    } else if has_track {
-                        self.show_now_playing();
-                    }
-                    cx.notify();
-                    true
-                }
-                "n" => {
-                    self.now_playing = false;
-                    self.open_new_playlist(None, cx);
-                    if self.naming.is_some() {
-                        let input = self.naming_input.clone();
-                        focus_naming_input(&input, "", window, cx);
-                    }
-                    true
-                }
-                "left" => {
-                    self.player.prev();
-                    self.schedule_child_sync(cx);
-                    true
-                }
-                "right" => {
-                    self.player.next();
-                    self.schedule_child_sync(cx);
-                    true
-                }
-                "1" | "2" | "3" | "4" | "5" if self.now_playing => {
-                    let number = key.parse::<usize>().unwrap_or(0);
-                    let snapshot = self.player.snapshot();
-                    let episode = snapshot.track.as_ref().is_some_and(|track| {
-                        track
-                            .show_id
-                            .as_deref()
-                            .is_some_and(|show| !show.is_empty())
-                    });
-                    let comments = snapshot
-                        .track
-                        .as_ref()
-                        .is_some_and(|track| self.track_can(track, "comments"));
-                    let panes = now_playing::panes(episode, comments);
-                    if let Some((pane, _)) = panes.get(number.saturating_sub(1)) {
-                        self.choose_pane(*pane, cx);
-                        return true;
-                    }
-                    false
-                }
-                _ => false,
+
+        let match_mods = crate::shortcuts::Mods {
+            control: mods.control,
+            alt: mods.alt,
+            shift: mods.shift,
+            platform: mods.platform,
+            function: mods.function,
+        };
+        let action = crate::shortcuts::resolve(&self.settings.shortcuts, key, &match_mods);
+
+        match action {
+            // Focus search works even while a text field holds the caret, as
+            // the original Ctrl+F accelerator did.
+            Some(crate::shortcuts::ACTION_FOCUS_SEARCH) => {
+                self.now_playing = false;
+                let handle = self.search.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+                cx.notify();
+                true
             }
-        } else if !mods.control && !mods.platform && !mods.alt {
-            match key {
-                // The browser keys of keyboards that have them, as MyGo's
-                // `KeyBack` and `KeyForward` take them.
-                "browserback" | "browser-back" | "go-back" => {
-                    self.back(cx);
-                    true
+            // R4 dev-only: toggle the state-matrix audit page. It never
+            // appears in the normal navigation; the flag defaults off.
+            Some(crate::shortcuts::ACTION_DEV_MATRIX) => {
+                self.dev_matrix = !self.dev_matrix;
+                cx.notify();
+                true
+            }
+            Some(crate::shortcuts::ACTION_OPEN_SETTINGS) => {
+                self.open_settings(cx);
+                true
+            }
+            // Every remaining accelerator is blocked while the caret sits in a
+            // text field, so letters and digits keep typing instead of acting.
+            Some(crate::shortcuts::ACTION_NAV_BACK) if !typing => {
+                self.back(cx);
+                true
+            }
+            Some(crate::shortcuts::ACTION_NAV_FORWARD) if !typing => {
+                self.go_forward(cx);
+                true
+            }
+            Some(crate::shortcuts::ACTION_LIKE_CURRENT) if !typing => {
+                self.like_current(cx);
+                true
+            }
+            Some(crate::shortcuts::ACTION_TOGGLE_NOW_PLAYING) if !typing => {
+                let has_track = self.player.snapshot().track.is_some();
+                if self.now_playing {
+                    self.now_playing = false;
+                } else if has_track {
+                    self.show_now_playing();
                 }
-                "browserforward" | "browser-forward" | "go-forward" => {
-                    self.go_forward(cx);
-                    true
+                cx.notify();
+                true
+            }
+            Some(crate::shortcuts::ACTION_NEW_PLAYLIST) if !typing => {
+                self.now_playing = false;
+                self.open_new_playlist(None, cx);
+                if self.naming.is_some() {
+                    let input = self.naming_input.clone();
+                    focus_naming_input(&input, "", window, cx);
                 }
-                "space" if !typing => {
-                    self.player.toggle_play();
-                    self.schedule_child_sync(cx);
-                    true
+                true
+            }
+            Some(crate::shortcuts::ACTION_PREV_TRACK) if !typing => {
+                self.player.prev();
+                self.schedule_child_sync(cx);
+                true
+            }
+            Some(crate::shortcuts::ACTION_NEXT_TRACK) if !typing => {
+                self.player.next();
+                self.schedule_child_sync(cx);
+                true
+            }
+            Some(crate::shortcuts::ACTION_SWITCH_PANE) if !typing && self.now_playing => {
+                let number = key.parse::<usize>().unwrap_or(0);
+                let snapshot = self.player.snapshot();
+                let episode = snapshot.track.as_ref().is_some_and(|track| {
+                    track
+                        .show_id
+                        .as_deref()
+                        .is_some_and(|show| !show.is_empty())
+                });
+                let comments = snapshot
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| self.track_can(track, "comments"));
+                let panes = now_playing::panes(episode, comments);
+                if let Some((pane, _)) = panes.get(number.saturating_sub(1)) {
+                    self.choose_pane(*pane, cx);
+                    return true;
                 }
-                "escape"
-                    if self.account_open
-                        && !typing
-                        && self.naming.is_none()
-                        && self.deleting.is_none() =>
-                {
+                false
+            }
+            Some(crate::shortcuts::ACTION_TOGGLE_PLAY) if !typing => {
+                self.player.toggle_play();
+                self.schedule_child_sync(cx);
+                true
+            }
+            Some(crate::shortcuts::ACTION_CLOSE_PANEL)
+                if !typing && self.naming.is_none() && self.deleting.is_none() =>
+            {
+                if self.account_open {
                     self.account_open = false;
                     cx.notify();
                     true
-                }
-                "escape"
-                    if self.dev_matrix && !typing
-                        && self.naming.is_none()
-                        && self.deleting.is_none() =>
-                {
+                } else if self.dev_matrix {
                     self.dev_matrix = false;
                     cx.notify();
                     true
-                }
-                "escape"
-                    if self.now_playing
-                        && !typing
-                        && self.naming.is_none()
-                        && self.deleting.is_none() =>
-                {
+                } else if self.now_playing {
                     self.now_playing = false;
                     cx.notify();
                     true
+                } else {
+                    false
                 }
-                _ => false,
             }
-        } else {
-            false
+            Some(crate::shortcuts::ACTION_BROWSER_BACK) => {
+                self.back(cx);
+                true
+            }
+            Some(crate::shortcuts::ACTION_BROWSER_FORWARD) => {
+                self.go_forward(cx);
+                true
+            }
+            _ => false,
         }
     }
 

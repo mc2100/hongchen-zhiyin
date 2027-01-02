@@ -221,6 +221,18 @@ pub struct AppView {
     /// `contract::PlayerBarSnapshot` and owns its volume popover state.
     pub(crate) player_bar_view: Entity<player_bar::PlayerBarView>,
     pub(crate) lyrics_height: f32,
+    /// Bounded translation / pronunciation cache shared by enrichment jobs.
+    pub(crate) enrichment: Arc<jiyin_lyrics::service::EnrichmentService>,
+    /// Result channel of the one in-flight enrichment worker, if any.
+    pub(crate) enrich_rx: Option<
+        std::sync::mpsc::Receiver<(String, String, Vec<jiyin_lyrics::Line>)>,
+    >,
+    /// Request signature currently being computed / already applied.
+    pub(crate) enrich_inflight: Option<String>,
+    pub(crate) enrich_done_key: Option<String>,
+    /// Plain lyrics kept while an enriched copy is displayed, so turning both
+    /// providers off can restore the original text immediately.
+    pub(crate) enrich_plain: Option<(String, Vec<jiyin_lyrics::Line>)>,
     /// The coding agents listening on the loopback port, and what they ask
     /// the window to do; `None` when the listener couldn't start.
     pub(crate) agents: Option<Arc<crate::agents::AgentHost>>,
@@ -1353,6 +1365,7 @@ impl AppView {
                         .player_transition_pending
                         .swap(0, std::sync::atomic::Ordering::Relaxed)
                         > 0;
+                    view.pump_lyric_enrichment();
                     let snapshot = view.player.snapshot();
                     // The words ease towards the active line, rather than
                     // jumping there as `AnimateTo` in the original slides it.
@@ -1971,6 +1984,11 @@ impl AppView {
             lyrics_pane_view,
             player_bar_view,
             lyrics_height: 640.0,
+            enrichment: Arc::new(jiyin_lyrics::service::EnrichmentService::new(256)),
+            enrich_rx: None,
+            enrich_inflight: None,
+            enrich_done_key: None,
+            enrich_plain: None,
             light_stage_size: (0.0, 0.0),
             backdrop_clock: now_playing::BackdropClock::default(),
             backdrop_animation_driven: false,

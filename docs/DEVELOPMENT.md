@@ -30,6 +30,8 @@ cargo build --release -p jiyin-app
 cargo test -p jiyin-core -p jiyin-plugin -p jiyin-player -p jiyin-ui
 ```
 
+编码规范、模块边界、规模约束、热路径与性能内存要求、审查清单见 [docs/CODE_STANDARDS.md](CODE_STANDARDS.md)；重构自检提示词见 [docs/MAINTENANCE.md](MAINTENANCE.md)。
+
 > 本机统一约定：项目根目录固定为纯 ASCII 路径 `C:\Users\Administrator\Desktop\hczy`（彻底避开 MSVC `windres` 不支持中文路径的问题，无需目录联接）。构建、打包、备份、归档各自使用项目内独立且被 `.gitignore` 忽略的目录，不再散落到其他位置：
 > - `build\cargo-target\`：Cargo 构建缓存与产物；
 > - `dist\`：打包输出的安装版 / 便携版 / `SHA256SUMS.txt`；
@@ -114,3 +116,4 @@ powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
 - **UI 规范**：设置页沿用现有标准控件，参数只在对应选项展开；折叠标题左对齐铺满；所有滚动区域预留滚动条槽，滚动条不得压住按钮或文字；弹层保留触发器锚定位置与层叠关系。
 - **插件下载**：下载与解压前校验 manifest / 路径安全，失败时回滚临时目录并给出可读错误。
 - **不要提交**：用户本地 `folia-mods/`、`disabled.txt`、`.stage-folia-webview2/`、`settings.json`、`*.exe`、`dist/`、`target/`、参考项目源码副本。
+- **代码规范**：新代码的模块边界、函数/文件规模、错误处理、热路径禁令、缓存与内存约束、命名与测试要求，按 [docs/CODE_STANDARDS.md](CODE_STANDARDS.md) 执行；提交前对照该文档第 10 节审查清单逐项检查。

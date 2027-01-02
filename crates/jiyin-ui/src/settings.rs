@@ -4,7 +4,7 @@
 use gpui_kit::component::ThemeMode;
 use jiyin_core::{Setting, SettingOption};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1021,12 +1021,41 @@ pub struct FloatingSettings {
     pub translation_model: String,
     /// Component id of a user-downloaded local translation model; empty = none.
     pub translation_local_model: String,
+    /// Target language tag/name for translation, e.g. `zh`, `en`; empty = let
+    /// the provider / app language decide.
+    #[serde(default)]
+    pub translation_target_lang: String,
+    /// Per-request timeout in milliseconds (translation online channel).
+    #[serde(default = "default_translation_timeout_ms")]
+    pub translation_timeout_ms: u64,
+    /// Extra retries after the first translation attempt (0 = single attempt).
+    #[serde(default = "default_retries")]
+    pub translation_retries: u8,
+    /// Whether translated lines are kept in the bounded in-memory cache.
+    #[serde(default = "default_true")]
+    pub translation_cache: bool,
     pub show_pronunciation: bool,
     pub pronunciation_layout: PronunciationLayout,
     pub pronunciation_provider: String,
     pub pronunciation_api_url: String,
     /// Component id of a user-downloaded dictionary; empty = none.
     pub pronunciation_local_dict: String,
+    /// Reading target language / scheme preference: `auto`, `pinyin`,
+    /// `romaji`, `ipa`.
+    #[serde(default = "default_pronunciation_scheme")]
+    pub pronunciation_scheme: String,
+    /// Target language tag for the online phonetic channel; empty = auto.
+    #[serde(default)]
+    pub pronunciation_target_lang: String,
+    /// Per-request timeout in milliseconds (phonetic online channel).
+    #[serde(default = "default_translation_timeout_ms")]
+    pub pronunciation_timeout_ms: u64,
+    /// Extra retries after the first phonetic attempt.
+    #[serde(default = "default_retries")]
+    pub pronunciation_retries: u8,
+    /// Whether phonetic readings are kept in the bounded in-memory cache.
+    #[serde(default = "default_true")]
+    pub pronunciation_cache: bool,
     /// Heavy player-stage effects are a mounted module: off = no runtime.
     pub heavy_stage: bool,
     /// Rounded vs square corners for the whole main window (every page,
@@ -1404,11 +1433,20 @@ impl Default for FloatingSettings {
             translation_api_key: String::new(),
             translation_model: String::new(),
             translation_local_model: String::new(),
+            translation_target_lang: String::new(),
+            translation_timeout_ms: 8000,
+            translation_retries: 1,
+            translation_cache: true,
             show_pronunciation: false,
             pronunciation_layout: PronunciationLayout::WholeLine,
             pronunciation_provider: "off".into(),
             pronunciation_api_url: String::new(),
             pronunciation_local_dict: String::new(),
+            pronunciation_scheme: "auto".into(),
+            pronunciation_target_lang: String::new(),
+            pronunciation_timeout_ms: 8000,
+            pronunciation_retries: 1,
+            pronunciation_cache: true,
             heavy_stage: false,
             window_round_corners: true,
             heavy_stage_background_keep: false,
@@ -1708,6 +1746,22 @@ impl FloatingSettings {
             };
             if scheme.name == legacy {
                 scheme.name = (i + 1).to_string();
+            }
+        }
+        // Translation / pronunciation online channel bounds.
+        self.translation_timeout_ms = self.translation_timeout_ms.clamp(500, 60_000);
+        self.pronunciation_timeout_ms = self.pronunciation_timeout_ms.clamp(500, 60_000);
+        self.translation_retries = self.translation_retries.min(3);
+        self.pronunciation_retries = self.pronunciation_retries.min(3);
+        if !matches!(self.pronunciation_scheme.as_str(), "auto" | "pinyin" | "romaji" | "ipa") {
+            self.pronunciation_scheme = "auto".into();
+        }
+        for provider in [&mut self.translation_provider, &mut self.pronunciation_provider] {
+            match provider.as_str() {
+                "off" | "local" | "api" => {}
+                // Legacy stored value: the old built-in dictionary channel.
+                "dict" => *provider = "local".into(),
+                _ => *provider = "off".into(),
             }
         }
         self.heavy_stage_fps = self.heavy_stage_fps.clamp(10, 60);
@@ -2196,6 +2250,11 @@ pub struct Settings {
     #[serde(rename = "floatingLyrics", default)]
     pub floating: FloatingSettings,
 
+    /// Custom keyboard shortcut overrides: action id -> chord. Managed by the
+    /// shortcuts page; old settings.json files without this key stay compatible.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: std::collections::BTreeMap<String, String>,
+
     /// Where they are kept; not a choice of the listener's.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -2271,6 +2330,7 @@ impl Default for Settings {
             disabled_plugins: Vec::new(),
             always_show_scrollbar: false,
             floating: FloatingSettings::default(),
+            shortcuts: std::collections::BTreeMap::new(),
             path: None,
         }
     }
@@ -2278,6 +2338,18 @@ impl Default for Settings {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_translation_timeout_ms() -> u64 {
+    8000
+}
+
+fn default_retries() -> u8 {
+    1
+}
+
+fn default_pronunciation_scheme() -> String {
+    "auto".into()
 }
 
 fn default_read_prev_color() -> String {

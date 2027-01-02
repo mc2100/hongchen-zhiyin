@@ -27,6 +27,8 @@ pub(crate) struct PlayerBarSnapshot {
     /// Player state, shared by reference so a frame's snapshot clones nothing.
     pub(crate) player: Arc<Snapshot>,
     pub(crate) lang: crate::settings::Language,
+    /// Current shortcut overrides, so button tooltips show the real binding.
+    pub(crate) shortcuts: std::collections::BTreeMap<String, String>,
     /// Now Playing open/close animation phase 0..=1, for the mini cover fade.
     pub(crate) now_t: f32,
     /// Whether Now Playing grows out of the bar cover.
@@ -83,6 +85,7 @@ impl PlayerBarSnapshot {
         Self {
             player: player.clone(),
             lang: view.lang,
+            shortcuts: view.settings.shortcuts.clone(),
             now_t: view.now_t,
             grow_from_cover: view.settings.grow_from_cover,
             reduce_motion,

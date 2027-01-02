@@ -3774,7 +3774,7 @@ dependencies = [
 
 [[package]]
 name = "jiyin-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gpui-kit",
  "jiyin-core",
@@ -3790,14 +3790,14 @@ dependencies = [
 
 [[package]]
 name = "jiyin-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "jiyin-local"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "encoding_rs",
  "jiyin-core",
@@ -3812,14 +3812,18 @@ dependencies = [
 
 [[package]]
 name = "jiyin-lyrics"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiyin-core",
+ "jiyin-net",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
 name = "jiyin-net"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3829,14 +3833,14 @@ dependencies = [
 
 [[package]]
 name = "jiyin-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "jiyin-player"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hex",
  "jiyin-core",
@@ -3853,7 +3857,7 @@ dependencies = [
 
 [[package]]
 name = "jiyin-plugin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes 0.8.4",
  "hex",
@@ -3872,14 +3876,14 @@ dependencies = [
 
 [[package]]
 name = "jiyin-speech"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "jiyin-tsc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "oxc_allocator",
  "oxc_codegen",
@@ -3891,7 +3895,7 @@ dependencies = [
 
 [[package]]
 name = "jiyin-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gpui-kit",
  "image",
